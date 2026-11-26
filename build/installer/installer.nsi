@@ -69,7 +69,7 @@ Var GpuError
 ; ------------------------------------------------------------------ 화면
 !define MUI_ICON "${STAGE}\assets\icon\NoBgmCat.ico"
 !define MUI_UNICON "${STAGE}\assets\icon\NoBgmCat.ico"
-!define MUI_WELCOMEFINISHPAGE_BITMAP "art\welcome_100.bmp"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "art\welcome_280.bmp"
 !define MUI_ABORTWARNING
 !define MUI_ABORTWARNING_TEXT "설치를 그만둘까요? 지금까지 받은 파일은 남아 있어서, 다시 설치하면 이어서 받아요."
 
@@ -97,6 +97,8 @@ Var GpuError
 !insertmacro MUI_UNPAGE_INSTFILES
 
 !insertmacro MUI_LANGUAGE "Korean"
+; 한국어 기본 글꼴(굴림 9pt) 대신 맑은 고딕 9pt
+SetFont /LANG=${LANG_KOREAN} "Malgun Gothic" 9
 
 ; ------------------------------------------------------------------ 그래픽카드 확인
 !include "lib.nsh"
@@ -143,8 +145,9 @@ Function DetectGpu
 FunctionEnd
 
 ; ------------------------------------------------------------------ 왼쪽 그림
-; 그림 칸 크기(화면 배율에 따라 달라짐)에 가장 가까운 그림을 골라 넣는다. 늘리지 않고 줄이거나 그대로 쓰도록
-; 칸보다 크거나 같은 그림 중 가장 작은 것을 고른다.  (100% 기준 193x288, 굴림 9pt 대화상자)
+; 그림 칸 크기는 글꼴(맑은 고딕 9pt)과 화면 배율에 따라 정해진다. 칸 높이보다 크거나 같은 그림 중 가장 작은 것을
+; 골라, 늘리거나 줄이지 않고 원래 크기로 칸 가운데에 놓는다 (SS_CENTERIMAGE). 칸보다 크면 가장자리 빨간 여백만
+; 잘리고, 작으면 남는 곳이 빨간색(그림 왼쪽 위 픽셀 색)으로 채워진다. 그래서 그림이 깨지지 않는다.
 Function PickWizardImage   ; Push hwnd / Call / Pop 새 그림 핸들
   Exch $0
   Push $1
@@ -154,20 +157,54 @@ Function PickWizardImage   ; Push hwnd / Call / Pop 새 그림 핸들
   System::Call 'user32::GetClientRect(p$0,p$1)'
   System::Call '*$1(i,i,i.r2,i.r3)'
   System::Free $1
-  ${If} $3 <= 288
-    StrCpy $1 "100"
-  ${ElseIf} $3 <= 360
-    StrCpy $1 "125"
-  ${ElseIf} $3 <= 432
-    StrCpy $1 "150"
-  ${ElseIf} $3 <= 504
-    StrCpy $1 "175"
-  ${ElseIf} $3 <= 576
-    StrCpy $1 "200"
+  ${If} $3 <= 280
+    StrCpy $1 "280"
+  ${ElseIf} $3 <= 300
+    StrCpy $1 "300"
+  ${ElseIf} $3 <= 321
+    StrCpy $1 "321"
+  ${ElseIf} $3 <= 343
+    StrCpy $1 "343"
+  ${ElseIf} $3 <= 367
+    StrCpy $1 "367"
+  ${ElseIf} $3 <= 393
+    StrCpy $1 "393"
+  ${ElseIf} $3 <= 420
+    StrCpy $1 "420"
+  ${ElseIf} $3 <= 450
+    StrCpy $1 "450"
+  ${ElseIf} $3 <= 481
+    StrCpy $1 "481"
+  ${ElseIf} $3 <= 515
+    StrCpy $1 "515"
+  ${ElseIf} $3 <= 551
+    StrCpy $1 "551"
+  ${ElseIf} $3 <= 589
+    StrCpy $1 "589"
+  ${ElseIf} $3 <= 631
+    StrCpy $1 "631"
+  ${ElseIf} $3 <= 675
+    StrCpy $1 "675"
+  ${ElseIf} $3 <= 722
+    StrCpy $1 "722"
+  ${ElseIf} $3 <= 773
+    StrCpy $1 "773"
+  ${ElseIf} $3 <= 827
+    StrCpy $1 "827"
+  ${ElseIf} $3 <= 884
+    StrCpy $1 "884"
+  ${ElseIf} $3 <= 946
+    StrCpy $1 "946"
+  ${ElseIf} $3 <= 1013
+    StrCpy $1 "1013"
   ${Else}
-    StrCpy $1 "250"
+    StrCpy $1 "1084"
   ${EndIf}
-  ${NSD_SetStretchedImage} $0 "$PLUGINSDIR\welcome_$1.bmp" $2
+  System::Call 'user32::GetWindowLongW(p$0,i-16)i.r2'
+  IntOp $2 $2 | 0x200          ; SS_CENTERIMAGE
+  System::Call 'user32::SetWindowLongW(p$0,i-16,ir2)'
+  System::Call 'user32::LoadImageW(p0,w"$PLUGINSDIR\welcome_$1.bmp",i0,i0,i0,i0x10)p.r2'   ; IMAGE_BITMAP, LR_LOADFROMFILE, 원래 크기
+  SendMessage $0 ${STM_SETIMAGE} 0 $2
   Pop $3
   Exch $2      ; $2 복원, 스택 맨 위 = 새 핸들
   Exch
@@ -192,12 +229,27 @@ FunctionEnd
 
 Function .onInit
   InitPluginsDir
-  File "/oname=$PLUGINSDIR\welcome_100.bmp" "art\welcome_100.bmp"
-  File "/oname=$PLUGINSDIR\welcome_125.bmp" "art\welcome_125.bmp"
-  File "/oname=$PLUGINSDIR\welcome_150.bmp" "art\welcome_150.bmp"
-  File "/oname=$PLUGINSDIR\welcome_175.bmp" "art\welcome_175.bmp"
-  File "/oname=$PLUGINSDIR\welcome_200.bmp" "art\welcome_200.bmp"
-  File "/oname=$PLUGINSDIR\welcome_250.bmp" "art\welcome_250.bmp"
+  File "/oname=$PLUGINSDIR\welcome_280.bmp" "art\welcome_280.bmp"
+  File "/oname=$PLUGINSDIR\welcome_300.bmp" "art\welcome_300.bmp"
+  File "/oname=$PLUGINSDIR\welcome_321.bmp" "art\welcome_321.bmp"
+  File "/oname=$PLUGINSDIR\welcome_343.bmp" "art\welcome_343.bmp"
+  File "/oname=$PLUGINSDIR\welcome_367.bmp" "art\welcome_367.bmp"
+  File "/oname=$PLUGINSDIR\welcome_393.bmp" "art\welcome_393.bmp"
+  File "/oname=$PLUGINSDIR\welcome_420.bmp" "art\welcome_420.bmp"
+  File "/oname=$PLUGINSDIR\welcome_450.bmp" "art\welcome_450.bmp"
+  File "/oname=$PLUGINSDIR\welcome_481.bmp" "art\welcome_481.bmp"
+  File "/oname=$PLUGINSDIR\welcome_515.bmp" "art\welcome_515.bmp"
+  File "/oname=$PLUGINSDIR\welcome_551.bmp" "art\welcome_551.bmp"
+  File "/oname=$PLUGINSDIR\welcome_589.bmp" "art\welcome_589.bmp"
+  File "/oname=$PLUGINSDIR\welcome_631.bmp" "art\welcome_631.bmp"
+  File "/oname=$PLUGINSDIR\welcome_675.bmp" "art\welcome_675.bmp"
+  File "/oname=$PLUGINSDIR\welcome_722.bmp" "art\welcome_722.bmp"
+  File "/oname=$PLUGINSDIR\welcome_773.bmp" "art\welcome_773.bmp"
+  File "/oname=$PLUGINSDIR\welcome_827.bmp" "art\welcome_827.bmp"
+  File "/oname=$PLUGINSDIR\welcome_884.bmp" "art\welcome_884.bmp"
+  File "/oname=$PLUGINSDIR\welcome_946.bmp" "art\welcome_946.bmp"
+  File "/oname=$PLUGINSDIR\welcome_1013.bmp" "art\welcome_1013.bmp"
+  File "/oname=$PLUGINSDIR\welcome_1084.bmp" "art\welcome_1084.bmp"
   ${IfNot} ${RunningX64}
     MessageBox MB_OK|MB_ICONSTOP "NO BGM CAT은 64비트 Windows에서만 설치할 수 있어요."
     Abort
