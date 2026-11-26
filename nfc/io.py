@@ -1,52 +1,229 @@
-"""영상 읽기/쓰기 도우미 (ffmpeg 파이프 사용)."""
+"""영상 읽기/쓰기 도우미 (ffmpeg 파이프 사용).
+
+FrameSource : 영상 한 개에서 프레임을 번호로 꺼내 쓰는 읽기 도구.
+              첫 영상과 규격(가로·세로·초당 프레임 수)이 다르면 첫 영상 규격으로 바꿔서 읽는다.
+Writer      : 프레임을 받아 H.264 영상으로 저장한다.
+"""
 import json
+import os
 import subprocess
+from collections import OrderedDict
+from fractions import Fraction
 
 import numpy as np
 
+FFMPEG = "ffmpeg"
+FFPROBE = "ffprobe"
+_NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # 윈도우에서 검은 창이 뜨지 않게
 
-def probe(path):
-    """영상의 가로, 세로, 프레임 수, 초당 프레임 수를 돌려준다."""
-    out = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames",
-         "-show_entries", "stream=width,height,r_frame_rate,nb_read_frames",
-         "-of", "json", path],
-        capture_output=True, text=True, check=True).stdout
-    s = json.loads(out)["streams"][0]
-    num, den = s["r_frame_rate"].split("/")
-    return {"w": int(s["width"]), "h": int(s["height"]),
-            "n": int(s["nb_read_frames"]), "fps": float(num) / float(den)}
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, creationflags=_NO_WINDOW, **kw)
+
+
+def set_tools(ffmpeg, ffprobe):
+    """ffmpeg / ffprobe 실행 파일 위치를 정한다 (설치 폴더에 함께 넣을 때)."""
+    global FFMPEG, FFPROBE
+    FFMPEG, FFPROBE = ffmpeg, ffprobe
+
+
+# 색 변환(YUV <-> BGR)을 정밀하게: 기본 설정은 변환 때 미세한 잡음을 넣어 화질이 떨어진다
+SWS_IN = "bicubic+accurate_rnd+full_chroma_int+full_chroma_inp"
+SWS_OUT = "bicubic+accurate_rnd+full_chroma_int"
+
+
+class VideoError(Exception):
+    """사용자에게 그대로 보여 줄 수 있는 오류."""
+
+
+def probe(path, count=True):
+    """영상 정보를 돌려준다.
+
+    w, h, fps(Fraction), n(프레임 수), duration, vbitrate(영상 비트레이트, 모르면 None),
+    audio(소리 정보 또는 None), color(색 정보 태그)
+    """
+    if not os.path.isfile(path):
+        raise VideoError(f"파일을 찾을 수 없습니다: {path}")
+    cmd = [FFPROBE, "-v", "error", "-show_entries",
+           "stream=index,codec_type,width,height,r_frame_rate,avg_frame_rate,nb_frames,"
+           "nb_read_frames,bit_rate,sample_rate,channels,color_primaries,color_transfer,"
+           "color_space,color_range:format=duration,bit_rate", "-of", "json"]
+    if count:
+        cmd += ["-count_frames"]
+    out = run(cmd + [path], capture_output=True, text=True, encoding="utf-8")
+    if out.returncode != 0:
+        raise VideoError(f"영상을 읽을 수 없습니다: {os.path.basename(path)}")
+    data = json.loads(out.stdout)
+    v = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), None)
+    a = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), None)
+    if v is None:
+        raise VideoError(f"영상이 들어 있지 않은 파일입니다: {os.path.basename(path)}")
+    fps = Fraction(v.get("r_frame_rate") or v.get("avg_frame_rate") or "30/1")
+    if fps <= 0:
+        fps = Fraction(30)
+    n = int(v.get("nb_read_frames") or v.get("nb_frames") or 0)
+    duration = float(data.get("format", {}).get("duration") or 0)
+    if n <= 0:
+        n = int(round(duration * fps))
+    vb = v.get("bit_rate") or data.get("format", {}).get("bit_rate")
+    color = {k: v.get(k) for k in ("color_primaries", "color_transfer", "color_space", "color_range")
+             if v.get(k) and v.get(k) != "unknown"}
+    audio = None
+    if a is not None:
+        audio = {"sample_rate": int(a.get("sample_rate") or 48000), "channels": int(a.get("channels") or 2)}
+    return {"path": path, "w": int(v["width"]), "h": int(v["height"]), "fps": fps, "n": n,
+            "duration": duration, "vbitrate": int(vb) if vb else None, "audio": audio, "color": color}
+
+
+class FrameSource:
+    """영상 한 개의 프레임을 번호로 꺼낸다.
+
+    spec=(W, H, fps) 를 주면 그 규격으로 바꿔서 읽는다 (첫 영상 규격에 맞출 때).
+    최근에 읽은 프레임 몇 장을 기억해 두어, 같은 프레임을 다시 달라고 하면 바로 돌려준다.
+    """
+
+    def __init__(self, path, spec=None, cache=48):
+        self.info = probe(path)
+        self.path = path
+        i = self.info
+        W, H, fps = spec if spec else (i["w"], i["h"], i["fps"])
+        self.W, self.H, self.fps = W, H, Fraction(fps)
+        self.converted = (i["w"], i["h"], i["fps"]) != (W, H, self.fps)
+        if self.converted and abs(i["w"] / i["h"] - W / H) > 0.01:
+            raise VideoError(f"화면 비율이 첫 번째 영상과 달라서 이어 붙일 수 없습니다: "
+                             f"{os.path.basename(path)} ({i['w']}x{i['h']}, 첫 영상 {W}x{H})")
+        f = []
+        if (i["w"], i["h"]) != (W, H):
+            f.append(f"scale={W}:{H}:flags=lanczos+accurate_rnd+full_chroma_int+full_chroma_inp")
+        if i["fps"] != self.fps:
+            f.append(f"fps={self.fps.numerator}/{self.fps.denominator}")
+        self._base = f
+        self.n = self._count() if self.converted else i["n"]
+        self.last = self.n - 1
+        self._cap = cache
+        self._cache = OrderedDict()
+        self._proc, self._next = None, None
+        self._size = W * H * 3
+
+    def _count(self):
+        vf = ",".join(self._base + ["scale=8:8"])
+        out = run([FFMPEG, "-v", "error", "-i", self.path, "-vf", vf, "-f", "rawvideo",
+                   "-pix_fmt", "gray", "-"], capture_output=True).stdout
+        return len(out) // 64
+
+    def _open(self, start):
+        self.close()
+        vf = ",".join(self._base + [f"select=gte(n\\,{start})", f"scale=flags={SWS_IN}", "format=bgr24"])
+        self._proc = subprocess.Popen(
+            [FFMPEG, "-v", "error", "-i", self.path, "-vf", vf, "-fps_mode", "passthrough",
+             "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
+            stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=_NO_WINDOW)
+        self._next = start
+
+    def get(self, n):
+        n = int(min(max(n, 0), self.last))
+        if n in self._cache:
+            self._cache.move_to_end(n)
+            return self._cache[n]
+        if self._proc is None or n < self._next or n > self._next + 90:
+            self._open(n)
+        while self._next <= n:
+            buf = bytearray(self._size)
+            view, got = memoryview(buf), 0
+            while got < self._size:
+                k = self._proc.stdout.readinto(view[got:])
+                if not k:
+                    break
+                got += k
+            if got < self._size:      # 영상이 생각보다 일찍 끝남
+                self.last = self._next - 1
+                self.close()
+                return self.get(n)
+            f = np.frombuffer(buf, np.uint8).reshape(self.H, self.W, 3)
+            self._cache[self._next] = f
+            if len(self._cache) > self._cap:
+                self._cache.popitem(last=False)
+            self._next += 1
+        return self._cache[n]
+
+    def close(self):
+        if self._proc is not None:
+            try:
+                self._proc.stdout.close()
+                self._proc.kill()
+                self._proc.wait()
+            except Exception:
+                pass
+        self._proc, self._next = None, None
 
 
 def read_frames(path, start, count, size=None):
-    """start번 프레임부터 count장을 BGR uint8 배열(N,H,W,3)로 읽는다.
-
-    size=(w,h)를 주면 그 크기로 줄여서 읽는다.
-    """
-    info = probe(path) if size is None else None
-    w, h = size if size else (info["w"], info["h"])
+    """start번 프레임부터 count장을 BGR uint8 배열(N,H,W,3)로 읽는다 (시험·검수용)."""
+    if size is None:
+        i = probe(path, count=False)
+        w, h = i["w"], i["h"]
+    else:
+        w, h = size
     vf = f"select='between(n,{start},{start + count - 1})'"
     if size:
         vf += f",scale={w}:{h}:flags=area"
-    cmd = ["ffmpeg", "-v", "error", "-i", path, "-vf", vf, "-fps_mode", "vfr",
-           "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
-    raw = subprocess.run(cmd, capture_output=True, check=True).stdout
+    raw = run([FFMPEG, "-v", "error", "-i", path, "-vf", vf, "-fps_mode", "vfr",
+               "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], capture_output=True, check=True).stdout
     return np.frombuffer(raw, np.uint8).reshape(-1, h, w, 3)
+
+
+def quality_args(ref_bitrate, color=None):
+    """원본보다 약간 높은 화질로 저장하는 인코딩 설정.
+
+    CRF 16 으로 화질을 지키되, 비트레이트가 원본의 2배를 넘지 않게 묶는다.
+    """
+    args = ["-c:v", "libx264", "-preset", "medium", "-crf", "16", "-pix_fmt", "yuv420p"]
+    if ref_bitrate:
+        args += ["-maxrate", str(int(ref_bitrate * 2)), "-bufsize", str(int(ref_bitrate * 4))]
+    tag = {"color_primaries": "-color_primaries", "color_transfer": "-color_trc",
+           "color_space": "-colorspace", "color_range": "-color_range"}
+    for k, v in (color or {}).items():
+        args += [tag[k], v]
+    return args
 
 
 class Writer:
     """BGR 프레임을 받아 H.264 영상으로 저장한다 (소리는 나중에 합친다)."""
 
-    def __init__(self, path, w, h, fps, crf=14):
+    def __init__(self, path, w, h, fps, ref_bitrate=None, color=None):
+        fps = Fraction(fps)
         self.p = subprocess.Popen(
-            ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
-             "-s", f"{w}x{h}", "-r", str(fps), "-i", "-", "-c:v", "libx264",
-             "-preset", "medium", "-crf", str(crf), "-pix_fmt", "yuv420p", path],
-            stdin=subprocess.PIPE)
+            [FFMPEG, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
+             "-s", f"{w}x{h}", "-r", f"{fps.numerator}/{fps.denominator}", "-i", "-",
+             "-vf", f"scale=flags={SWS_OUT}:sws_dither=none,format=yuv420p"]
+            + quality_args(ref_bitrate, color) + [path],
+            stdin=subprocess.PIPE, creationflags=_NO_WINDOW)
+        self.count = 0
 
     def write(self, frame):
         self.p.stdin.write(np.ascontiguousarray(frame, np.uint8).tobytes())
+        self.count += 1
 
     def close(self):
         self.p.stdin.close()
-        self.p.wait()
+        if self.p.wait() != 0:
+            raise VideoError("영상을 저장하지 못했습니다.")
+
+
+def unique_path(path):
+    """같은 이름의 파일이 있으면 '이름 (2).확장자', '이름 (3).확장자' 처럼 번호를 붙인다."""
+    if not os.path.exists(path):
+        return path
+    base, ext = os.path.splitext(path)
+    k = 2
+    while os.path.exists(f"{base} ({k}){ext}"):
+        k += 1
+    return f"{base} ({k}){ext}"
+
+
+def output_path(src, suffix, ext):
+    """원본과 같은 폴더에 '원본이름_suffix.ext' 로 저장할 경로 (겹치면 번호를 붙인다)."""
+    folder = os.path.dirname(os.path.abspath(src))
+    stem = os.path.splitext(os.path.basename(src))[0]
+    return unique_path(os.path.join(folder, f"{stem}_{suffix}{ext}"))

@@ -1,19 +1,67 @@
-"""이음매 하나를 처리한다: 색 맞춤 -> 위치 맞춤 -> 보간.
+"""이음매 하나의 처리 계획: 색 맞춤 -> 위치 맞춤 -> 보간.
 
 용어
-  i : 앞 영상에서 마지막으로 쓰는 프레임 번호
-  j : 뒤 영상에서 A[i] 와 같은 순간인 프레임 번호 (실제로 이어 붙는 첫 프레임은 B[j+1])
-  d : 이음매 기준 시간. A[i+d] 와 B[j+d] 가 같은 순간이다.
+  a : 앞 영상에서 마지막으로 쓰는 프레임 번호
+  b : 뒤 영상에서 앞 영상 a 번과 같은 순간인 프레임 번호 (실제로 이어 붙는 첫 프레임은 b+1)
+  d : 이음매 기준 시간. 앞 영상 a+d 번과 뒤 영상 b+d 번이 같은 순간이다.
+
+여러 영상을 이을 때는 앞에서부터 차례로 계획을 세운다.
+뒤 영상의 색·위치는 "결과 영상에 실제로 나가는 앞 영상 프레임"(앞 이음매의 보정까지 반영된 것)에
+맞추기 때문에, 이음매마다 바로 앞 영상에 맞추는 방식이 자연스럽게 이어진다.
 """
+from dataclasses import dataclass, field
+
+import numpy as np
+
 from . import align, color, morph
 
 
-def window(i, j, last_a, half=3):
+@dataclass
+class SeamPlan:
+    a: int
+    b: int
+    last_a: int
+    last_b: int
+    gains: np.ndarray = None       # gains[k]: 뒤 영상 b+k 번에 곱할 색 비율 (k<0 은 gains[0])
+    T: tuple = None                # 위치 맞춤 변환
+    amt: np.ndarray = None         # amt[k]: 뒤 영상 b+k 번에 적용할 위치 맞춤 양
+    window: tuple = None           # 보간 구간 (d0, d1)
+    method: str = "rife"
+    info: dict = field(default_factory=dict)
+
+    def correct_b(self, frame, m):
+        """뒤 영상 m 번 원본 프레임에 이 이음매의 색·위치 보정을 적용한다."""
+        k = m - self.b
+        if self.gains is not None:
+            if k < 0:
+                frame = color.apply(frame, self.gains[0])
+            elif k < len(self.gains):
+                frame = color.apply(frame, self.gains[k])
+        if self.T is not None:
+            if k < 0:
+                a = self.amt[0]
+            elif k < len(self.amt):
+                a = self.amt[k]
+            else:
+                a = 0.0
+            frame, _ = align.apply(frame, self.T, float(a))
+        return frame
+
+    def mix_at(self, d):
+        """보간 구간 안이면 앞→뒤로 넘어간 비율(0~1), 아니면 None."""
+        if self.window is None:
+            return None
+        d0, d1 = self.window
+        if d0 <= d <= d1:
+            return (d - d0 + 1) / (d1 - d0 + 2)
+        return None
+
+
+def window(a, b, last_a, last_b, half=3):
     """보간 구간 [d0, d1] 을 정한다. 양쪽 영상에 모두 프레임이 있는 범위 안에서만 잡는다."""
     total = 2 * half
-    lo, hi = -j, last_a - i            # 겹치는 범위
-    d0, d1 = max(lo, -half + 1), min(hi, half)
-    # 한쪽이 모자라면 다른 쪽으로 늘려 길이를 유지한다
+    lo, hi = -b, min(last_a - a, last_b - b)     # 두 영상이 겹치는 범위
+    d0 = max(lo, -half + 1)
     d1 = min(hi, d0 + total - 1)
     d0 = max(lo, d1 - total + 1)
     if d1 < d0:
@@ -21,69 +69,29 @@ def window(i, j, last_a, half=3):
     return d0, d1
 
 
-def render(get_a, get_b, i, j, last_a, n_after, *, do_color=True, do_align=True,
-           do_morph=True, fade=30, half=3, morph_method="rife"):
-    """이음매 뒤쪽 결과 프레임들을 만든다.
-
-    get_a(n), get_b(n): 원본 프레임을 돌려주는 함수
-    n_after: 이음매 뒤로 만들 프레임 수 (B[j+1] 부터)
-
-    돌려주는 값: (head, tail, info)
-      head: {A 프레임 번호: 바뀐 프레임}  - 보간 때문에 바뀐 앞 영상 프레임
-      tail: B[j+1] 부터 n_after 장의 결과 프레임
-    """
-    need = max(fade, n_after) + 1
-    info = {}
-    b_raw = lambda k: get_b(j + k)
-
-    gains = None
-    if do_color:
-        gains, seam_gain = color.plan(get_a(i), [b_raw(k) for k in range(min(fade, need - 1) + 1)], fade)
-        info["color_gain_bgr"] = [round(float(x), 4) for x in seam_gain]
-
-    def colored(k):
-        f = b_raw(k)
-        if gains is None:
-            return f
-        g = gains[0] if k < 0 else (gains[k] if k < len(gains) else None)
-        return f if g is None else color.apply(f, g)
-
-    T = None
+def make_plan(get_a, get_b, a, b, last_a, last_b, *, do_color=True, do_align=True,
+              do_morph=True, fade=30, half=3, method="rife"):
+    """get_a(n): 결과 영상에 나가는 모습의 앞 영상 프레임, get_b(n): 뒤 영상 원본 프레임."""
+    p = SeamPlan(a, b, last_a, last_b, method=method)
+    n = int(min(fade, last_b - b))
+    if do_color and n >= 1:
+        gains, seam_gain = color.plan(get_a(a), [get_b(b + k) for k in range(n + 1)], n)
+        p.gains = gains[:n + 1]
+        p.info["color_gain_bgr"] = [round(float(x), 4) for x in seam_gain]
     if do_align:
-        T, resid = align.estimate(get_a(i), colored(0))
-        H, W = get_a(i).shape[:2]
+        bb = get_b(b) if p.gains is None else color.apply(get_b(b), p.gains[0])
+        T, resid = align.estimate(get_a(a), bb)
+        H, W = bb.shape[:2]
         applied = align.limit(T, W, H)       # 확대 한도 안에서 적용할 비율
-        amt = align.amounts(need, fade) * applied
-        info["align"] = {"scale": round(T[0], 4), "tx": round(T[1], 1), "ty": round(T[2], 1),
-                         "residual_px": round(resid, 1), "applied": round(applied, 3)}
-
-    def fixed(k):
-        f = colored(k)
-        if T is None:
-            return f
-        a = applied if k < 0 else (amt[k] if k < len(amt) else 0.0)
-        out, z = align.apply(f, T, float(a))
-        if k == 0:
-            info["align"]["zoom_at_seam"] = round(z, 4)
-        return out
-
-    if T is not None:
-        fixed(0)  # 이음매에서의 확대 배율 기록
-
-    head, tail = {}, [None] * n_after
-    win = window(i, j, last_a, half) if do_morph else None
-    if win:
-        d0, d1 = win
-        info["morph_window"] = [d0, d1]
-        info["morph_method"] = morph_method if (morph_method != "rife" or morph.rife_ready()) else "opencv"
-        for d in range(d0, d1 + 1):
-            mix = (d - d0 + 1) / (d1 - d0 + 2)
-            f = morph.between(get_a(i + d), fixed(d), mix, morph_method)
-            if d <= 0:
-                head[i + d] = f
-            elif d - 1 < n_after:
-                tail[d - 1] = f
-    for k in range(1, n_after + 1):
-        if tail[k - 1] is None:
-            tail[k - 1] = fixed(k)
-    return head, tail, info
+        p.T = T
+        p.amt = align.amounts(max(n, 1) + 1, max(n, 1)) * applied
+        z = align.matrix(T, applied, W, H)[1]
+        p.info["align"] = {"scale": round(T[0], 4), "tx": round(T[1], 1), "ty": round(T[2], 1),
+                           "residual_px": round(resid, 1), "applied": round(applied, 3),
+                           "zoom_at_seam": round(z, 4)}
+    if do_morph:
+        p.window = window(a, b, last_a, last_b, half)
+        if p.window:
+            p.info["morph_window"] = list(p.window)
+            p.info["morph_method"] = method if (method != "rife" or morph.rife_ready()) else "opencv"
+    return p

@@ -43,13 +43,18 @@ def between(a, b, mix, method="rife"):
 def _between_rife(a, b, mix):
     with tempfile.TemporaryDirectory() as d:
         pa, pb, po = (os.path.join(d, n) for n in ("a.png", "b.png", "o.png"))
-        cv2.imwrite(pa, a, [cv2.IMWRITE_PNG_COMPRESSION, 1])
-        cv2.imwrite(pb, b, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+        # cv2.imwrite 는 윈도우에서 한글이 들어간 경로에 저장하지 못하므로 직접 쓴다
+        for path, img in ((pa, a), (pb, b)):
+            with open(path, "wb") as fh:
+                fh.write(cv2.imencode(".png", img, [cv2.IMWRITE_PNG_COMPRESSION, 1])[1].tobytes())
         env = dict(os.environ, **(_rife["env"] or {}))
-        subprocess.run([_rife["exe"], "-0", pa, "-1", pb, "-o", po, "-m", _rife["model"],
-                        "-s", f"{mix:.6f}", "-g", _rife["gpu"]],
-                       check=True, capture_output=True, env=env)
-        out = cv2.imread(po, cv2.IMREAD_COLOR)
+        r = subprocess.run([_rife["exe"], "-0", pa, "-1", pb, "-o", po, "-m", _rife["model"],
+                            "-s", f"{mix:.6f}", "-g", _rife["gpu"]],
+                           capture_output=True, env=env,
+                           creationflags=0x08000000 if os.name == "nt" else 0)
+        out = None
+        if r.returncode == 0 and os.path.isfile(po):
+            out = cv2.imdecode(np.fromfile(po, np.uint8), cv2.IMREAD_COLOR)
     if out is None or out.shape != a.shape:
         return _between_opencv(a, b, mix)
     return out
