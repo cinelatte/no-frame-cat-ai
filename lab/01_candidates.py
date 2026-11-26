@@ -1,5 +1,5 @@
 import sys, time, numpy as np
-sys.path.insert(0, ".")
+sys.path.insert(0, "app")
 from nfc.io import read_frames
 from nfc.candidates import cost_matrix, pick, SMALL
 A_PATH, B_PATH = sys.argv[1], sys.argv[2]

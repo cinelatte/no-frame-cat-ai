@@ -1,6 +1,6 @@
 """마지막 프레임·끝부분 영상 저장 검수."""
 import sys, os, subprocess, numpy as np, cv2
-sys.path.insert(0, "/home/claude/no-frame-cat")
+sys.path.insert(0, "/home/claude/no-frame-cat/app")
 from nfc.extras import save_last_frame, save_tail
 from nfc.io import read_frames, probe
 src = sys.argv[1]

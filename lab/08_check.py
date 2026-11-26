@@ -1,6 +1,6 @@
 """결과 영상 검수: 프레임 수, 소리 길이, 이음매 끊김, 색 이어짐, 가장자리 빈 곳."""
 import sys, json, subprocess, numpy as np
-sys.path.insert(0, "/home/claude/no-frame-cat")
+sys.path.insert(0, "/home/claude/no-frame-cat/app")
 from nfc.io import read_frames, probe
 from nfc.flowutil import flow, gray_norm
 from nfc.color import gain_between

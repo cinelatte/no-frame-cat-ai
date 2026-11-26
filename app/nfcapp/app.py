@@ -1,0 +1,174 @@
+"""NO FRAME CAT 창 프로그램. 바로가기 아이콘이 이 파일을 실행한다.
+
+화면은 ui/index.html (NO BGM CAT 과 같은 HTML·CSS 구조), 창은 운영체제 내장 웹 표시 엔진
+(Windows: Edge WebView2, Mac: WKWebView)으로 띄운다.
+"""
+import json
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+from . import config
+from .log import get_logger
+from .session import Session
+
+log = get_logger()
+UI_DIR = Path(__file__).resolve().parent.parent / "ui"
+ICON = Path(__file__).resolve().parent.parent / "assets" / "icon" / "NoFrameCat.ico"
+APP_USER_MODEL_ID = "Cinelatte.NoFrameCat"
+
+NOTICES = [
+    {"name": "RIFE v4.6 (보간 모델)", "by": "Zhewei Huang, Tianyuan Zhang, Wen Heng, Boxin Shi, Shuchang Zhou", "license": "MIT"},
+    {"name": "rife-ncnn-vulkan", "by": "nihui", "license": "MIT"},
+    {"name": "FFmpeg", "by": "FFmpeg developers", "license": "GPL v3"},
+    {"name": "OpenCV", "by": "OpenCV team", "license": "Apache 2.0"},
+    {"name": "NumPy", "by": "NumPy developers", "license": "BSD"},
+    {"name": "pywebview", "by": "Roman Sirokov and contributors", "license": "BSD"},
+    {"name": "Pretendard (글꼴)", "by": "Kil Hyung-jin (길형진)", "license": "SIL Open Font License 1.1"},
+]
+
+
+def reveal_in_folder(path: str) -> bool:
+    """파일이 있는 폴더를 열고 그 파일을 선택한다."""
+    p = Path(path)
+    try:
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer", "/select,", str(p)] if p.exists() else ["explorer", str(p.parent)])
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", str(p)] if p.exists() else ["open", str(p.parent)])
+        else:
+            subprocess.Popen(["xdg-open", str(p.parent)])
+        return True
+    except OSError:
+        log.exception("reveal failed %s", path)
+        return False
+
+
+class Api:
+    """화면(JavaScript)에서 window.pywebview.api.이름() 으로 부르는 기능들."""
+
+    def __init__(self, session: Session):
+        self._s = session
+        self._window = None
+
+    def _set_window(self, w):
+        self._window = w
+
+    def state(self):
+        return self._s.state()
+
+    def pick_files(self):
+        import webview
+        exts = ";".join("*" + e for e in config.SUPPORTED_EXTENSIONS)
+        paths = self._window.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=True,
+                                                file_types=(f"영상 파일 ({exts})", "모든 파일 (*.*)"))
+        return self._s.add(list(paths)) if paths else []
+
+    def add_paths(self, paths):
+        return self._s.add([p for p in paths if p])
+
+    def remove(self, vid):
+        return self._s.remove(int(vid))
+
+    def move(self, vid, delta):
+        return self._s.move(int(vid), int(delta))
+
+    def analyze(self):
+        return self._s.analyze()
+
+    def choose(self, seam, idx):
+        return self._s.choose(int(seam), int(idx))
+
+    def set_option(self, seam, key, value):
+        return self._s.set_option(int(seam), str(key), bool(value))
+
+    def preview(self, seam, idx):
+        return self._s.preview(int(seam), int(idx))
+
+    def render(self):
+        return self._s.render()
+
+    def stop(self):
+        return self._s.stop()
+
+    def save_last_frame(self, vid):
+        return self._s.save_last_frame(int(vid))
+
+    def save_tail(self, vid):
+        return self._s.save_tail(int(vid))
+
+    def reveal(self, path):
+        return reveal_in_folder(path)
+
+    def open_logs(self):
+        d = config.logs_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        f = d / "NoFrameCat.log"
+        return reveal_in_folder(str(f if f.exists() else d))
+
+    def info(self):
+        return {"rows": [["버전", config.APP_VERSION],
+                         ["보간", "RIFE v4.6" if self._s.rife else "대체 방식 (RIFE 를 찾지 못함)"],
+                         ["프로그램 폴더", str(config.app_dir())],
+                         ["결과 저장", "첫 번째 영상과 같은 폴더 · 첫영상이름_NoFrameCat"],
+                         ["마지막 프레임", "원본과 같은 폴더 · 원본이름_lastframe.png"],
+                         ["끝부분", "원본과 같은 폴더 · 원본이름_tail.mp4 (마지막 2초)"]],
+                "notices": NOTICES}
+
+
+def main():
+    import webview
+    from webview.dom import DOMEventHandler
+
+    holder = {}
+
+    def push(event):
+        w = holder.get("w")
+        if w is not None:
+            try:
+                w.evaluate_js("window.nfc && window.nfc.onEvent(%s)" % json.dumps(event, ensure_ascii=False))
+            except Exception:
+                log.exception("push failed")
+
+    session = Session(on_event=push)
+    api = Api(session)
+    window = webview.create_window(config.APP_NAME, url=str(UI_DIR / "index.html"), js_api=api,
+                                   width=1040, height=680, min_size=(980, 620), background_color="#FFFFFF",
+                                   text_select=False, zoomable=False)
+    holder["w"] = window
+    api._set_window(window)
+
+    def on_closing():
+        if session.state()["busy"]:
+            ok = window.create_confirmation_dialog(config.APP_NAME, "처리 중이에요. 중지하고 닫을까요?")
+            if not ok:
+                return False
+        threading.Thread(target=session.close, daemon=True).start()
+        return True
+
+    def on_drop(e):
+        files = (e.get("dataTransfer") or {}).get("files") or []
+        paths = [f.get("pywebviewFullPath") for f in files if f.get("pywebviewFullPath")]
+        if paths:
+            session.add(paths)
+
+    def bind(w):
+        w.dom.document.events.drop += DOMEventHandler(on_drop, prevent_default=True, stop_propagation=True)
+
+    window.events.closing += on_closing
+    if sys.platform == "win32":
+        # 작업 표시줄에서 python 아이콘이 아니라 NO FRAME CAT 아이콘으로 보이게 한다
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+        except Exception:
+            log.exception("AppUserModelID failed")
+    log.info("start %s rife=%s", config.APP_VERSION, session.rife)
+    webview.start(bind, window, gui="edgechromium" if sys.platform == "win32" else None, debug=False,
+                  icon=str(ICON) if ICON.exists() else None)
+    session.close()
+
+
+if __name__ == "__main__":
+    main()

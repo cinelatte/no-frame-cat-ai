@@ -53,7 +53,7 @@ def _small(f):
     return cv2.resize(f, SMALL, interpolation=cv2.INTER_AREA)
 
 
-def cost_matrix(A, B, keep=KEEP, progress=None):
+def cost_matrix(A, B, keep=KEEP, progress=None, cancel=None):
     """A: 앞 영상 끝부분 프레임들, B: 뒤 영상 앞부분 프레임들 (축소 BGR).
 
     돌려주는 값: (위치 어긋남, 남는 차이, 움직임 차이) 세 행렬. 크기는 (len(A), len(B)-1).
@@ -98,8 +98,12 @@ def cost_matrix(A, B, keep=KEEP, progress=None):
         res[i, j] = np.mean(np.abs(w.astype(np.float32) - ga[i]))
         d = ma[i] - mb[j]
         mot[i, j] = np.mean(np.hypot(d[..., 0], d[..., 1]))
-        if progress and k % 10 == 0:
-            progress(k / len(pairs))
+        if k % 10 == 0:
+            if cancel is not None and cancel.is_set():
+                from .io import Cancelled
+                raise Cancelled()
+            if progress:
+                progress(k / len(pairs))
     return pos, res, mot
 
 
@@ -137,7 +141,7 @@ def pick(pos, res, mot, top=5, min_gap=4):
     return out, total
 
 
-def find(src_a, src_b, a_lo, a_hi, b_hi, top=5, progress=None):
+def find(src_a, src_b, a_lo, a_hi, b_hi, top=5, progress=None, cancel=None):
     """앞 영상 a_lo~a_hi 프레임, 뒤 영상 0~b_hi 프레임 안에서 이음매 후보를 찾는다.
 
     src_a, src_b: get(n) 으로 프레임을 주는 읽기 도구 (FrameSource 또는 그와 같은 모양)
@@ -147,7 +151,7 @@ def find(src_a, src_b, a_lo, a_hi, b_hi, top=5, progress=None):
     """
     A = [_small(src_a.get(n)) for n in range(a_lo - 1, a_hi + 1)]   # i=0 은 움직임 계산용
     B = [_small(src_b.get(n)) for n in range(0, b_hi + 2)]
-    pos, res, mot = cost_matrix(A, B, progress=progress)
+    pos, res, mot = cost_matrix(A, B, progress=progress, cancel=cancel)
     cands, _ = pick(pos, res, mot, top=top)
     for c in cands:
         c["a"] = a_lo - 1 + c.pop("i")

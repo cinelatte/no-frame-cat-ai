@@ -1,6 +1,6 @@
 """2단계 결과물: 실제 두 씬을 RIFE 보간으로 이어 붙이고, 마지막 프레임·끝부분을 저장한다."""
 import sys, time, json
-sys.path.insert(0, "/home/claude/no-frame-cat")
+sys.path.insert(0, "/home/claude/no-frame-cat/app")
 from nfc import morph
 from nfc.engine import Job
 from nfc.extras import save_last_frame, save_tail

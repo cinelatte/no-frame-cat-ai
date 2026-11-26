@@ -1,5 +1,5 @@
 import sys, time
-sys.path.insert(0, ".")
+sys.path.insert(0, "app")
 from nfc.io import FrameSource
 from nfc import candidates as C
 a = FrameSource(sys.argv[1]); b = FrameSource(sys.argv[2])

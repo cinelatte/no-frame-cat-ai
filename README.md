@@ -6,20 +6,25 @@ Seedance 등으로 이어서 생성한 영상 2~4개를 이음매가 자연스�
 
 - 1단계 (핵심 기술 시험): 완료
 - 2단계 (처리 로직): 완료
-- 3단계 (창 프로그램): 다음
+- 3단계 (창 프로그램): 완료 — 노캣 그림·아이콘은 새 그림을 받으면 교체 (지금은 자리 표시와 NO BGM CAT 아이콘 임시 사용)
+- 4단계 (설치 파일): 다음
 
 ## 구성
 
 | 파일 | 하는 일 |
 |---|---|
-| `nfc/engine.py` | 창 프로그램이 쓰는 입구. `Job(영상 목록)` → `analyze()` 후보 찾기 → `preview()` 미리보기 → `render()` 저장 |
-| `nfc/extras.py` | 마지막 프레임 PNG(`_lastframe`), 마지막 2초 영상(`_tail`) 저장 |
-| `nfc/candidates.py` | 이음매 후보 찾기 (1차 거르기 → 정밀 점수 → 한 프레임 단위 다듬기) |
-| `nfc/seam.py` | 이음매 하나의 처리 계획 (색 맞춤, 위치 맞춤, 보간 구간) |
-| `nfc/color.py` | 색·밝기 맞춤 |
-| `nfc/align.py` | 위치 맞춤 (화면 밀기 + 확대, 확대 한도 5%) |
-| `nfc/morph.py` | 보간 (RIFE, 없으면 OpenCV 대체) |
-| `nfc/io.py` | 영상 읽기·쓰기, 규격 변환, 파일 이름 |
+| `app/nfcapp/app.py` | 창 프로그램 (pywebview, NO BGM CAT 과 같은 구조) |
+| `app/nfcapp/session.py` | 창과 엔진 사이의 상태 관리 (목록, 후보 찾기, 미리보기, 이어 붙이기, 중지) |
+| `app/nfcapp/config.py` | 설정 (최대 4개, 미리보기 크기, RIFE·FFmpeg 위치) |
+| `app/ui/` | 창 화면 (HTML·CSS·JS, Pretendard 글꼴) |
+| `app/nfc/engine.py` | 창 프로그램이 쓰는 입구. `Job(영상 목록)` → `analyze()` 후보 찾기 → `preview()` 미리보기 → `render()` 저장 |
+| `app/nfc/extras.py` | 마지막 프레임 PNG(`_lastframe`), 마지막 2초 영상(`_tail`) 저장 |
+| `app/nfc/candidates.py` | 이음매 후보 찾기 (1차 거르기 → 정밀 점수 → 한 프레임 단위 다듬기) |
+| `app/nfc/seam.py` | 이음매 하나의 처리 계획 (색 맞춤, 위치 맞춤, 보간 구간) |
+| `app/nfc/color.py` | 색·밝기 맞춤 |
+| `app/nfc/align.py` | 위치 맞춤 (화면 밀기 + 확대, 확대 한도 5%) |
+| `app/nfc/morph.py` | 보간 (RIFE, 없으면 OpenCV 대체) |
+| `app/nfc/io.py` | 영상 읽기·쓰기, 규격 변환, 파일 이름 |
 | `lab/` | 시험 스크립트 |
 
 ## 정한 규칙
@@ -40,3 +45,14 @@ Seedance 등으로 이어서 생성한 영상 2~4개를 이음매가 자연스�
 - 저장 화질: 원본 대비 PSNR 41.1dB → 46.8dB (색 변환 정밀 설정 후, 원본을 직접 다시 압축한 것과 같은 수준)
 - 마지막 프레임: 원본 마지막 프레임과 픽셀 차이 0
 - 끝부분: 정확히 60프레임(2초), 원본 마지막 60프레임과 일치
+
+## 개발용 실행
+
+```sh
+cd app
+pip install numpy opencv-python-headless pywebview
+NOFRAMECAT_RIFE=/rife/폴더 python -m nfcapp.app      # 창 (RIFE 폴더에 rife-ncnn-vulkan 과 rife-v4.6)
+python ../lab/devserver.py 8765                       # 창 없이 브라우저로 화면 시험: http://127.0.0.1:8765/index.html?dev
+```
+
+RIFE 를 찾지 못하면 보간은 OpenCV 대체 방식으로 처리된다.

@@ -1,6 +1,6 @@
 """2단계 시험: 영상 여러 개를 이어 붙인다. 후보는 이음매마다 1순위를 고른다."""
 import sys, time, json
-sys.path.insert(0, "/home/claude/no-frame-cat")
+sys.path.insert(0, "/home/claude/no-frame-cat/app")
 from nfc import morph
 from nfc.engine import Job
 paths = sys.argv[1:]

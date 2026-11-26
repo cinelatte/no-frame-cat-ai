@@ -36,6 +36,10 @@ class VideoError(Exception):
     """사용자에게 그대로 보여 줄 수 있는 오류."""
 
 
+class Cancelled(Exception):
+    """사용자가 중지했다."""
+
+
 def probe(path, count=True):
     """영상 정보를 돌려준다.
 
@@ -209,6 +213,14 @@ class Writer:
         self.p.stdin.close()
         if self.p.wait() != 0:
             raise VideoError("영상을 저장하지 못했습니다.")
+
+    def close_quietly(self):
+        try:
+            self.p.stdin.close()
+        except Exception:
+            pass
+        self.p.kill()
+        self.p.wait()
 
 
 def unique_path(path):

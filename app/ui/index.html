@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>NO FRAME CAT</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="brand">
+    <h1 class="brand-title">NO<br>FRAME<br>CAT</h1>
+    <p class="brand-sub">영상 이어 붙이기와 컬러 수정</p>
+    <div class="cat-shadow" aria-hidden="true"></div>
+    <!-- 노캣 그림: 받으면 img/nocat-frame.png 로 넣고 아래 자리 표시를 바꾼다 -->
+    <div class="cat-slot" aria-hidden="true">노캣 그림 자리</div>
+  </aside>
+
+  <main class="panel" id="panel">
+    <header class="panel-head">
+      <h2>영상 목록</h2>
+      <span class="count" id="count">0개</span>
+      <button class="link" id="btnInfo" type="button">정보</button>
+    </header>
+
+    <section class="list-wrap" id="listWrap">
+      <div class="drop" id="drop">
+        <div class="drop-title">이어 붙일 영상을 끌어다 놓으세요</div>
+        <div class="drop-sub">2~4개 · 목록 위에서부터 차례로 이어 붙여요</div>
+      </div>
+      <ol class="list" id="list" aria-live="polite"></ol>
+      <p class="hint" id="hint"></p>
+
+      <section class="work" id="work" hidden>
+        <div class="busy" id="busy" hidden>
+          <div class="busy-msg" id="busyMsg">후보 찾는 중</div>
+          <div class="busy-line"><div class="bar-track wide"><div class="bar-fill" id="busyFill"></div></div><span id="busyPct">0%</span></div>
+        </div>
+
+        <div class="preview" id="preview" hidden>
+          <div class="pv-screen">
+            <img id="pvImg" alt="">
+            <div class="pv-wait" id="pvWait">미리보기 만드는 중…</div>
+          </div>
+          <div class="pv-side">
+            <div class="pv-title" id="pvTitle">미리보기</div>
+            <div class="pv-sub" id="pvSub"></div>
+            <div class="pv-time">
+              <div class="pv-track" id="pvTrack"><div class="pv-pos" id="pvPos"></div><div class="pv-seam" id="pvSeam"></div></div>
+              <div class="pv-labels"><span>앞 영상</span><span>이음매</span><span>뒤 영상</span></div>
+            </div>
+            <div class="pv-ctrl">
+              <button class="btn-sm" id="pvPlay" type="button">멈춤</button>
+              <div class="speed" id="pvSpeed" role="group" aria-label="재생 속도">
+                <button type="button" data-speed="1" class="on">1배</button><button type="button" data-speed="0.5">0.5배</button><button type="button" data-speed="0.25">0.25배</button>
+              </div>
+            </div>
+            <div class="pv-note">미리보기는 빠른 보간으로 만들어요. 저장할 때는 RIFE 로 더 깨끗하게 이어요.</div>
+          </div>
+        </div>
+
+        <div id="seams"></div>
+        <div class="result" id="result" hidden></div>
+      </section>
+
+      <div class="drop-over" id="dropOver" aria-hidden="true"><span>놓으면 목록에 올라가요</span></div>
+    </section>
+
+    <footer class="bar">
+      <button class="btn" id="btnAdd" type="button">파일 추가</button>
+      <button class="btn" id="btnFolder" type="button" disabled>결과 폴더 열기</button>
+      <button class="btn push" id="btnAnalyze" type="button" disabled>후보 찾기</button>
+      <button class="btn-main" id="btnRender" type="button" disabled>이어 붙이기</button>
+    </footer>
+
+    <div class="credit">
+      <svg width="40" height="29" viewBox="-6 0 136 100" fill="none" stroke="#EE2B3F" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M60 6C46 8 40 34 46 58C49 70 56 78 63 70C70 60 64 30 62 14C61 8 60 5 60 6M10 44C34 38 70 42 108 36M22 54C14 56 12 70 24 72C34 72 38 62 32 56M74 56C86 46 98 60 90 72C84 80 74 76 76 66M96 58C102 50 112 54 110 66C108 78 98 82 92 90M40 86C54 92 74 90 88 84M13 43L17 27L29 41.5M90 37.5L99 23L106 36M12 58L-2 53M11 64L-4 65M12 70L-1 77M112 60L126 55M113 66L128 67M110 72L123 79"/></svg>
+      <span>Cinelatte studio / NOCAT production</span>
+    </div>
+  </main>
+</div>
+
+<div class="toast" id="toast" role="status" hidden></div>
+
+<div class="modal" id="infoModal" hidden>
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="infoTitle">
+    <h3 id="infoTitle">NO FRAME CAT</h3>
+    <dl class="info-grid" id="infoGrid"></dl>
+    <h4>사용한 모델과 도구</h4>
+    <ul class="notices" id="notices"></ul>
+    <div class="modal-acts">
+      <button class="btn" id="btnLogs" type="button">기록 파일 폴더 열기</button>
+      <button class="btn-main small" id="btnInfoClose" type="button">닫기</button>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

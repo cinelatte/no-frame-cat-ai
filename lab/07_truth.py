@@ -1,6 +1,6 @@
 """정답을 아는 시험: 후보가 정답(같은 순간) 짝을 찾는지 확인."""
 import sys
-sys.path.insert(0, "/home/claude/no-frame-cat")
+sys.path.insert(0, "/home/claude/no-frame-cat/app")
 from nfc.engine import Job
 U = "/mnt/user-data/uploads/"
 job = Job(["1번 영상.mp4", "2번 영상.mp4", "3번 영상.mp4", "4번 영상.mp4"])

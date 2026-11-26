@@ -12,7 +12,7 @@ import os
 import uuid
 
 from . import candidates, morph
-from .io import FrameSource, VideoError, Writer, output_path, run
+from .io import Cancelled, FrameSource, VideoError, Writer, output_path, run
 from . import io as _io
 from .seam import make_plan
 
@@ -70,13 +70,14 @@ class Job:
         return a_lo, A.last, b_head - 1
 
     # ---------- 1. 후보 찾기 ----------
-    def analyze(self, progress=None):
+    def analyze(self, progress=None, cancel=None):
         """이음매마다 후보 목록을 찾는다. 각 후보에는 a, b, score, grade 와
         잘라내는 길이(cut_a_sec: 앞 영상 끝에서, cut_b_sec: 뒤 영상 앞에서)가 들어 있다."""
         m = len(self._ranges)
         for k, (a_lo, a_hi, b_hi) in enumerate(self._ranges):
             cb = _sub(progress, k / m, (k + 1) / m, f"이음매 {k + 1} 후보 찾는 중")
-            cands = candidates.find(self.sources[k], self.sources[k + 1], a_lo, a_hi, b_hi, progress=cb)
+            cands = candidates.find(self.sources[k], self.sources[k + 1], a_lo, a_hi, b_hi, progress=cb,
+                                    cancel=cancel)
             for c in cands:
                 c["seam"] = k
                 c["cut_a_sec"] = round((self.sources[k].last - c["a"]) / float(self.fps), 2)
@@ -124,7 +125,7 @@ class Job:
         return proc(k, n)
 
     # ---------- 3. 저장 ----------
-    def render(self, choices, options=None, out_path=None, progress=None, method="rife"):
+    def render(self, choices, options=None, out_path=None, progress=None, method="rife", cancel=None):
         """고른 후보로 이어 붙여 저장한다.
 
         choices: 이음매마다 고른 후보 (analyze 가 돌려준 것)
@@ -150,6 +151,9 @@ class Job:
             done = 0
             for k, f0, f1 in segs:
                 for n in range(f0, f1 + 1):
+                    if cancel is not None and cancel.is_set():
+                        w.close_quietly()
+                        raise Cancelled()
                     w.write(self._frame(plans, proc, k, n))
                     done += 1
                     if progress and done % 10 == 0:
@@ -167,12 +171,13 @@ class Job:
             progress("완료", 1.0)
         return out_path, [p.info for p in plans]
 
-    def preview(self, k, cand, out_path, seconds=1.0, option=None, method="opencv"):
-        """이음매 k 를 후보 cand 로 이었을 때 앞뒤 seconds 초를 짧은 영상으로 만든다.
+    def preview_frames(self, k, cand, seconds=1.0, option=None, method="opencv", size=None):
+        """미리보기용 프레임 목록과 이음매 위치(뒤 영상 첫 프레임의 순번)를 돌려준다.
 
         미리보기는 빠르게 보여 주는 것이 목적이라 보간은 기본으로 OpenCV 방식을 쓰고,
         앞 영상은 다른 이음매의 보정 없이 원본 그대로 쓴다.
         """
+        import cv2
         A, B = self.sources[k], self.sources[k + 1]
         s = max(1, round(float(self.fps) * seconds))
         o = {"color": True, "align": True, "morph": True}
@@ -183,13 +188,25 @@ class Job:
         proc = lambda kk, n: A.get(n) if kk == 0 else plan.correct_b(B.get(n), n)
         f0, f1 = max(0, cand["a"] - s + 1), cand["a"]
         g0, g1 = cand["b"] + 1, min(B.last, cand["b"] + s)
+        out = []
+        for kk, lo, hi in ((0, f0, f1), (1, g0, g1)):
+            for n in range(lo, hi + 1):
+                f = self._frame([plan], proc, kk, n)
+                if size:
+                    f = cv2.resize(f, size, interpolation=cv2.INTER_AREA)
+                out.append(f)
+        return out, f1 - f0 + 1, plan.info, (f0, f1, g0, g1)
+
+    def preview(self, k, cand, out_path, seconds=1.0, option=None, method="opencv"):
+        """이음매 k 를 후보 cand 로 이었을 때 앞뒤 seconds 초를 짧은 영상 파일로 만든다 (소리 포함)."""
+        A = self.sources[k]
+        frames, _, info, (f0, f1, g0, g1) = self.preview_frames(k, cand, seconds, option, method)
         tmp = out_path + ".tmp.mp4"
         w = Writer(tmp, A.W, A.H, self.fps, A.info["vbitrate"], A.info["color"])
-        for n in range(f0, f1 + 1):
-            w.write(self._frame([plan], proc, 0, n))
-        for n in range(g0, g1 + 1):
-            w.write(self._frame([plan], proc, 1, n))
+        for f in frames:
+            w.write(f)
         w.close()
+        B = self.sources[k + 1]
         saved = self.sources
         self.sources = [A, B]
         try:
@@ -198,7 +215,7 @@ class Job:
             self.sources = saved
             if os.path.exists(tmp):
                 os.remove(tmp)
-        return out_path, plan.info
+        return out_path, info
 
     # ---------- 소리 ----------
     def _mux(self, video, segs, out_path, total_frames):
