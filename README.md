@@ -7,7 +7,7 @@ Seedance 등으로 이어서 생성한 영상 2~4개를 이음매가 자연스�
 - 1단계 (핵심 기술 시험): 완료
 - 2단계 (처리 로직): 완료
 - 3단계 (창 프로그램): 완료 — 노캣 그림(`app/ui/img/nocat-frame.png`)과 아이콘(`app/assets/icon/NoFrameCat.ico`) 적용
-- 4단계 (설치 파일): 다음
+- 4단계 (설치 파일): 설치 파일 완성, Windows PC 설치 확인 중
 
 ## 구성
 
@@ -67,3 +67,21 @@ python build/build_icons.py app/assets/icon build/art/nocat-slate-source.png
 - 16~48: `build/icon_small.py` 에서 다시 그린 슬레이트 (48·40 은 "NO CAT" 글자, 32 이하는 글자 없이 하늘색 판)
 - 64 이상: 원본 NOCAT 슬레이트 그림(`build/art/nocat-slate-source.png`) 축소
 - 작업창 그림 원본: `build/art/nocat-frame-source.png` (투명 여백만 잘라 높이 432px 로 `app/ui/img/nocat-frame.png`)
+
+## 설치 파일 만들기
+
+NSIS 3 (`makensis`) 가 필요합니다. Linux: `apt install nsis`
+
+```sh
+sh build/build_installer.sh      # → dist/NoFrameCat_Setup_<버전>.exe 와 SHA-256 출력
+python build/make_installer_art.py build/installer/art build/art/nocat-frame-source.png Pretendard-Bold.ttf   # 설치 화면 그림 (바꿀 때만)
+```
+
+- 필요 사양: NVIDIA GTX 16 시리즈 / RTX 20 시리즈 이상, Windows 10 (1803) 이상 64비트 (NO BGM CAT 과 같음)
+- 설치 흐름: 그래픽카드 확인 → 폴더 선택(기본 `%LOCALAPPDATA%\NoFrameCat`, 약 500MB, 설치 중 잠시 약 1.1GB) → Python 내장형 받기
+  → `install.py` 가 나머지(OpenCV·NumPy·pywebview 부품, FFmpeg, RIFE)를 받아 지문값 확인 후 설치 → RIFE 를 그래픽카드에서 실제로 돌려 확인
+  → 바탕화면 바로가기, `제거.exe`, Windows '앱' 목록 등록. 시작 메뉴에는 넣지 않습니다.
+- 드라이버 버전은 숫자로 막지 않고, 설치 마지막에 RIFE 가 NVIDIA 그래픽카드에서 실제로 도는지로 확인합니다.
+- 받는 파일과 지문값: `build/installer/manifest.json`. RIFE 배포 파일(약 430MB)에서는 실행 파일, vcomp140.dll, rife-v4.6 모델만 꺼내 설치합니다.
+- 업데이트: 새 설치 파일을 같은 폴더에 다시 설치. 기록(`setup/installed.json`)과 지문값이 같은 부품은 건너뜁니다.
+- 새 버전: `app/nfcapp/config.py` 의 `APP_VERSION` 과 `manifest.json` 의 `version` 을 올린 뒤 다시 만들기.

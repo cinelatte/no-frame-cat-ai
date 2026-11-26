@@ -1,0 +1,126 @@
+{
+ "app": "NO FRAME CAT",
+ "version": "0.1.0",
+ "python": "3.14",
+ "items": [
+  {
+   "id": "python",
+   "label": "Python 실행 환경",
+   "url": "https://www.python.org/ftp/python/3.14.10/python-3.14.10-embed-amd64.zip",
+   "sha256": "90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159",
+   "size": 12619664,
+   "dest": "downloads/python-3.14.10-embed-amd64.zip"
+  },
+  {
+   "id": "wheel:pip",
+   "label": "부품 pip",
+   "url": "https://files.pythonhosted.org/packages/07/25/ee8c38ae72d66b844ce8eb9711ba905dba21ca1a8a0c960057c41cd23337/pip-26.3-py3-none-any.whl",
+   "sha256": "f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13",
+   "size": 1950951,
+   "dest": "downloads/wheels/pip-26.3-py3-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:numpy",
+   "label": "부품 numpy",
+   "url": "https://files.pythonhosted.org/packages/74/e2/494516771374b43060c1b778b371cba53d576abd3aee1275eecd73896e3b/numpy-2.5.5-cp314-cp314-win_amd64.whl",
+   "sha256": "20145b11776d2f7570cd61351b156a51d3a341822282095baa819d87272bc710",
+   "size": 12710543,
+   "dest": "downloads/wheels/numpy-2.5.5-cp314-cp314-win_amd64.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:opencv",
+   "label": "부품 OpenCV",
+   "url": "https://files.pythonhosted.org/packages/26/d1/a52c8d8e1cecf86725930170dfba1c7c1f59674ac8f131e96583aa41433d/opencv_python_headless-5.1.0.95-cp37-abi3-win_amd64.whl",
+   "sha256": "2fd11ce2e88feb28869ad5762a31546ce0062e7c55c130c425ccd3918a19e4fa",
+   "size": 47789463,
+   "dest": "downloads/wheels/opencv_python_headless-5.1.0.95-cp37-abi3-win_amd64.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:typing_extensions",
+   "label": "부품 typing_extensions",
+   "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+   "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+   "size": 45571,
+   "dest": "downloads/wheels/typing_extensions-4.16.0-py3-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:pywebview",
+   "label": "부품 pywebview",
+   "url": "https://files.pythonhosted.org/packages/3d/25/9491695c22c4842c5b3903b4dc172e0eecf67a27c0af34a71512c9b76a0a/pywebview-6.2.1-py3-none-any.whl",
+   "sha256": "9d07275f53894ab4d5e2e0e996227193e7187dec276d9b624dccbce029216b46",
+   "size": 525463,
+   "dest": "downloads/wheels/pywebview-6.2.1-py3-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:bottle",
+   "label": "부품 bottle",
+   "url": "https://files.pythonhosted.org/packages/83/f6/b55ec74cfe68c6584163faa311503c20b0da4c09883a41e8e00d6726c954/bottle-0.13.4-py2.py3-none-any.whl",
+   "sha256": "045684fbd2764eac9cdeb824861d1551d113e8b683d8d26e296898d3dd99a12e",
+   "size": 103807,
+   "dest": "downloads/wheels/bottle-0.13.4-py2.py3-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:pythonnet",
+   "label": "부품 pythonnet",
+   "url": "https://files.pythonhosted.org/packages/d8/dc/c96a542079a69d3d091e91808fc8aaf9a0d5e2f8e73a63560e4379134bb6/pythonnet-3.2.1-cp311.cp312.cp313.cp314.cp315-none-any.whl",
+   "sha256": "dd5668b74b0c903d9a24e1ba86f728fc490f8e919d56b3c24bf06739b9ee2b7f",
+   "size": 222572,
+   "dest": "downloads/wheels/pythonnet-3.2.1-cp311.cp312.cp313.cp314.cp315-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:clr_loader",
+   "label": "부품 clr_loader",
+   "url": "https://files.pythonhosted.org/packages/5e/da/ec1a6e36624000b6df0dd61183c42342ee5814c073315e802cadaad04d2f/clr_loader-0.3.1-py3-none-any.whl",
+   "sha256": "cbad189de20d202a7d621956b0fc38049e13c9bf7ca2923441eff725cd121aa1",
+   "size": 55730,
+   "dest": "downloads/wheels/clr_loader-0.3.1-py3-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:cffi",
+   "label": "부품 cffi",
+   "url": "https://files.pythonhosted.org/packages/a7/06/1c3e01e3ba14c39f6d10bfbac52753b7e22259e38088e5cfe1d704918690/cffi-2.1.1-cp314-cp314-win_amd64.whl",
+   "sha256": "3222ba5d678f80a030e6afbcc33dc1ae5cb45facabb61cee2c7016b8432fde48",
+   "size": 187949,
+   "dest": "downloads/wheels/cffi-2.1.1-cp314-cp314-win_amd64.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:pycparser",
+   "label": "부품 pycparser",
+   "url": "https://files.pythonhosted.org/packages/b6/ae/315bbeee126a769cbde43cf4908acb4b40408d8bf8bbf334dd7368d8dadf/pycparser-3.12-py3-none-any.whl",
+   "sha256": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e",
+   "size": 62600,
+   "dest": "downloads/wheels/pycparser-3.12-py3-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "ffmpeg",
+   "label": "FFmpeg",
+   "url": "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip",
+   "sha256": "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
+   "size": 119467219,
+   "dest": "downloads/ffmpeg-9.1-essentials_build.zip"
+  },
+  {
+   "id": "rife",
+   "label": "RIFE 보간 프로그램과 모델",
+   "url": "https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-windows.zip",
+   "sha256": "d8e4d772d26cd8006ef0ad0bc82eb191b53c68677d1ae2f42506d74cbbbea606",
+   "size": 431540241,
+   "dest": "downloads/rife-ncnn-vulkan-20221029-windows.zip"
+  }
+ ],
+ "space": {
+  "installed_gb": 0.5,
+  "peak_gb": 1.1,
+  "download_gb": 0.63
+ }
+}
