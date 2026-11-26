@@ -351,9 +351,15 @@ def unpack_ffmpeg(root: Path, zpath: Path):
             raise InstallError("FFmpeg 파일을 풀지 못했어요.", "E601")
 
 
+# 받은 pip 파일(wheel)에서 pip 를 불러와 실행한다. "whl\pip" 를 바로 실행하면 실행 이름이 "pip" 가 되어,
+# Windows 의 pip 가 자기 자신을 설치하는 것을 거부한다 (pip 의 protect_pip_from_modification_on_windows).
+PIP_FROM_WHEEL = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
+                  "from pip._internal.cli.main import main; sys.exit(main())")
+
+
 def pip_install(py: Path, wheels, log_path: Path, extra=()):
     pipwhl = next((w for w in wheels if w.name.startswith("pip-")), None)
-    runner = [str(py), str(pipwhl / "pip")] if pipwhl else [str(py), "-m", "pip"]
+    runner = [str(py), "-c", PIP_FROM_WHEEL, str(pipwhl)] if pipwhl else [str(py), "-m", "pip"]
     cmd = [*runner, "install", "--no-index", "--no-deps", "--no-warn-script-location",
            "--disable-pip-version-check", "--no-input", *extra, *map(str, wheels)]
     log("  " + " ".join(cmd))
@@ -403,6 +409,16 @@ def verify(py: Path, root: Path):
     return info
 
 
+def save_state(root: Path, manifest: dict, installed: dict, check=None):
+    (root / "setup").mkdir(exist_ok=True)
+    tmp = root / "setup" / "installed.json.partial"
+    tmp.write_text(json.dumps(
+        {"version": manifest["version"], "variant": manifest.get("torch_variant", "cu130"),
+         "time": time.strftime("%Y-%m-%d %H:%M:%S"), "complete": check is not None, "check": check or {},
+         "items": installed}, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, root / "setup" / "installed.json")
+
+
 def main(argv=None):
     global LOG
     ap = argparse.ArgumentParser()
@@ -439,10 +455,17 @@ def main(argv=None):
         for i in pending:
             download(i, root / i["dest"])
 
+        for i in pending:   # 모델은 받으면서 지문값을 확인했으므로 바로 기록
+            if i["dest"].startswith("models/"):
+                installed[i["id"]] = i["sha256"]
+        save_state(root, manifest, installed)
+
         say("[3/5] FFmpeg 풀기")
         ff = next((i for i in pending if i["id"] == "ffmpeg"), None)
         if ff:
             unpack_ffmpeg(root, root / ff["dest"])
+            installed["ffmpeg"] = ff["sha256"]
+            save_state(root, manifest, installed)
             (root / ff["dest"]).unlink(missing_ok=True)
         else:
             say("  같은 버전이 있어서 건너뜀")
@@ -471,11 +494,7 @@ def main(argv=None):
             say(f"  {info.get('gpu', '?')} · 그래픽 메모리 {info.get('vram_gb', '?')}GB · PyTorch {info.get('torch')}")
         if not a.keep_downloads:
             shutil.rmtree(dl, ignore_errors=True)
-        (root / "setup").mkdir(exist_ok=True)
-        (root / "setup" / "installed.json").write_text(json.dumps(
-            {"version": manifest["version"], "variant": manifest.get("torch_variant", a.variant),
-             "time": time.strftime("%Y-%m-%d %H:%M:%S"), "check": info, "items": installed},
-            ensure_ascii=False, indent=1), encoding="utf-8")
+        save_state(root, manifest, installed, info)
         say("설치를 마쳤어요.")
         write_result(a.result, True, "설치를 마쳤어요.")
         return 0
