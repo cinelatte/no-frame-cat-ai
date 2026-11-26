@@ -6,7 +6,7 @@ Seedance 등으로 이어서 생성한 영상 2~4개를 이음매가 자연스�
 
 - 1단계 (핵심 기술 시험): 완료
 - 2단계 (처리 로직): 완료
-- 3단계 (창 프로그램): 완료 — 노캣 그림·아이콘은 새 그림을 받으면 교체 (지금은 자리 표시와 NO BGM CAT 아이콘 임시 사용)
+- 3단계 (창 프로그램): 완료 — 노캣 그림(`app/ui/img/nocat-frame.png`)과 아이콘(`app/assets/icon/NoFrameCat.ico`) 적용
 - 4단계 (설치 파일): 다음
 
 ## 구성
@@ -56,3 +56,14 @@ python ../lab/devserver.py 8765                       # 창 없이 브라우저�
 ```
 
 RIFE 를 찾지 못하면 보간은 OpenCV 대체 방식으로 처리된다.
+
+## 아이콘
+
+```sh
+pip install cairosvg pillow
+python build/build_icons.py app/assets/icon build/art/nocat-slate-source.png
+```
+
+- 16~48: `build/icon_small.py` 에서 다시 그린 슬레이트 (48·40 은 "NO CAT" 글자, 32 이하는 글자 없이 하늘색 판)
+- 64 이상: 원본 NOCAT 슬레이트 그림(`build/art/nocat-slate-source.png`) 축소
+- 작업창 그림 원본: `build/art/nocat-frame-source.png` (투명 여백만 잘라 높이 432px 로 `app/ui/img/nocat-frame.png`)
