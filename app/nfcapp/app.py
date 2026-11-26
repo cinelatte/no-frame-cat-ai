@@ -111,6 +111,7 @@ class Api:
         return {"rows": [["버전", config.APP_VERSION],
                          ["보간", "RIFE v4.6" if self._s.rife else "대체 방식 (RIFE 를 찾지 못함)"],
                          ["프로그램 폴더", str(config.app_dir())],
+                         ["색감 맞춤", "3D 색 지도 (이음매에서 만들어 뒤 영상 전체에 적용)"],
                          ["결과 저장", "첫 번째 영상과 같은 폴더 · 첫영상이름_NoFrameCat"],
                          ["마지막 프레임", "원본과 같은 폴더 · 원본이름_lastframe.png"],
                          ["끝부분", "원본과 같은 폴더 · 원본이름_tail.mp4 (마지막 2초)"]],

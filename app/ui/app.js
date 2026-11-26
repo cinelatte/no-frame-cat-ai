@@ -113,6 +113,7 @@
       `<span class="from">${esc(s.from)} → ${esc(s.to)}</span></div>` +
       `<div class="cands">${s.cands.map((c, j) => candHtml(c, j, j === s.chosen)).join("")}</div>` +
       `<div class="opts">` +
+      `<label class="chk" title="뒤 영상 전체의 색감을 앞 영상에 맞춰요 (밝기·대비·색 기울기·색별 차이)"><input type="checkbox" data-opt="color" ${s.color ? "checked" : ""} ${lock ? "disabled" : ""}><span class="box" aria-hidden="true"></span><span>색감 맞춤</span></label>` +
       `<label class="chk" title="뒤 영상의 화면을 살짝 밀고 확대해서 앞 영상 위치에 맞춰요 (최대 5% 확대)"><input type="checkbox" data-opt="align" ${s.align ? "checked" : ""} ${lock ? "disabled" : ""}><span class="box" aria-hidden="true"></span><span>위치 맞춤</span></label>` +
       `<label class="chk" title="이음매 앞뒤 몇 프레임을 중간 모습으로 만들어 부드럽게 넘겨요"><input type="checkbox" data-opt="morph" ${s.morph ? "checked" : ""} ${lock ? "disabled" : ""}><span class="box" aria-hidden="true"></span><span>보간</span></label>` +
       `</div></div>`).join("");
@@ -201,7 +202,8 @@
     $("preview").hidden = false;
     $("preview").classList.add("loading");
     $("pvTitle").textContent = `이음매 ${seam + 1} · ${c.keeps_first_clip ? "앞 영상 끝까지" : idx + 1 + "순위"} 미리보기`;
-    $("pvSub").textContent = `${s.from} → ${s.to}` + (s.align || s.morph ? ` · ${[s.align && "위치 맞춤", s.morph && "보간"].filter(Boolean).join("·")}` : " · 자르기만");
+    const on = [s.color && "색감 맞춤", s.align && "위치 맞춤", s.morph && "보간"].filter(Boolean);
+    $("pvSub").textContent = `${s.from} → ${s.to}` + (on.length ? ` · ${on.join("·")}` : " · 자르기만");
     pv.pause();
     // 아래쪽 이음매를 고른 경우에도 미리보기가 보이도록 화면을 옮긴다
     const box = $("preview").getBoundingClientRect(), wrap = $("listWrap").getBoundingClientRect();

@@ -1,4 +1,4 @@
-"""이음매 하나의 처리 계획: 색 맞춤 -> 위치 맞춤 -> 보간.
+"""이음매 하나의 처리 계획: 색감 맞춤 -> 위치 맞춤 -> 보간.
 
 용어
   a : 앞 영상에서 마지막으로 쓰는 프레임 번호
@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import align, color, morph
+from .grade import Grade
 
 
 @dataclass
@@ -22,7 +23,7 @@ class SeamPlan:
     b: int
     last_a: int
     last_b: int
-    gains: np.ndarray = None       # gains[k]: 뒤 영상 b+k 번에 곱할 색 비율 (k<0 은 gains[0])
+    grade: Grade = None            # 색감 맞춤 (뒤 영상 전체에 계속 적용)
     T: tuple = None                # 위치 맞춤 변환
     amt: np.ndarray = None         # amt[k]: 뒤 영상 b+k 번에 적용할 위치 맞춤 양
     window: tuple = None           # 보간 구간 (d0, d1)
@@ -32,11 +33,8 @@ class SeamPlan:
     def correct_b(self, frame, m):
         """뒤 영상 m 번 원본 프레임에 이 이음매의 색·위치 보정을 적용한다."""
         k = m - self.b
-        if self.gains is not None:
-            if k < 0:
-                frame = color.apply(frame, self.gains[0])
-            elif k < len(self.gains):
-                frame = color.apply(frame, self.gains[k])
+        if self.grade is not None:
+            frame = self.grade.apply(frame, k)
         if self.T is not None:
             if k < 0:
                 a = self.amt[0]
@@ -74,12 +72,15 @@ def make_plan(get_a, get_b, a, b, last_a, last_b, *, do_color=True, do_align=Tru
     """get_a(n): 결과 영상에 나가는 모습의 앞 영상 프레임, get_b(n): 뒤 영상 원본 프레임."""
     p = SeamPlan(a, b, last_a, last_b, method=method)
     n = int(min(fade, last_b - b))
-    if do_color and n >= 1:
-        gains, seam_gain = color.plan(get_a(a), [get_b(b + k) for k in range(n + 1)], n)
-        p.gains = gains[:n + 1]
-        p.info["color_gain_bgr"] = [round(float(x), 4) for x in seam_gain]
+    if do_color:
+        ds = [d for d in (-2, 0, 2) if 0 <= b + d <= last_b and 0 <= a + d <= last_a]
+        g = Grade([get_a(a + d) for d in ds], [get_b(b + d) for d in ds])
+        if g.ok:
+            g.set_drift(drift_gains(get_b, b, n))
+            p.grade = g
+        p.info["grade"] = g.info
     if do_align:
-        bb = get_b(b) if p.gains is None else color.apply(get_b(b), p.gains[0])
+        bb = get_b(b) if p.grade is None else p.grade.apply(get_b(b), 0)
         T, resid = align.estimate(get_a(a), bb)
         H, W = bb.shape[:2]
         applied = align.limit(T, W, H)       # 확대 한도 안에서 적용할 비율
@@ -95,3 +96,17 @@ def make_plan(get_a, get_b, a, b, last_a, last_b, *, do_color=True, do_align=Tru
             p.info["morph_window"] = list(p.window)
             p.info["morph_method"] = method if (method != "rife" or morph.rife_ready()) else "opencv"
     return p
+
+
+def drift_gains(get_b, b, n, step=5):
+    """뒤 영상 자체의 색 변화: gains[k] 를 b+k 번에 곱하면 b 번의 색 수준이 된다 (k=0..n)."""
+    if n < 1:
+        return [np.ones(3)]
+    drift = {0: np.ones(3)}
+    keys = list(range(0, n, step)) + [n]
+    for prev, cur in zip(keys[:-1], keys[1:]):
+        g, _ = color.gain_between(get_b(b + prev), get_b(b + cur))
+        drift[cur] = drift[prev] * g
+    ks = np.array(sorted(drift))
+    logs = np.stack([np.interp(np.arange(n + 1), ks, np.log([drift[k][c] for k in ks])) for c in range(3)], 1)
+    return list(np.exp(logs))

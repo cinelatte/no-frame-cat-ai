@@ -43,7 +43,7 @@ class Session:
     def __init__(self, on_event=lambda e: None):
         self.on_event = on_event
         self.videos = []
-        self.seams = None          # [{"cands": [...], "chosen": 0, "align": True, "morph": True}]
+        self.seams = None          # [{"cands": [...], "chosen": 0, "color": True, "align": True, "morph": True}]
         self.job = None
         self.busy = None           # None | "analyze" | "render"
         self.progress = 0.0
@@ -79,7 +79,7 @@ class Session:
         for k, s in enumerate(self.seams):
             a, b = self.videos[k], self.videos[k + 1]
             out.append({"index": k, "from": a["name"], "to": b["name"], "chosen": s["chosen"],
-                        "align": s["align"], "morph": s["morph"], "cands": s["cands"]})
+                        "color": s["color"], "align": s["align"], "morph": s["morph"], "cands": s["cands"]})
         return out
 
     def _emit(self, kind, **extra):
@@ -185,7 +185,7 @@ class Session:
             seams = job.analyze(progress=self._progress, cancel=self._cancel)
             with self._lock:
                 self.job = job
-                self.seams = [{"cands": c, "chosen": 0, "align": True, "morph": True} for c in seams]
+                self.seams = [{"cands": c, "chosen": 0, "color": True, "align": True, "morph": True} for c in seams]
             log.info("analyze %.1fs %s", time.time() - t, [[(c["a"], c["b"], c["score"]) for c in s] for s in seams])
             self._finish(None)
         except Cancelled:
@@ -218,7 +218,7 @@ class Session:
 
     def set_option(self, seam, key, value):
         with self._lock:
-            if self.seams is None or key not in ("align", "morph") or self.busy == "render":
+            if self.seams is None or key not in ("color", "align", "morph") or self.busy == "render":
                 return False
             self.seams[seam][key] = bool(value)
         self._emit("seams")
@@ -231,7 +231,7 @@ class Session:
                 return None
             s = self.seams[seam]
             cand = s["cands"][idx]
-            opt = {"align": s["align"], "morph": s["morph"]}
+            opt = {"color": s["color"], "align": s["align"], "morph": s["morph"]}
             job = self.job
         with self._preview_lock:
             try:
@@ -243,7 +243,7 @@ class Session:
         q = [cv2.IMWRITE_JPEG_QUALITY, config.PREVIEW_JPEG_QUALITY]
         data = [base64.b64encode(cv2.imencode(".jpg", f, q)[1].tobytes()).decode("ascii") for f in frames]
         return {"seam": seam, "idx": idx, "frames": data, "seam_at": seam_at, "fps": float(job.fps),
-                "align": opt["align"], "morph": opt["morph"]}
+                "color": opt["color"], "align": opt["align"], "morph": opt["morph"]}
 
     # ------------------------------------------------------------ 이어 붙이기
     def render(self):
@@ -253,7 +253,7 @@ class Session:
             self.busy, self.progress, self.message = "render", 0.0, "준비 중"
             self._cancel.clear()
             choices = [s["cands"][s["chosen"]] for s in self.seams]
-            options = [{"align": s["align"], "morph": s["morph"]} for s in self.seams]
+            options = [{"color": s["color"], "align": s["align"], "morph": s["morph"]} for s in self.seams]
             job = self.job
         threading.Thread(target=self._render, args=(job, choices, options), daemon=True, name="render").start()
         self._emit("busy")
