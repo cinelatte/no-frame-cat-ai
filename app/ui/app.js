@@ -1,0 +1,220 @@
+/* NO BGM CAT 창 화면. 처리 엔진과는 window.pywebview.api 로만 주고받는다. */
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const jobs = new Map();          // id -> job
+  let summary = { total: 0, done: 0, running: false, waiting: 0 };
+  let api = null;
+  let lastResult = null;           // { id, which }
+  let toastTimer = null;
+
+  const X_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13"/></svg>';
+
+  /* ------------------------------------------------------------ 연결 */
+  function connect() {
+    if (window.pywebview && window.pywebview.api) { api = window.pywebview.api; boot(); return; }
+    if (new URLSearchParams(location.search).has("dev")) { api = devBridge(); boot(); return; }
+    window.addEventListener("pywebviewready", () => { api = window.pywebview.api; boot(); }, { once: true });
+  }
+
+  // 화면 시험용: 같은 엔진을 HTTP 로 연결 (프로그램에서는 쓰지 않음)
+  function devBridge() {
+    const call = (name) => (...args) => fetch("/api/" + name, { method: "POST", body: JSON.stringify(args) }).then((r) => r.json());
+    const names = ["state", "pick_files", "add_paths", "start", "stop", "remove", "strong", "save_audio", "open_result", "reveal", "open_logs", "info"];
+    const b = {};
+    names.forEach((n) => (b[n] = call(n)));
+    const es = new EventSource("/events");
+    es.onmessage = (m) => window.nbc.onEvent(JSON.parse(m.data));
+    return b;
+  }
+
+  async function boot() {
+    const s = await api.state();
+    s.jobs.forEach((j) => jobs.set(j.id, j));
+    summary = s.summary;
+    renderAll();
+  }
+
+  /* ------------------------------------------------------------ 알림 */
+  window.nbc = {
+    onEvent(e) {
+      if (e.summary) summary = e.summary;
+      const j = e.job;
+      switch (e.type) {
+        case "removed": jobs.delete(j.id); removeRow(j.id); break;
+        case "added": case "updated": case "started": case "progress": jobs.set(j.id, j); upsertRow(j); break;
+        case "finished":
+          jobs.set(j.id, j); upsertRow(j);
+          if (j.status === "done") lastResult = { id: j.id, which: j.strong ? "strong" : "default" };
+          if (j.status === "error") showToast(`${j.name}: ${j.message}`, true);
+          break;
+        case "audio_saved": jobs.set(j.id, j); upsertRow(j); showToast(`${baseName(e.path)} 저장했어요.`, false, e.path); break;
+        case "audio_error": case "strong_error": if (j) { jobs.set(j.id, j); upsertRow(j); } showToast(e.message, true); break;
+        case "idle": break;
+      }
+      renderChrome();
+    },
+  };
+
+  /* ------------------------------------------------------------ 그리기 */
+  const fmtDur = (s) => { s = Math.round(s || 0); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(r).padStart(2, "0"); };
+  const fmtSize = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + "GB" : (b / 1e6).toFixed(1) + "MB");
+  const baseName = (p) => (p || "").split(/[\\/]/).pop();
+  const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+  function rowHtml(j) {
+    const info = j.duration ? `${fmtDur(j.duration)} · ${fmtSize(j.size)}` : "";
+    let sub = info, state = "", acts = "";
+    switch (j.status) {
+      case "waiting":
+        state = `<div class="state muted">대기</div>`;
+        acts = `<button class="x" data-act="remove" aria-label="목록에서 빼기" title="목록에서 빼기">${X_ICON}</button>`;
+        break;
+      case "running": {
+        const pct = Math.round((j.progress || 0) * 100);
+        sub = j.message || "처리 중";
+        state = `<div class="state"><div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>${pct}%</div>`;
+        break;
+      }
+      case "done": {
+        const res = j.output_strong ? "기본값, strong" : "기본값";
+        sub = `${info} · 결과: ${res}`;
+        state = `<div class="state"><span class="sq"></span>완료</div>`;
+        acts = (j.can_strong ? `<button class="btn-sm" data-act="strong">더 강하게 다시 처리</button>` : "") +
+          `<button class="btn-sm" data-act="save" ${j.can_save ? "" : "disabled"} title="${j.can_save ? "소리만 MP3·WAV로 저장" : "판단 결과가 없어 저장할 수 없어요. 다시 처리하면 저장할 수 있어요."}">소리 저장</button>` +
+          `<button class="x" data-act="remove" aria-label="목록에서 빼기" title="목록에서 빼기">${X_ICON}</button>`;
+        break;
+      }
+      case "cancelled":
+        state = `<div class="state muted">중지됨</div>`;
+        acts = `<button class="x" data-act="remove" aria-label="목록에서 빼기" title="목록에서 빼기">${X_ICON}</button>`;
+        break;
+      case "error":
+        state = `<div class="state err">오류</div>`;
+        acts = `<button class="x" data-act="remove" aria-label="목록에서 빼기" title="목록에서 빼기">${X_ICON}</button>`;
+        break;
+    }
+    const errLine = j.status === "error" ? `<div class="err-line">${esc(j.message)}</div>` : "";
+    return `<div class="meta"><div class="name" title="${esc(j.path)}">${esc(j.name)}</div><div class="sub">${esc(sub)}</div></div>${state}<div class="acts">${acts}</div>${errLine}`;
+  }
+
+  function upsertRow(j) {
+    let li = document.querySelector(`.row[data-id="${j.id}"]`);
+    if (!li) {
+      li = document.createElement("li");
+      li.className = "row";
+      li.dataset.id = j.id;
+      $("list").appendChild(li);
+    }
+    li.className = "row " + j.status;
+    // 진행률만 바뀐 경우에는 막대와 글자만 고친다 (깜빡임 방지)
+    if (j.status === "running" && li.dataset.status === "running") {
+      const pct = Math.round((j.progress || 0) * 100);
+      li.querySelector(".bar-fill").style.width = pct + "%";
+      li.querySelector(".state").lastChild.textContent = pct + "%";
+      li.querySelector(".sub").textContent = j.message || "처리 중";
+    } else {
+      li.innerHTML = rowHtml(j);
+    }
+    li.dataset.status = j.status;
+  }
+
+  function removeRow(id) { const li = document.querySelector(`.row[data-id="${id}"]`); if (li) li.remove(); }
+
+  function renderAll() { $("list").innerHTML = ""; jobs.forEach(upsertRow); renderChrome(); }
+
+  function renderChrome() {
+    const all = [...jobs.values()];
+    $("panel").classList.toggle("has-items", all.length > 0);
+    $("count").textContent = all.length + "개";
+    const done = all.filter((j) => j.status === "done").length;
+    const running = summary.running;   // 영상 목록 처리(중지 가능한 작업)만 해당
+    $("status").textContent = all.length === 0 ? "올린 영상이 없어요" : `${all.length}개 중 ${done}개 완료${running ? " · 처리 중" : ""}`;
+    const b = $("btnStart");
+    if (running) { b.textContent = "중지"; b.disabled = false; b.dataset.mode = "stop"; }
+    else { b.textContent = "시작"; b.disabled = !all.some((j) => j.startable); b.dataset.mode = "start"; }
+    if (!lastResult || !jobs.has(lastResult.id)) {
+      const d = all.filter((j) => j.status === "done" && j.output).pop();
+      lastResult = d ? { id: d.id, which: d.output_strong ? "strong" : "default" } : null;
+    }
+    $("btnFolder").disabled = !lastResult;
+  }
+
+  /* ------------------------------------------------------------ 소리 저장 메뉴 */
+  function openSaveMenu(j, anchor) {
+    const m = $("saveMenu");
+    const grp = (which, title) => `<div class="grp"><h5>${title}</h5><div class="opts">` +
+      `<button class="btn-sm" data-which="${which}" data-fmt="mp3">MP3</button><button class="btn-sm" data-which="${which}" data-fmt="wav">WAV</button></div></div>`;
+    m.innerHTML = grp("default", j.output_strong ? "기본값 결과" : "소리 저장") + (j.output_strong ? grp("strong", "더 강하게 결과") : "") +
+      `<div class="hint">원본과 같은 폴더에 저장돼요. MP3 320kbps · WAV 24비트</div>`;
+    m.dataset.id = j.id;
+    m.hidden = false;
+    const r = anchor.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
+    let top = r.bottom + 6; if (top + mh > innerHeight - 8) top = r.top - mh - 6;
+    m.style.left = Math.max(8, Math.min(innerWidth - mw - 8, r.right - mw)) + "px";
+    m.style.top = Math.max(8, top) + "px";
+    m.querySelector("button").focus();
+  }
+  const closeMenu = () => { $("saveMenu").hidden = true; };
+
+  /* ------------------------------------------------------------ 알림 띠 */
+  function showToast(msg, isErr, revealPath) {
+    const t = $("toast");
+    t.className = "toast" + (isErr ? " err" : "");
+    t.innerHTML = `<span class="msg">${esc(msg)}</span>` + (revealPath ? `<button type="button">폴더 열기</button>` : "");
+    if (revealPath) t.querySelector("button").onclick = () => api.reveal(revealPath);
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (t.hidden = true), isErr ? 7000 : 5000);
+  }
+
+  /* ------------------------------------------------------------ 정보 */
+  async function openInfo() {
+    const i = await api.info();
+    $("infoGrid").innerHTML = i.rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+    $("notices").innerHTML = i.notices.map((n) => `<li>${esc(n.name)} — ${esc(n.by)} <span class="lic">(${esc(n.license)})</span></li>`).join("");
+    $("infoModal").hidden = false;
+    $("btnInfoClose").focus();
+  }
+
+  /* ------------------------------------------------------------ 입력 */
+  $("btnAdd").onclick = () => api.pick_files();
+  $("btnStart").onclick = () => ($("btnStart").dataset.mode === "stop" ? api.stop() : api.start());
+  $("btnFolder").onclick = () => lastResult && api.open_result(lastResult.id, lastResult.which);
+  $("btnInfo").onclick = openInfo;
+  $("btnInfoClose").onclick = () => ($("infoModal").hidden = true);
+  $("btnLogs").onclick = () => api.open_logs();
+  $("infoModal").addEventListener("click", (e) => { if (e.target.id === "infoModal") $("infoModal").hidden = true; });
+
+  $("list").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-act]");
+    if (!btn) return;
+    const id = Number(btn.closest(".row").dataset.id), j = jobs.get(id);
+    if (btn.dataset.act === "remove") { if (!(await api.remove(id))) showToast("처리 중인 영상은 뺄 수 없어요. 먼저 중지해 주세요.", true); }
+    else if (btn.dataset.act === "strong") api.strong(id);
+    else if (btn.dataset.act === "save") { e.stopPropagation(); openSaveMenu(j, btn); }
+  });
+  $("list").addEventListener("dblclick", (e) => {
+    const li = e.target.closest(".row"); if (!li || e.target.closest("button")) return;
+    const j = jobs.get(Number(li.dataset.id));
+    if (j && j.status === "done") api.open_result(j.id, j.output_strong ? "strong" : "default");
+  });
+  $("saveMenu").addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-fmt]"); if (!b) return;
+    const id = Number($("saveMenu").dataset.id);
+    closeMenu();
+    if (!(await api.save_audio(id, b.dataset.which, b.dataset.fmt))) showToast("지금은 소리를 저장할 수 없어요. 영상을 다시 처리해 주세요.", true);
+  });
+  document.addEventListener("click", (e) => { if (!e.target.closest("#saveMenu")) closeMenu(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeMenu(); $("infoModal").hidden = true; } });
+
+  // 끌어다 놓기: 표시만 여기서 하고, 실제 파일 경로는 프로그램 쪽에서 받는다
+  let dragDepth = 0;
+  const hasFiles = (e) => e.dataTransfer && [...(e.dataTransfer.types || [])].includes("Files");
+  document.addEventListener("dragenter", (e) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth++; $("panel").classList.add("dragging"); });
+  document.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+  document.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; $("panel").classList.remove("dragging"); } });
+  document.addEventListener("drop", (e) => { e.preventDefault(); dragDepth = 0; $("panel").classList.remove("dragging"); });
+
+  connect();
+})();

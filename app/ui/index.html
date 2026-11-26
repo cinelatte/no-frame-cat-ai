@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>NO BGM CAT</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="brand">
+    <h1 class="brand-title">NO<br>BGM<br>CAT</h1>
+    <p class="brand-sub">배경음악만 지웁니다.</p>
+    <div class="cat-shadow" aria-hidden="true"></div>
+    <img class="cat" src="img/nocat3d.png" alt="두 손을 모은 노캣">
+  </aside>
+
+  <main class="panel" id="panel">
+    <header class="panel-head">
+      <h2>영상 목록</h2>
+      <span class="count" id="count">0개</span>
+      <button class="link" id="btnInfo" type="button">정보</button>
+    </header>
+
+    <section class="list-wrap" id="listWrap">
+      <div class="drop" id="drop">
+        <div class="drop-title">영상을 여기에 끌어다 놓으세요</div>
+        <div class="drop-sub">여러 개를 한꺼번에 올릴 수 있어요 · 길이와 용량 제한 없음</div>
+      </div>
+      <ul class="list" id="list" aria-live="polite"></ul>
+      <div class="drop-over" id="dropOver" aria-hidden="true"><span>놓으면 목록에 올라가요</span></div>
+    </section>
+
+    <footer class="bar">
+      <button class="btn" id="btnAdd" type="button">파일 추가</button>
+      <button class="btn" id="btnFolder" type="button" disabled>결과 폴더 열기</button>
+      <span class="status" id="status">올린 영상이 없어요</span>
+      <button class="btn-main" id="btnStart" type="button" disabled>시작</button>
+    </footer>
+
+    <div class="credit">
+      <svg width="40" height="29" viewBox="-6 0 136 100" fill="none" stroke="#EE2B3F" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M60 6C46 8 40 34 46 58C49 70 56 78 63 70C70 60 64 30 62 14C61 8 60 5 60 6M10 44C34 38 70 42 108 36M22 54C14 56 12 70 24 72C34 72 38 62 32 56M74 56C86 46 98 60 90 72C84 80 74 76 76 66M96 58C102 50 112 54 110 66C108 78 98 82 92 90M40 86C54 92 74 90 88 84M13 43L17 27L29 41.5M90 37.5L99 23L106 36M12 58L-2 53M11 64L-4 65M12 70L-1 77M112 60L126 55M113 66L128 67M110 72L123 79"/></svg>
+      <span>Cinelatte studio / NOCAT production</span>
+    </div>
+  </main>
+</div>
+
+<div class="menu" id="saveMenu" role="menu" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
+
+<div class="modal" id="infoModal" hidden>
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="infoTitle">
+    <h3 id="infoTitle">NO BGM CAT</h3>
+    <dl class="info-grid" id="infoGrid"></dl>
+    <h4>사용한 모델과 도구</h4>
+    <ul class="notices" id="notices"></ul>
+    <div class="modal-acts">
+      <button class="btn" id="btnLogs" type="button">기록 파일 폴더 열기</button>
+      <button class="btn-main small" id="btnInfoClose" type="button">닫기</button>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+# 만든 결과물
+dist/
+build/installer/stage/
+
+# 실행 중 생기는 것
+__pycache__/
+*.pyc
+app/logs/
+app/cache/
+app/models/
+app/tools/
+
+# 모델 가중치는 넣지 않음 (설치할 때 공식 주소에서 받음)
+*.ckpt
+*.safetensors

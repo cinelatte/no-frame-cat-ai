@@ -1,0 +1,5 @@
+# NO BGM CAT 처리 엔진
+# torch 는 설치 단계에서 장치에 맞는 빌드를 받는다 (Windows: CUDA 빌드, Mac: 기본 빌드).
+torch
+numpy
+safetensors

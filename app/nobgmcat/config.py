@@ -1,0 +1,70 @@
+"""NO BGM CAT 설정값.
+
+분리 강도는 BandIt 비율을 섞는 정도(w)로 정한다.
+  음악 비율 = (1 - w) * sqrt(BandIt 비율 * TIGER 비율) + w * BandIt 비율
+  기본값(중간)  w = 0.50
+  더 강하게     w = 0.75
+"""
+import os
+import sys
+from pathlib import Path
+
+APP_NAME = "NO BGM CAT"
+APP_FOLDER_NAME = "NoBgmCat"
+APP_VERSION = "0.1.0"
+
+OUTPUT_SUFFIX = "_NoBgmCat"
+STRONG_SUFFIX = "_strong"
+AUDIO_FORMATS = ("mp3", "wav")
+
+STRENGTH_DEFAULT = 0.50
+STRENGTH_STRONG = 0.75
+
+SUPPORTED_EXTENSIONS = (".mp4", ".mov", ".m4v", ".mkv", ".webm")
+
+# 모델 처리 단위
+BANDIT_SR = 48000
+BANDIT_CHUNK_S = 8.0
+BANDIT_HOP_S = 4.0
+TIGER_SR = 44100
+TIGER_CHUNK_S = 12.0
+TIGER_HOP_S = 4.0
+
+# 음악 비율 계산(STFT)
+MASK_NFFT = 2048
+MASK_HOP = 512
+MASK_BLOCK_S = 30.0          # 긴 영상은 30초 단위로 나눠 계산
+MASK_MARGIN = 4 * MASK_NFFT  # 블록 경계 앞뒤 여유
+
+# 공식 가중치 출처 (설치 단계에서 이 주소에서 받는다)
+BANDIT_WEIGHTS_FILE = "bandit-v2-multi.ckpt"
+BANDIT_WEIGHTS_URL = "https://zenodo.org/records/12701995/files/checkpoint-multi.ckpt?download=1"
+BANDIT_WEIGHTS_SHA256 = "abcfccf65446752a057f4a302c941479a54b7560ebf8d7bca039d2ea98e64cfc"
+TIGER_WEIGHTS_FILE = "tiger-dnr.safetensors"
+TIGER_WEIGHTS_URL = "https://huggingface.co/JusperLee/TIGER-DnR/resolve/main/model.safetensors"
+TIGER_CONFIG_FILE = "tiger-dnr-config.json"
+TIGER_CONFIG_URL = "https://huggingface.co/JusperLee/TIGER-DnR/resolve/main/config.json"
+
+
+def app_dir() -> Path:
+    """프로그램 폴더. 환경변수 NOBGMCAT_HOME 으로 바꿀 수 있다(개발·테스트용)."""
+    env = os.environ.get("NOBGMCAT_HOME")
+    if env:
+        return Path(env)
+    return Path(sys.argv[0]).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
+
+
+def models_dir() -> Path:
+    return Path(os.environ.get("NOBGMCAT_MODELS", app_dir() / "models"))
+
+
+def cache_dir() -> Path:
+    return app_dir() / "cache"
+
+
+def logs_dir() -> Path:
+    return app_dir() / "logs"
+
+
+def tools_dir() -> Path:
+    return app_dir() / "tools"
