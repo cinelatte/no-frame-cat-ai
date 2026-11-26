@@ -36,6 +36,9 @@ button:disabled { cursor: default; }
 
 .list-wrap { flex: 1; min-height: 0; position: relative; padding: 8px 32px 0; overflow-y: auto; }
 .drop { position: absolute; inset: 24px 32px; border: 2px dashed var(--red); background: #fff7f8; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; padding: 16px; }
+.drop { cursor: pointer; transition: background-color .15s; }
+.drop:hover { background: #ffeef0; }
+.drop:focus-visible { outline: 2px solid var(--red); outline-offset: 3px; }
 .drop-title { font-size: 26px; font-weight: 600; letter-spacing: -.03em; color: var(--red); }
 .drop-sub { font-size: 15px; color: var(--sub); }
 .has-items .drop { display: none; }

@@ -20,7 +20,7 @@
   // 화면 시험용: 같은 엔진을 HTTP 로 연결 (프로그램에서는 쓰지 않음)
   function devBridge() {
     const call = (name) => (...args) => fetch("/api/" + name, { method: "POST", body: JSON.stringify(args) }).then((r) => r.json());
-    const names = ["state", "pick_files", "add_paths", "start", "stop", "remove", "strong", "save_audio", "open_result", "reveal", "open_logs", "info"];
+    const names = ["state", "pick_files", "add_paths", "start", "stop", "remove", "strong", "save_audio", "open_result", "reveal", "open_logs", "info", "set_loud"];
     const b = {};
     names.forEach((n) => (b[n] = call(n)));
     const es = new EventSource("/events");
@@ -179,6 +179,9 @@
 
   /* ------------------------------------------------------------ 입력 */
   $("btnAdd").onclick = () => api.pick_files();
+  // 안내 칸을 클릭(또는 Enter/스페이스)해도 파일 선택 창을 연다
+  $("drop").onclick = () => api.pick_files();
+  $("drop").onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); api.pick_files(); } };
   $("btnStart").onclick = () => ($("btnStart").dataset.mode === "stop" ? api.stop() : api.start());
   $("btnFolder").onclick = () => lastResult && api.open_result(lastResult.id, lastResult.which);
   $("btnInfo").onclick = openInfo;
