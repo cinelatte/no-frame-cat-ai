@@ -69,13 +69,13 @@ Var GpuError
 ; ------------------------------------------------------------------ 화면
 !define MUI_ICON "${STAGE}\assets\icon\NoBgmCat.ico"
 !define MUI_UNICON "${STAGE}\assets\icon\NoBgmCat.ico"
-!define MUI_WELCOMEFINISHPAGE_BITMAP "art\welcome.bmp"
-!define MUI_UNWELCOMEFINISHPAGE_BITMAP "art\welcome.bmp"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "art\welcome_100.bmp"
 !define MUI_ABORTWARNING
 !define MUI_ABORTWARNING_TEXT "설치를 그만둘까요? 지금까지 받은 파일은 남아 있어서, 다시 설치하면 이어서 받아요."
 
 !define MUI_WELCOMEPAGE_TITLE "NO BGM CAT 설치"
 !define MUI_WELCOMEPAGE_TEXT "$WelcomeText"
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW WelcomeShow
 !insertmacro MUI_PAGE_WELCOME
 
 !define MUI_DIRECTORYPAGE_TEXT_TOP "$SpaceText"
@@ -89,6 +89,7 @@ Var GpuError
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "지금 NO BGM CAT 실행"
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchApp
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW FinishShow
 !insertmacro MUI_PAGE_FINISH
 
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "NO BGM CAT을 이 PC에서 지워요. 프로그램 파일, 분리 모델, 바탕화면 바로가기가 지워져요.$\r$\n만들어 둔 결과 영상과 소리 파일은 원본 영상 옆에 있으므로 지워지지 않아요."
@@ -141,7 +142,62 @@ Function DetectGpu
   SectionSetSize 0 ${PEAK_KB}
 FunctionEnd
 
+; ------------------------------------------------------------------ 왼쪽 그림
+; 그림 칸 크기(화면 배율에 따라 달라짐)에 가장 가까운 그림을 골라 넣는다. 늘리지 않고 줄이거나 그대로 쓰도록
+; 칸보다 크거나 같은 그림 중 가장 작은 것을 고른다.  (100% 기준 193x288, 굴림 9pt 대화상자)
+Function PickWizardImage   ; Push hwnd / Call / Pop 새 그림 핸들
+  Exch $0
+  Push $1
+  Push $2
+  Push $3
+  System::Call '*(i,i,i,i)p.r1'
+  System::Call 'user32::GetClientRect(p$0,p$1)'
+  System::Call '*$1(i,i,i.r2,i.r3)'
+  System::Free $1
+  ${If} $3 <= 288
+    StrCpy $1 "100"
+  ${ElseIf} $3 <= 360
+    StrCpy $1 "125"
+  ${ElseIf} $3 <= 432
+    StrCpy $1 "150"
+  ${ElseIf} $3 <= 504
+    StrCpy $1 "175"
+  ${ElseIf} $3 <= 576
+    StrCpy $1 "200"
+  ${Else}
+    StrCpy $1 "250"
+  ${EndIf}
+  ${NSD_SetStretchedImage} $0 "$PLUGINSDIR\welcome_$1.bmp" $2
+  Pop $3
+  Exch $2      ; $2 복원, 스택 맨 위 = 새 핸들
+  Exch
+  Pop $1
+  Exch
+  Pop $0       ; 스택에는 새 핸들만 남는다
+FunctionEnd
+
+Function WelcomeShow
+  ${NSD_FreeImage} $mui.WelcomePage.Image.Bitmap
+  Push $mui.WelcomePage.Image
+  Call PickWizardImage
+  Pop $mui.WelcomePage.Image.Bitmap
+FunctionEnd
+
+Function FinishShow
+  ${NSD_FreeImage} $mui.FinishPage.Image.Bitmap
+  Push $mui.FinishPage.Image
+  Call PickWizardImage
+  Pop $mui.FinishPage.Image.Bitmap
+FunctionEnd
+
 Function .onInit
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\welcome_100.bmp" "art\welcome_100.bmp"
+  File "/oname=$PLUGINSDIR\welcome_125.bmp" "art\welcome_125.bmp"
+  File "/oname=$PLUGINSDIR\welcome_150.bmp" "art\welcome_150.bmp"
+  File "/oname=$PLUGINSDIR\welcome_175.bmp" "art\welcome_175.bmp"
+  File "/oname=$PLUGINSDIR\welcome_200.bmp" "art\welcome_200.bmp"
+  File "/oname=$PLUGINSDIR\welcome_250.bmp" "art\welcome_250.bmp"
   ${IfNot} ${RunningX64}
     MessageBox MB_OK|MB_ICONSTOP "NO BGM CAT은 64비트 Windows에서만 설치할 수 있어요."
     Abort
