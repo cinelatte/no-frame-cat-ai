@@ -11,14 +11,19 @@ from pathlib import Path
 
 APP_NAME = "NO BGM CAT"
 APP_FOLDER_NAME = "NoBgmCat"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.1.1"
 
 OUTPUT_SUFFIX = "_NoBgmCat"
 STRONG_SUFFIX = "_strong"
+LOUD_SUFFIX = "_loud"
 AUDIO_FORMATS = ("mp3", "wav")
 
 STRENGTH_DEFAULT = 0.50
 STRENGTH_STRONG = 0.75
+
+# 원래 음량으로 키우기: 원본 음량(LUFS)까지 키우되 최대 +12dB, 최고점은 약 -1.5dBFS 로 제한
+LOUD_MAX_GAIN_DB = 12.0
+LOUD_LIMIT = 0.8414
 
 SUPPORTED_EXTENSIONS = (".mp4", ".mov", ".m4v", ".mkv", ".webm")
 

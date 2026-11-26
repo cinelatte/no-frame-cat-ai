@@ -173,8 +173,10 @@ class Engine:
         except (OSError, ValueError, KeyError):
             return False
 
-    def _clean(self, job_dir: Path, pr: media.Probe, strength: float, progress: ProgressFn, cancel, tag: str) -> Path:
-        """배경음을 걷어 낸 소리(float32 raw, 원본 샘플레이트·채널)를 만들어 경로를 돌려준다."""
+    def _clean(self, job_dir: Path, pr: media.Probe, strength: float, progress: ProgressFn, cancel, tag: str,
+               loud: bool = False):
+        """배경음을 걷어 낸 소리(float32 raw, 원본 샘플레이트·채널)를 만들어 (경로, 음량 필터)를 돌려준다.
+        loud 이면 원본과 결과의 음량(LUFS)을 재서 원본 음량까지 키우는 필터를 만든다 (최대 +12dB)."""
         meta = json.loads((job_dir / "meta.json").read_text(encoding="utf-8"))
         C = meta["channels"]
         mix_raw = job_dir / f"mix_{tag}.f32"
@@ -216,30 +218,42 @@ class Engine:
                     out[i:i + step] = out[i:i + step] / peak * 0.999
             out.flush()
             del out, mix
-            return clean_raw
+            af = None
+            if loud:
+                _check(cancel)
+                progress(0.82, "원래 음량을 맞추는 중이에요.")
+                if meta.get("loud_orig") is None:
+                    meta["loud_orig"] = media.loudness(mix_raw, pr.sample_rate, C)
+                    (job_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+                lc = media.loudness(clean_raw, pr.sample_rate, C)
+                gain = max(0.0, min(config.LOUD_MAX_GAIN_DB, meta["loud_orig"] - lc))
+                af = media.loud_filter(gain)
+                log.info("loud: 원본 %.1f LUFS, 결과 %.1f LUFS, +%.1fdB", meta["loud_orig"], lc, gain)
+            return clean_raw, af
         finally:
             mix_raw.unlink(missing_ok=True)
 
-    def render(self, job_dir: Path, pr: media.Probe, strength: float, out_path: Path, progress: ProgressFn, cancel=None):
+    def render(self, job_dir: Path, pr: media.Probe, strength: float, out_path: Path, progress: ProgressFn, cancel=None,
+               loud: bool = False):
         """결과 영상(원본 화면 + 새 소리)."""
         tag = uuid.uuid4().hex[:8]
-        clean_raw = self._clean(job_dir, pr, strength, progress, cancel, tag)
+        clean_raw, af = self._clean(job_dir, pr, strength, progress, cancel, tag, loud)
         try:
             _check(cancel)
             progress(0.85, "결과 영상을 만드는 중이에요.")
-            media.mux(pr, clean_raw, out_path)
+            media.mux(pr, clean_raw, out_path, af)
         finally:
             clean_raw.unlink(missing_ok=True)
         progress(1.0, "끝났어요.")
 
     def render_audio(self, job_dir: Path, pr: media.Probe, strength: float, out_path: Path, fmt: str,
-                     progress: ProgressFn = lambda f, m: None, cancel=None):
+                     progress: ProgressFn = lambda f, m: None, cancel=None, loud: bool = False):
         """소리 파일(MP3 320kbps / WAV 24비트). 결과 영상에서 다시 뽑지 않고 판단 결과로 바로 만든다."""
         tag = uuid.uuid4().hex[:8]
-        clean_raw = self._clean(job_dir, pr, strength, progress, cancel, tag)
+        clean_raw, af = self._clean(job_dir, pr, strength, progress, cancel, tag, loud)
         try:
             progress(0.85, "소리 파일을 만드는 중이에요.")
-            media.encode_audio(pr, clean_raw, out_path, fmt)
+            media.encode_audio(pr, clean_raw, out_path, fmt, af)
         finally:
             clean_raw.unlink(missing_ok=True)
         progress(1.0, "끝났어요.")

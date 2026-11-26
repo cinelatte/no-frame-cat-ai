@@ -14,6 +14,7 @@ find "$STAGE" -name __pycache__ -type d -prune -exec rm -rf {} +
 cp "$INS/install.py" "$INS/manifest.json" "$STAGE/setup/"
 cp -r "$INS/proxy_tools" "$STAGE/setup/"
 cd "$INS"
-makensis -V2 -DSTAGE="$STAGE" shortcut.nsi
-makensis -V2 -DSTAGE="$STAGE" -DOUTFILE="$OUT/NoBgmCat_Setup_0.1.0.exe" installer.nsi
-sha256sum "$OUT/NoBgmCat_Setup_0.1.0.exe"
+VERSION=$(sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' "$ROOT/app/nobgmcat/config.py")
+makensis -V2 -DSTAGE="$STAGE" -DVERSION="$VERSION" shortcut.nsi
+makensis -V2 -DSTAGE="$STAGE" -DVERSION="$VERSION" -DOUTFILE="$OUT/NoBgmCat_Setup_$VERSION.exe" installer.nsi
+sha256sum "$OUT/NoBgmCat_Setup_$VERSION.exe"

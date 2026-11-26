@@ -32,6 +32,7 @@
     const s = await api.state();
     s.jobs.forEach((j) => jobs.set(j.id, j));
     summary = s.summary;
+    $("chkLoud").checked = !!s.loud;
     renderAll();
   }
 
@@ -77,7 +78,7 @@
         break;
       }
       case "done": {
-        const res = j.output_strong ? "기본값, strong" : "기본값";
+        const res = "기본값" + (j.output_loud ? "(키움)" : "") + (j.output_strong ? ", strong" + (j.strong_loud ? "(키움)" : "") : "");
         sub = `${info} · 결과: ${res}`;
         state = `<div class="state"><span class="sq"></span>완료</div>`;
         acts = (j.can_strong ? `<button class="btn-sm" data-act="strong">더 강하게 다시 처리</button>` : "") +
@@ -126,10 +127,9 @@
   function renderChrome() {
     const all = [...jobs.values()];
     $("panel").classList.toggle("has-items", all.length > 0);
-    $("count").textContent = all.length + "개";
-    const done = all.filter((j) => j.status === "done").length;
+    const doneN = all.filter((j) => j.status === "done").length;
+    $("count").textContent = all.length + "개" + (all.length ? ` · ${doneN}개 완료${summary.running ? " · 처리 중" : ""}` : "");
     const running = summary.running;   // 영상 목록 처리(중지 가능한 작업)만 해당
-    $("status").textContent = all.length === 0 ? "올린 영상이 없어요" : `${all.length}개 중 ${done}개 완료${running ? " · 처리 중" : ""}`;
     const b = $("btnStart");
     if (running) { b.textContent = "중지"; b.disabled = false; b.dataset.mode = "stop"; }
     else { b.textContent = "시작"; b.disabled = !all.some((j) => j.startable); b.dataset.mode = "start"; }
@@ -146,7 +146,7 @@
     const grp = (which, title) => `<div class="grp"><h5>${title}</h5><div class="opts">` +
       `<button class="btn-sm" data-which="${which}" data-fmt="mp3">MP3</button><button class="btn-sm" data-which="${which}" data-fmt="wav">WAV</button></div></div>`;
     m.innerHTML = grp("default", j.output_strong ? "기본값 결과" : "소리 저장") + (j.output_strong ? grp("strong", "더 강하게 결과") : "") +
-      `<div class="hint">원본과 같은 폴더에 저장돼요. MP3 320kbps · WAV 24비트</div>`;
+      `<div class="hint">원본과 같은 폴더에 저장돼요. MP3 320kbps · WAV 24비트${$("chkLoud").checked ? "<br>원래 음량으로 키워서 저장해요 (_loud)" : ""}</div>`;
     m.dataset.id = j.id;
     m.hidden = false;
     const r = anchor.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
@@ -206,6 +206,8 @@
     if (!(await api.save_audio(id, b.dataset.which, b.dataset.fmt))) showToast("지금은 소리를 저장할 수 없어요. 영상을 다시 처리해 주세요.", true);
   });
   document.addEventListener("click", (e) => { if (!e.target.closest("#saveMenu")) closeMenu(); });
+  // 원래 음량으로 키우기: 그다음 처리(시작·더 강하게·소리 저장)부터 적용
+  $("chkLoud").addEventListener("change", async (e) => { e.target.checked = !!(await api.set_loud(e.target.checked)); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeMenu(); $("infoModal").hidden = true; } });
 
   // 끌어다 놓기: 표시만 여기서 하고, 실제 파일 경로는 프로그램 쪽에서 받는다

@@ -11,7 +11,9 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
 !define APPNAME "NO BGM CAT"
-!define VERSION "0.1.0"
+!ifndef VERSION
+  !define VERSION "0.0.0"   ; build_installer.sh 가 config.py 의 APP_VERSION 을 넘겨 준다
+!endif
 !define PUBLISHER "Cinelatte studio"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\NoBgmCat"
 !define SHORTCUT "$DESKTOP\NO BGM CAT.lnk"
@@ -264,6 +266,8 @@ Section "NO BGM CAT" SecMain
   DetailPrint "프로그램 파일 복사"
   RMDir /r "$INSTDIR\nobgmcat"
   RMDir /r "$INSTDIR\ui"
+  RMDir /r "$INSTDIR\assets"
+  RMDir /r "$INSTDIR\third_party_licenses"
   File /r /x __pycache__ "${STAGE}\nobgmcat"
   File /r "${STAGE}\ui"
   File /r "${STAGE}\assets"

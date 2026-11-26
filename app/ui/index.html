@@ -33,7 +33,9 @@
     <footer class="bar">
       <button class="btn" id="btnAdd" type="button">파일 추가</button>
       <button class="btn" id="btnFolder" type="button" disabled>결과 폴더 열기</button>
-      <span class="status" id="status">올린 영상이 없어요</span>
+      <label class="loud" title="배경음을 지우면 작아진 소리를 원본 음량까지 키워요 (최대 +12dB). 켜고 만든 결과는 이름 뒤에 _loud 가 붙어요.">
+        <input type="checkbox" id="chkLoud"><span class="box" aria-hidden="true"></span><span>원래 음량으로 키우기</span>
+      </label>
       <button class="btn-main" id="btnStart" type="button" disabled>시작</button>
     </footer>
 

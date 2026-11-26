@@ -1,4 +1,5 @@
 """ffmpeg/ffprobe 를 쓰는 입출력. 화면(영상 스트림)은 다시 인코딩하지 않고 그대로 복사한다."""
+import re
 import json
 import os
 import shutil
@@ -104,10 +105,10 @@ def _audio_codec_args(ext: str, channels: int, src_bitrate: int):
     return ["-c:a", "aac", "-b:a", f"{kbps}k"]
 
 
-def output_path_for(src: Path, strong: bool = False, ext: str = None) -> Path:
-    """원본이름_NoBgmCat.확장자 / 원본이름_NoBgmCat_strong.확장자"""
+def output_path_for(src: Path, strong: bool = False, ext: str = None, loud: bool = False) -> Path:
+    """원본이름_NoBgmCat.확장자 / _NoBgmCat_strong / 원래 음량으로 키우면 뒤에 _loud"""
     src = Path(src)
-    suffix = config.OUTPUT_SUFFIX + (config.STRONG_SUFFIX if strong else "")
+    suffix = config.OUTPUT_SUFFIX + (config.STRONG_SUFFIX if strong else "") + (config.LOUD_SUFFIX if loud else "")
     return src.with_name(src.stem + suffix + (ext or src.suffix))
 
 
@@ -131,20 +132,40 @@ def _atomic_ffmpeg(args_before_out, out_path: Path, fail_msg: str):
                 pass
 
 
-def encode_audio(src: Probe, clean_raw: Path, out_path: Path, fmt: str):
+def loudness(raw: Path, sample_rate: int, channels: int) -> float:
+    """float32 raw 소리의 통합 음량(LUFS, ITU-R BS.1770). 너무 짧거나 무음이면 -70."""
+    r = run([_tool("ffmpeg"), "-hide_banner", "-nostats", "-nostdin", "-f", "f32le", "-ar", str(sample_rate),
+             "-ac", str(channels), "-i", str(raw), "-af", "ebur128=framelog=quiet", "-f", "null", "-"])
+    text = (r.stderr or b"").decode("utf-8", "replace")
+    m = re.findall(r"\bI:\s+(-?[\d.]+|-inf)\s+LUFS", text)
+    try:
+        return max(-70.0, float(m[-1])) if m and m[-1] != "-inf" else -70.0
+    except ValueError:
+        return -70.0
+
+
+def loud_filter(gain_db: float) -> str:
+    """음량을 키우고, 순간적으로 큰 부분만 눌러 최고점을 제한한다 (지연 보정 켬)."""
+    return (f"volume={gain_db:.2f}dB,alimiter=limit={config.LOUD_LIMIT}:attack=5:release=50"
+            ":level=0:latency=1")
+
+
+def encode_audio(src: Probe, clean_raw: Path, out_path: Path, fmt: str, af: str = None):
     """소리 파일 저장. mp3: 320kbps, wav: 24비트. 샘플레이트·채널은 원본과 같게."""
     codec = {"mp3": ["-c:a", "libmp3lame", "-b:a", "320k"], "wav": ["-c:a", "pcm_s24le"]}[fmt]
     args = [_tool("ffmpeg"), "-v", "error", "-nostdin", "-y",
-            "-f", "f32le", "-ar", str(src.sample_rate), "-ac", str(src.channels), "-i", str(clean_raw), *codec]
+            "-f", "f32le", "-ar", str(src.sample_rate), "-ac", str(src.channels), "-i", str(clean_raw),
+            *(["-af", af] if af else []), *codec]
     _atomic_ffmpeg(args, out_path, "소리 파일을 만들지 못했어요.")
 
 
-def mux(src: Probe, clean_raw: Path, out_path: Path):
+def mux(src: Probe, clean_raw: Path, out_path: Path, af: str = None):
     """원본 화면(그대로 복사) + 새 소리로 결과 파일을 만든다. 임시 파일에 쓴 뒤 이름을 바꾼다."""
     args = [_tool("ffmpeg"), "-v", "error", "-nostdin", "-y", "-i", str(src.path),
             "-itsoffset", f"{src.audio_start:.6f}",
             "-f", "f32le", "-ar", str(src.sample_rate), "-ac", str(src.channels), "-i", str(clean_raw),
             "-map", "0:v", "-map", "1:a", "-map", "0:s?", "-map_metadata", "0", "-map_chapters", "0",
+            *(["-af", af] if af else []),
             "-c:v", "copy", "-c:s", "copy", *_audio_codec_args(src.container_ext, src.channels, src.audio_bitrate)]
     if src.container_ext in (".mp4", ".mov", ".m4v"):
         args += ["-movflags", "+faststart"]

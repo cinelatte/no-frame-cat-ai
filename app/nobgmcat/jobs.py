@@ -42,6 +42,8 @@ class Job:
     output: Optional[str] = None          # 기본값 결과 영상
     output_strong: Optional[str] = None   # 더 강하게 결과 영상
     strong: bool = False                  # 마지막 처리가 '더 강하게'였는지
+    output_loud: bool = False             # 기본값 결과를 원래 음량으로 키웠는지
+    strong_loud: bool = False             # 더 강하게 결과를 원래 음량으로 키웠는지
     error_code: str = ""
     job_dir: Optional[Path] = field(default=None, repr=False)
     probe: Optional[media.Probe] = field(default=None, repr=False)
@@ -63,6 +65,7 @@ class Job:
         return {"id": self.id, "name": self.path.name, "path": str(self.path), "status": self.status,
                 "progress": round(self.progress, 4), "message": self.message, "duration": self.duration,
                 "size": self.size, "output": self.output, "output_strong": self.output_strong,
+                "output_loud": self.output_loud, "strong_loud": self.strong_loud,
                 "strong": self.strong, "error_code": self.error_code,
                 "startable": self.status in (WAITING, CANCELLED, ERROR) and self.probe is not None,
                 "can_save": can, "can_strong": self.status == DONE and self.output is not None and self.output_strong is None and can}
@@ -81,6 +84,7 @@ class JobQueue:
         self._engine = None
         self._engine_factory = engine_factory
         self._last_emit = 0.0
+        self.loud = False                    # '원래 음량으로 키우기' (그다음 처리부터 적용)
 
     # ----------------------------------------------------------- 알림
     def _emit(self, kind: str, job: Optional[Job] = None, force: bool = True):
@@ -169,9 +173,10 @@ class JobQueue:
             self._emit("progress", job, force=False)
         try:
             pr = media.probe(job.path)
-            out = media.output_path_for(job.path, strong=True)
-            self._get_engine().render(job.job_dir, pr, config.STRENGTH_STRONG, out, prog, None)
-            job.output_strong, job.strong = str(out), True
+            loud = self.loud
+            out = media.output_path_for(job.path, strong=True, loud=loud)
+            self._get_engine().render(job.job_dir, pr, config.STRENGTH_STRONG, out, prog, None, loud)
+            job.output_strong, job.strong, job.strong_loud = str(out), True, loud
             job.status, job.progress, job.message = DONE, 1.0, "완료 · 강하게 처리함"
             log.info("strong done %s", out)
         except NoBgmCatError as e:
@@ -270,7 +275,8 @@ class JobQueue:
         pr = media.probe(job.path)          # 처리 직전에 다시 확인 (파일이 바뀌었을 수 있음)
         jd = self._job_dir(job.id)
         job.job_dir = jd
-        out = media.output_path_for(job.path, strong=strong)
+        loud = self.loud
+        out = media.output_path_for(job.path, strong=strong, loud=loud)
         if not (strong and eng.has_estimates(jd, pr)):
             shutil.rmtree(jd, ignore_errors=True)
             eng.estimate(jd, pr, lambda f, m: prog(0.92 * f, m), self._cancel)
@@ -278,11 +284,11 @@ class JobQueue:
         else:
             render_prog = prog
         w = config.STRENGTH_STRONG if strong else config.STRENGTH_DEFAULT
-        eng.render(jd, pr, w, out, render_prog, self._cancel)
+        eng.render(jd, pr, w, out, render_prog, self._cancel, loud)
         if strong:
-            job.output_strong = str(out)
+            job.output_strong, job.strong_loud = str(out), loud
         else:
-            job.output, job.output_strong = str(out), None
+            job.output, job.output_strong, job.output_loud, job.strong_loud = str(out), None, loud, False
 
     # ----------------------------------------------------------- 소리 저장
     def save_audio(self, job_id: int, which: str, fmt: str) -> bool:
@@ -293,12 +299,14 @@ class JobQueue:
                     or (which == "default" and not j.output) or (which == "strong" and not j.output_strong) or not j.can_save()):
                 return False
 
+        loud = self.loud
+
         def work():
             try:
                 pr = media.probe(j.path)
-                out = media.output_path_for(j.path, strong=(which == "strong"), ext="." + fmt)
+                out = media.output_path_for(j.path, strong=(which == "strong"), ext="." + fmt, loud=loud)
                 w = config.STRENGTH_STRONG if which == "strong" else config.STRENGTH_DEFAULT
-                self._get_engine().render_audio(j.job_dir, pr, w, out, fmt)
+                self._get_engine().render_audio(j.job_dir, pr, w, out, fmt, loud=loud)
                 log.info("audio saved %s", out)
                 self._emit_extra("audio_saved", j, {"which": which, "format": fmt, "path": str(out)})
             except NoBgmCatError as e:

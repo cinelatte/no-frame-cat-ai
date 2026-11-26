@@ -25,7 +25,7 @@ NOTICES = [
     {"name": "FFmpeg (gyan.dev 빌드)", "by": "FFmpeg developers", "license": "GPL v3"},
     {"name": "PyTorch", "by": "PyTorch contributors", "license": "BSD"},
     {"name": "pywebview", "by": "Roman Sirokov and contributors", "license": "BSD"},
-    {"name": "Noto Sans CJK KR (글꼴)", "by": "Adobe, Google", "license": "SIL Open Font License 1.1"},
+    {"name": "Pretendard (글꼴)", "by": "Kil Hyung-jin (길형진)", "license": "SIL Open Font License 1.1"},
 ]
 
 
@@ -56,7 +56,12 @@ class Api:
         self._window = w
 
     def state(self):
-        return {"jobs": self._q.list(), "summary": self._q.summary()}
+        return {"jobs": self._q.list(), "summary": self._q.summary(), "loud": self._q.loud}
+
+    def set_loud(self, on):
+        """'원래 음량으로 키우기' 선택 칸. 그다음 처리(시작·더 강하게·소리 저장)부터 적용."""
+        self._q.loud = bool(on)
+        return self._q.loud
 
     def pick_files(self):
         import webview
@@ -105,7 +110,8 @@ class Api:
         d = devmod.describe()
         gpu = d.get("gpu") and f'{d["gpu"]} ({d["gpu_memory_gb"]}GB)' or ("Apple 칩" if d.get("mps") else "찾지 못함")
         return {"rows": [["버전", config.APP_VERSION], ["그래픽카드", gpu], ["프로그램 폴더", str(config.app_dir())],
-                         ["결과 저장", "원본과 같은 폴더 · 원본이름_NoBgmCat / _NoBgmCat_strong"]],
+                         ["결과 저장", "원본과 같은 폴더 · 원본이름_NoBgmCat / _NoBgmCat_strong"],
+                         ["원래 음량으로 키우기", "켜면 원본 음량까지 키움 (최대 +12dB) · 이름 뒤에 _loud"]],
                 "notices": NOTICES}
 
 

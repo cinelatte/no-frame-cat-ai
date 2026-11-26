@@ -19,6 +19,13 @@ NO BGM CAT은 아래의 공개 모델과 도구를 사용합니다. 각 저작�
 - NO BGM CAT은 가중치를 수정하지 않고 공식 출처에서 받은 파일을 그대로 사용하며, 그중 음악 네트워크만 불러옵니다.
 - 코드 변경: DnR 묶음 클래스와 Hugging Face 기반 클래스를 빼고 단일 네트워크만 남김, 디버그 출력 제거 (`nobgmcat/models/tiger/`).
 
+## 글꼴
+
+### Pretendard 1.3.9
+- 저자: 길형진 (Kil Hyung-jin), https://github.com/orioncactus/pretendard
+- SIL Open Font License 1.1 (`third_party_licenses/Pretendard-LICENSE-OFL-1.1.txt`)
+- 원본 파일(Regular, SemiBold, Bold)을 수정하지 않고 창 화면에 그대로 넣었습니다 (`ui/fonts/`).
+
 ## 도구 (설치할 때 공식 주소에서 받음 — 버전과 지문값은 `setup/manifest.json`)
 - Python 3.14 (Windows 내장형) — Python Software Foundation License, https://www.python.org
 - PyTorch 2.14.1 (CUDA 13.0 또는 12.6 빌드) — BSD-style License, https://pytorch.org

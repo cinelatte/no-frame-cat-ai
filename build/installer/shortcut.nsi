@@ -10,11 +10,14 @@ SilentInstall silent
 Name "NO BGM CAT 바로가기 다시 만들기"
 OutFile "${STAGE}\바로가기 다시 만들기.exe"
 Icon "${STAGE}\assets\icon\NoBgmCat.ico"
-VIProductVersion "0.1.0.0"
+!ifndef VERSION
+  !define VERSION "0.0.0"
+!endif
+VIProductVersion "${VERSION}.0"
 VIAddVersionKey /LANG=1042 "ProductName" "NO BGM CAT"
 VIAddVersionKey /LANG=1042 "FileDescription" "NO BGM CAT 바로가기 다시 만들기"
 VIAddVersionKey /LANG=1042 "CompanyName" "Cinelatte studio"
-VIAddVersionKey /LANG=1042 "FileVersion" "0.1.0"
+VIAddVersionKey /LANG=1042 "FileVersion" "${VERSION}"
 VIAddVersionKey /LANG=1042 "LegalCopyright" "Cinelatte studio / NOCAT production"
 !include "LogicLib.nsh"
 

@@ -13,7 +13,7 @@ Cinelatte studio / NOCAT production · 비공개 원본 저장소
 |---|---|
 | `app/nobgmcat/` | 프로그램 코드 (`app.py` 창, `jobs.py` 목록·작업, `separator.py` 분리, `media.py` FFmpeg) |
 | `app/nobgmcat/models/` | BandIt(Apache 2.0)·TIGER(MIT) 모델 코드 — 바꾼 부분은 각 파일 머리말과 `THIRD_PARTY_NOTICES.md` |
-| `app/ui/` | 창 화면 (HTML·CSS·JS, Noto Sans KR 일부 글꼴) |
+| `app/ui/` | 창 화면 (HTML·CSS·JS, Pretendard 글꼴) |
 | `app/assets/icon/` | 아이콘 (`NoBgmCat.ico`, Mac용 원본 `icon_1024.png`) |
 | `build/build_icons.py` | 아이콘 만들기 (`build/art/nocat-face-source.png` 사용) |
 | `build/installer/` | 설치 파일 (NSIS 스크립트, 설치 도우미 `install.py`, 받을 목록 `manifest.json`) |
@@ -34,8 +34,8 @@ sh build/build_installer.sh      # → dist/NoBgmCat_Setup_<버전>.exe 와 SHA-
 ## 새 버전 내기
 
 1. 코드 수정
-2. 버전 올리기: `app/nobgmcat/config.py` 의 `APP_VERSION`, `build/installer/installer.nsi` 의 `VERSION`,
-   `build/installer/shortcut.nsi` 의 버전 정보, `build/installer/manifest.json` 의 `version`, `build/build_installer.sh` 의 파일 이름
+2. 버전 올리기: `app/nobgmcat/config.py` 의 `APP_VERSION` 과 `build/installer/manifest.json` 의 `version`
+   (설치 파일의 버전 정보와 파일 이름은 `build_installer.sh` 가 `APP_VERSION` 에서 가져옴)
 3. `sh build/build_installer.sh` 로 새 설치 파일을 만들고, 출력된 SHA-256 을 배포 페이지에 함께 적기
 4. 사용자는 새 설치 파일을 같은 폴더에 다시 설치. `setup/installed.json` 기록과 지문값이 같은 부품·모델은 건너뛰므로 코드만 바뀐 업데이트는 금방 끝남
 
