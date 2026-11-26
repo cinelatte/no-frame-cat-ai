@@ -40,10 +40,12 @@
         case "notice": showToast(e.message, !!e.error); break;
         case "saved": showToast(e.message, false, e.path); break;
         case "analyze_done": if (st.seams) loadPreview(0, st.seams[0].chosen); break;
+        case "render_done": pv.rewind(); break;
       }
       if (e.type === "progress") { renderBusy(); return; }
       if (!st.seams && prevSeams) hidePreview();
       render();
+      if (e.type === "busy" && st.busy === "render") $("result").scrollIntoView({ behavior: "smooth", block: "nearest" });
     },
   };
 
@@ -116,24 +118,38 @@
       `</div></div>`).join("");
   }
 
+  // 후보 찾기 진행은 영상 목록 아래 칸, 이어 붙이기 진행은 결과 띠 자리(끝나면 같은 자리에서 결과로 바뀜)
   function renderBusy() {
     const b = st.busy;
-    $("busy").hidden = !b;
-    if (b) {
-      const pct = Math.round((st.progress || 0) * 100);
-      $("busyMsg").textContent = st.message || (b === "analyze" ? "후보 찾는 중" : "이어 붙이는 중");
+    const pct = Math.round((st.progress || 0) * 100);
+    $("busy").hidden = b !== "analyze";
+    if (b === "analyze") {
+      $("busyMsg").textContent = st.message || "후보 찾는 중";
       $("busyFill").style.width = pct + "%";
       $("busyPct").textContent = pct + "%";
+    }
+    if (b === "render") {
+      const r = $("result");
+      if (r.dataset.mode !== "progress") {
+        r.dataset.mode = "progress";
+        r.hidden = false;
+        r.innerHTML = `<span class="msg" id="resMsg"></span><div class="res-track"><div class="res-fill" id="resFill"></div></div><span class="res-pct" id="resPct"></span>`;
+      }
+      $("resMsg").textContent = st.message || "이어 붙이는 중";
+      $("resFill").style.width = pct + "%";
+      $("resPct").textContent = pct + "%";
     }
   }
 
   function renderResult() {
     const r = $("result");
+    if (st.busy === "render") { renderBusy(); return; }
     if (st.result && !st.busy) {
+      r.dataset.mode = "done";
       r.hidden = false;
       r.innerHTML = `<span class="msg">저장했어요 · ${esc(baseName(st.result))}</span><button type="button" id="btnResultOpen">폴더 열기</button>`;
       $("btnResultOpen").onclick = () => api.reveal(st.result);
-    } else r.hidden = true;
+    } else { r.dataset.mode = ""; r.hidden = true; }
   }
 
   function render() {
@@ -172,6 +188,7 @@
     },
     play() { this.stop(); this.playing = true; $("pvPlay").textContent = "멈춤"; this.timer = setTimeout(() => this.tick(), 1000 / (this.fps * this.speed)); },
     pause() { this.stop(); this.playing = false; $("pvPlay").textContent = "재생"; },
+    rewind() { this.pause(); this.i = 0; this.show(); },
     stop() { clearTimeout(this.timer); this.timer = null; },
   };
 
@@ -221,6 +238,8 @@
 
   /* ------------------------------------------------------------ 입력 */
   $("btnAdd").onclick = () => api.pick_files();
+  $("drop").onclick = () => { if (!st.busy) api.pick_files(); };
+  $("drop").addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && !st.busy) { e.preventDefault(); api.pick_files(); } });
   $("btnAnalyze").onclick = () => { if ($("btnAnalyze").dataset.mode === "stop") api.stop(); else { hidePreview(); api.analyze(); } };
   $("btnRender").onclick = () => ($("btnRender").dataset.mode === "stop" ? api.stop() : api.render());
   $("btnFolder").onclick = () => st.result && api.reveal(st.result);
