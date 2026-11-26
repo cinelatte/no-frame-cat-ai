@@ -22,7 +22,7 @@ def window(i, j, last_a, half=3):
 
 
 def render(get_a, get_b, i, j, last_a, n_after, *, do_color=True, do_align=True,
-           do_morph=True, fade=30, half=3):
+           do_morph=True, fade=30, half=3, morph_method="rife"):
     """이음매 뒤쪽 결과 프레임들을 만든다.
 
     get_a(n), get_b(n): 원본 프레임을 돌려주는 함수
@@ -75,9 +75,10 @@ def render(get_a, get_b, i, j, last_a, n_after, *, do_color=True, do_align=True,
     if win:
         d0, d1 = win
         info["morph_window"] = [d0, d1]
+        info["morph_method"] = morph_method if (morph_method != "rife" or morph.rife_ready()) else "opencv"
         for d in range(d0, d1 + 1):
             mix = (d - d0 + 1) / (d1 - d0 + 2)
-            f = morph.between(get_a(i + d), fixed(d), mix)
+            f = morph.between(get_a(i + d), fixed(d), mix, morph_method)
             if d <= 0:
                 head[i + d] = f
             elif d - 1 < n_after:

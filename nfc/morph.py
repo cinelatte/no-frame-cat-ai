@@ -3,9 +3,14 @@
 같은 순간에 해당하는 앞 영상 프레임 a 와 뒤 영상 프레임 b 를 받아,
 a 에서 b 로 mix(0~1) 만큼 넘어간 중간 프레임을 만든다.
 
-1단계 시험용: OpenCV 광학 흐름으로 만든 대체 구현이다.
-실제 프로그램에서는 이 함수만 RIFE 로 바꿔 끼우면 된다 (입력·출력이 같다).
+두 가지 방식이 있다.
+  "rife"  : RIFE (rife-ncnn-vulkan 실행 파일). 기본값. 실행 파일 위치는 set_rife() 로 정한다.
+  "opencv": OpenCV 광학 흐름으로 만든 대체 구현. RIFE 를 쓸 수 없을 때 쓴다.
 """
+import os
+import subprocess
+import tempfile
+
 import cv2
 import numpy as np
 
@@ -13,12 +18,44 @@ from .flowutil import flow, gray_norm, resize_flow, warp
 
 SIZE = (960, 540)
 
+_rife = {"exe": None, "model": None, "gpu": "0", "env": None}
 
-def between(a, b, mix):
+
+def set_rife(exe, model, gpu="0", env=None):
+    """RIFE 실행 파일, 모델 폴더(예: rife-v4.6), 사용할 그래픽카드 번호를 정한다."""
+    _rife.update(exe=exe, model=model, gpu=str(gpu), env=env)
+
+
+def rife_ready():
+    return bool(_rife["exe"]) and os.path.isfile(_rife["exe"]) and os.path.isdir(_rife["model"] or "")
+
+
+def between(a, b, mix, method="rife"):
     if mix <= 0:
         return a
     if mix >= 1:
         return b
+    if method == "rife" and rife_ready():
+        return _between_rife(a, b, mix)
+    return _between_opencv(a, b, mix)
+
+
+def _between_rife(a, b, mix):
+    with tempfile.TemporaryDirectory() as d:
+        pa, pb, po = (os.path.join(d, n) for n in ("a.png", "b.png", "o.png"))
+        cv2.imwrite(pa, a, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+        cv2.imwrite(pb, b, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+        env = dict(os.environ, **(_rife["env"] or {}))
+        subprocess.run([_rife["exe"], "-0", pa, "-1", pb, "-o", po, "-m", _rife["model"],
+                        "-s", f"{mix:.6f}", "-g", _rife["gpu"]],
+                       check=True, capture_output=True, env=env)
+        out = cv2.imread(po, cv2.IMREAD_COLOR)
+    if out is None or out.shape != a.shape:
+        return _between_opencv(a, b, mix)
+    return out
+
+
+def _between_opencv(a, b, mix):
     H, W = a.shape[:2]
     ga = gray_norm(cv2.resize(a, SIZE, interpolation=cv2.INTER_AREA))
     gb = gray_norm(cv2.resize(b, SIZE, interpolation=cv2.INTER_AREA))

@@ -10,7 +10,8 @@ AUDIO_FADE = 0.03   # 소리를 겹치는 길이(초)
 
 
 def join_two(a_path, b_path, i, j, out_path, *, before=None, after=None, fade=30, half=3,
-             do_color=True, do_align=True, do_morph=True, plain=False):
+             do_color=True, do_align=True, do_morph=True, plain=False,
+             morph_method="rife"):
     """A 를 i 번 프레임까지 쓰고, B 를 j+1 번 프레임부터 이어 붙여 저장한다.
 
     before/after 를 주면 이음매 앞 before 프레임, 뒤 after 프레임만 잘라서 저장한다 (비교용).
@@ -42,7 +43,8 @@ def join_two(a_path, b_path, i, j, out_path, *, before=None, after=None, fade=30
         n_after = min(nb, b_end - j)
         head, tail, info = seam.render(lambda n: A[n - a0], lambda n: B[n - b0], i, j, last_a,
                                        n_after, do_color=do_color, do_align=do_align,
-                                       do_morph=do_morph, fade=fade, half=half)
+                                       do_morph=do_morph, fade=fade, half=half,
+                                       morph_method=morph_method)
         if a0 > a_start:
             for f in read_frames(a_path, a_start, a0 - a_start):
                 w.write(f)
