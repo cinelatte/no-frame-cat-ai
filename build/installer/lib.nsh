@@ -102,6 +102,45 @@ FunctionEnd
 
 
 
+; 모든 글자가 0~9, a~f(대소문자 무관)인지.  Push str / Call IsHex / Pop 1|0
+; (StrCmp 는 대소문자를 구분하지 않으므로 A~F 도 맞는 것으로 본다)
+Function IsHex
+  Exch $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  StrCpy $R2 0
+  StrCpy $R3 1
+  StrCmp $R0 "" 0 hex_loop
+    StrCpy $R3 0
+  hex_loop:
+    StrCpy $R1 $R0 1 $R2
+    StrCmp $R1 "" hex_done
+    StrCpy $R4 0
+    hex_scan:
+      StrCpy $R5 "0123456789abcdef" 1 $R4
+      StrCmp $R5 "" hex_bad
+      StrCmp $R1 $R5 hex_next
+      IntOp $R4 $R4 + 1
+      Goto hex_scan
+    hex_bad:
+      StrCpy $R3 0
+      Goto hex_done
+    hex_next:
+    IntOp $R2 $R2 + 1
+    Goto hex_loop
+  hex_done:
+  StrCpy $R0 $R3
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Exch $R0
+FunctionEnd
+
 ; certutil -hashfile 출력에서 64자리 지문값을 찾는다.  Push output / Call HashFromCertutil / Pop hash ("" = 못 찾음)
 Function HashFromCertutil
   Exch $R0
@@ -126,8 +165,14 @@ Function HashFromCertutil
     Pop $R3
     StrLen $Tool $R3
     ${If} $Tool == 64
-      StrCpy $R1 $R3
-      Goto done
+      ; 길이만 보면 "SHA256의 <경로> 해시:" 줄이 우연히 64글자일 때 잘못 고른다. 모든 글자가 16진수일 때만 지문값.
+      Push $R3
+      Call IsHex
+      Pop $Tool
+      ${If} $Tool == 1
+        StrCpy $R1 $R3
+        Goto done
+      ${EndIf}
     ${EndIf}
     IntOp $R2 $R2 + 1
     ${If} $R2 > 10
