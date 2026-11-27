@@ -16,12 +16,15 @@
 
   <main class="panel" id="panel">
     <header class="panel-head">
-      <h2>영상 목록</h2>
+      <div class="tabs" id="tabs" role="tablist" aria-label="작업 화면">
+        <button type="button" role="tab" data-mode="join" class="on" aria-selected="true">이어 붙이기</button>
+        <button type="button" role="tab" data-mode="color" aria-selected="false">색감만 맞추기</button>
+      </div>
       <span class="count" id="count">0개</span>
       <button class="link" id="btnInfo" type="button">정보</button>
     </header>
 
-    <section class="list-wrap" id="listWrap">
+    <section class="list-wrap view" id="listWrap">
       <div class="drop" id="drop" role="button" tabindex="0" title="클릭해서 영상 파일 고르기">
         <div class="drop-title">이어 붙일 영상을 끌어다 놓거나 클릭해서 고르세요</div>
         <div class="drop-sub">2~4개 · 목록 위에서부터 차례로 이어 붙여요</div>
@@ -61,7 +64,43 @@
         <div class="result" id="result" hidden></div>
       </section>
 
-      <div class="drop-over" id="dropOver" aria-hidden="true"><span>놓으면 목록에 올라가요</span></div>
+      <div class="drop-over" aria-hidden="true"><span>놓으면 목록에 올라가요</span></div>
+    </section>
+
+    <section class="list-wrap view" id="cmWrap" hidden>
+      <div class="drop" id="cmDrop" role="button" tabindex="0" title="클릭해서 영상 파일 고르기">
+        <div class="drop-title">색을 맞출 컷을 끌어다 놓거나 클릭해서 고르세요</div>
+        <div class="drop-sub">2~4개 · 기준 컷 하나에 나머지 컷의 색감을 맞춰요</div>
+      </div>
+      <ol class="list" id="cmList" aria-live="polite"></ol>
+      <p class="hint" id="cmHint"></p>
+
+      <section class="work" id="cmWork" hidden>
+        <div class="busy" id="cmBusy" hidden>
+          <div class="busy-msg" id="cmBusyMsg">색감 분석 중</div>
+          <div class="busy-line"><div class="bar-track wide"><div class="bar-fill" id="cmBusyFill"></div></div><span id="cmBusyPct">0%</span></div>
+        </div>
+
+        <div class="preview cm-preview" id="cmPreview" hidden>
+          <div class="pv-screen cmp" id="cmpScreen" title="가운데 선을 끌어서 비교">
+            <img id="cmpBefore" alt="맞추기 전">
+            <img id="cmpAfter" class="after" alt="맞춘 뒤">
+            <div class="cmp-line" id="cmpLine"><span></span></div>
+            <span class="cmp-tag l">맞추기 전</span><span class="cmp-tag r">맞춘 뒤</span>
+            <div class="pv-wait">미리보기 만드는 중…</div>
+          </div>
+          <div class="pv-side">
+            <div class="pv-title" id="cmpTitle">미리보기</div>
+            <div class="cmp-ref"><img id="cmpRef" alt="기준 컷"><span>기준 컷 · 영상 속 같은 지점</span></div>
+            <label class="cmp-pos">장면 위치<input type="range" id="cmpPos" min="0" max="1000" value="500"></label>
+          </div>
+        </div>
+
+        <div id="cmCards"></div>
+        <div class="result" id="cmResult" hidden></div>
+      </section>
+
+      <div class="drop-over" aria-hidden="true"><span>놓으면 목록에 올라가요</span></div>
     </section>
 
     <footer class="bar">
@@ -89,6 +128,41 @@
     <div class="modal-acts">
       <button class="btn" id="btnLogs" type="button">기록 파일 폴더 열기</button>
       <button class="btn-main small" id="btnInfoClose" type="button">닫기</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="trimModal" hidden>
+  <div class="modal-box trim-box" role="dialog" aria-modal="true" aria-labelledby="trTitle">
+    <h3 id="trTitle">자르기</h3>
+    <div class="tr-body">
+      <div class="tr-left">
+        <div class="tr-screen"><img id="trImg" alt=""><div class="tr-flag" id="trFlag" hidden>잘라낼 부분</div><div class="pv-wait" id="trWait">프레임 읽는 중…</div></div>
+        <div class="tr-track" id="trTrack"><div class="tr-layer" id="trLayer"></div><div class="tr-head" id="trHead"></div></div>
+        <div class="tr-time"><span id="trNow">0.00초</span><span class="tr-dur" id="trDur"></span></div>
+        <div class="tr-ctrl">
+          <button class="btn-sm" type="button" data-step="-1s" title="1초 뒤로 (Shift+←)">−1초</button>
+          <button class="btn-sm" type="button" data-step="-1" title="1프레임 뒤로 (←)">−1프레임</button>
+          <button class="btn-sm play" type="button" id="trPlay" title="재생 / 멈춤 (Space)">재생</button>
+          <button class="btn-sm" type="button" data-step="1" title="1프레임 앞으로 (→)">+1프레임</button>
+          <button class="btn-sm" type="button" data-step="1s" title="1초 앞으로 (Shift+→)">+1초</button>
+          <label class="chk tr-skip" title="재생할 때 잘라낼 부분을 건너뛰어요"><input type="checkbox" id="trSkip"><span class="box" aria-hidden="true"></span><span>자른 결과로 재생</span></label>
+        </div>
+      </div>
+      <div class="tr-right">
+        <h4>앞·끝</h4>
+        <div class="tr-row"><button class="btn-sm" type="button" id="trSetStart">여기를 시작점으로</button><button class="btn-sm" type="button" id="trSetEnd">여기를 끝점으로</button></div>
+        <h4>중간 잘라내기</h4>
+        <div class="tr-row"><button class="btn-sm" type="button" id="trMarkIn">구간 시작</button><button class="btn-sm" type="button" id="trMarkOut" disabled>구간 끝 · 잘라내기</button></div>
+        <p class="tr-tip" id="trTip">잘라낼 구간의 첫 프레임에서 '구간 시작', 마지막 프레임에서 '구간 끝'을 누르세요.</p>
+        <ul class="tr-cuts" id="trCuts"></ul>
+        <div class="tr-sum" id="trSum"></div>
+      </div>
+    </div>
+    <div class="modal-acts">
+      <button class="btn" id="trReset" type="button">자르기 없애기</button>
+      <button class="btn push" id="trCancel" type="button">취소</button>
+      <button class="btn-main small" id="trApply" type="button">적용</button>
     </div>
   </div>
 </div>

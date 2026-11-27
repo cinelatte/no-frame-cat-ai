@@ -7,6 +7,9 @@
     job.preview(0, seams[0][1], "미리보기.mp4")  # 후보 미리보기 (이음매 앞뒤 1초)
     out, info = job.render([seams[0][0], seams[1][0]],
                            options=[{"align": True, "morph": True}, {"align": False, "morph": True}])
+
+자르기: Job(paths, trims=[None, {"start": 0.5, "end": 9.0, "cuts": [[3.0, 3.5]]}, ...]) 처럼 영상마다
+쓸 부분을 주면, 자른 결과를 하나의 영상처럼 다룬다 (이음매도 자른 결과에서 찾는다).
 """
 import os
 import uuid
@@ -15,12 +18,14 @@ from . import candidates, morph
 from .io import Cancelled, FrameSource, VideoError, Writer, output_path, run
 from . import io as _io
 from .seam import make_plan
+from .trim import Trimmed
 
 SEARCH_SEC = 2.0      # 이음매 후보를 찾는 범위 (앞 영상 끝 / 뒤 영상 앞)
 MIN_KEEP_SEC = 0.5    # 가운데 영상에서 최소로 남겨야 하는 길이
 FADE_SEC = 1.0        # 색·위치 보정을 푸는 시간
 HALF_SEC = 0.1        # 보간 구간의 절반 (30fps 에서 3프레임 -> 6프레임 구간)
 AUDIO_FADE = 0.03     # 이음매에서 소리를 겹치는 길이(초)
+CUT_FADE = 0.01       # 중간을 잘라낸 자리에서 소리를 겹치는 길이(초) — "틱" 소리 방지
 SUFFIX = "NoFrameCat"
 
 
@@ -31,12 +36,17 @@ def _sub(progress, lo, hi, label):
 
 
 class Job:
-    def __init__(self, paths):
+    def __init__(self, paths, trims=None):
         if not 2 <= len(paths) <= 4:
             raise VideoError("영상은 2개에서 4개까지 이어 붙일 수 있습니다.")
         first = FrameSource(paths[0])
         spec = (first.W, first.H, first.fps)
-        self.sources = [first] + [FrameSource(p, spec) for p in paths[1:]]
+        raw = [first] + [FrameSource(p, spec) for p in paths[1:]]
+        trims = list(trims or []) + [None] * len(paths)
+        self.sources = [Trimmed(s, trims[k]) for k, s in enumerate(raw)]
+        for k, S in enumerate(self.sources):
+            if S.n < 2:
+                raise VideoError(f"자르고 남은 부분이 너무 짧습니다: {os.path.basename(paths[k])}")
         self.paths = list(paths)
         self.fps = first.fps
         f = float(self.fps)
@@ -219,21 +229,28 @@ class Job:
 
     # ---------- 소리 ----------
     def _mux(self, video, segs, out_path, total_frames):
-        """영상에 소리를 붙인다. 구간마다 원본 소리를 잘라 이음매에서 AUDIO_FADE 초 겹친다."""
+        """영상에 소리를 붙인다. 구간마다 원본 소리를 잘라 이어 붙이고, 이음매에서는 AUDIO_FADE 초,
+        중간을 잘라낸 자리에서는 CUT_FADE 초 겹친다. segs 의 번호는 자른 결과 기준이다."""
         fps = float(self.fps)
-        auds = [self.sources[k].info["audio"] for k, _, _ in segs]
+        pieces = []                                  # (영상 k, 원본 시작 초, 원본 끝 초, 앞과 겹치는 길이)
+        for idx, (k, f0, f1) in enumerate(segs):
+            S = self.sources[k]
+            parts_k = S.pieces(f0, f1) if hasattr(S, "pieces") else [(f0, f1)]
+            for j, (r0, r1) in enumerate(parts_k):
+                d = 0.0 if (idx == 0 and j == 0) else (CUT_FADE if j > 0 else AUDIO_FADE)
+                pieces.append((k, r0 / fps, (r1 + 1) / fps, d))
+        auds = [self.sources[k].info["audio"] for k, _, _, _ in pieces]
         if not any(auds):
             run([_io.FFMPEG, "-v", "error", "-y", "-i", video, "-c", "copy", "-movflags", "+faststart",
                  out_path], check=True)
             return
         sr = next(a["sample_rate"] for a in auds if a)
-        x = AUDIO_FADE / 2
         inputs, parts = [], []
-        for idx, (k, f0, f1) in enumerate(segs):
-            t0, t1 = f0 / fps, (f1 + 1) / fps
-            lead = min(x, t0) if idx > 0 else 0.0
-            if idx < len(segs) - 1:
-                tail = AUDIO_FADE - min(x, segs[idx + 1][1] / fps)
+        for idx, (k, t0, t1, d_in) in enumerate(pieces):
+            lead = min(d_in / 2, t0) if d_in else 0.0
+            if idx < len(pieces) - 1:
+                d_out, nt0 = pieces[idx + 1][3], pieces[idx + 1][1]
+                tail = d_out - min(d_out / 2, nt0)
             else:
                 tail = 0.0
             s, e = t0 - lead, t1 + tail
@@ -245,8 +262,8 @@ class Job:
             else:
                 parts.append(f"anullsrc=r={sr}:cl=stereo,atrim=duration={e - s:.6f}[s{idx}]")
         cur = "s0"
-        for idx in range(1, len(segs)):
-            parts.append(f"[{cur}][s{idx}]acrossfade=d={AUDIO_FADE}:c1=tri:c2=tri[x{idx}]")
+        for idx in range(1, len(pieces)):
+            parts.append(f"[{cur}][s{idx}]acrossfade=d={pieces[idx][3]}:c1=tri:c2=tri[x{idx}]")
             cur = f"x{idx}"
         dur = total_frames / fps
         parts.append(f"[{cur}]apad,atrim=duration={dur:.6f}[aout]")

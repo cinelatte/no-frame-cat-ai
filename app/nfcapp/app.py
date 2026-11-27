@@ -98,6 +98,33 @@ class Api:
     def save_tail(self, vid):
         return self._s.save_tail(int(vid))
 
+    def set_trim(self, vid, trim):
+        return self._s.set_trim(int(vid), trim)
+
+    def trim_frames(self, vid):
+        return self._s.trim_frames(int(vid))
+
+    def set_mode(self, mode):
+        return self._s.set_mode(str(mode))
+
+    def cm_remove(self, vid):
+        return self._s.cm_remove(int(vid))
+
+    def cm_set_ref(self, vid):
+        return self._s.cm_set_ref(int(vid))
+
+    def cm_set_strength(self, vid, value):
+        return self._s.cm_set_strength(int(vid), float(value))
+
+    def cm_analyze(self):
+        return self._s.cm_analyze()
+
+    def cm_preview(self, vid, pos, strength=None):
+        return self._s.cm_preview(int(vid), float(pos), None if strength is None else float(strength))
+
+    def cm_render(self):
+        return self._s.cm_render()
+
     def reveal(self, path):
         return reveal_in_folder(path)
 
@@ -113,6 +140,8 @@ class Api:
                          ["프로그램 폴더", str(config.app_dir())],
                          ["색감 맞춤", "3D 색 지도 (이음매에서 만들어 뒤 영상 전체에 적용)"],
                          ["결과 저장", "첫 번째 영상과 같은 폴더 · 첫영상이름_NoFrameCat"],
+                         ["자르기", "1프레임 단위 · 앞·끝과 중간 여러 구간 (원본은 그대로)"],
+                         ["색감만 맞추기", "원본과 같은 폴더 · 원본이름_ColorMatch (기준 컷은 저장하지 않음)"],
                          ["마지막 프레임", "원본과 같은 폴더 · 원본이름_lastframe.png"],
                          ["끝부분", "원본과 같은 폴더 · 원본이름_tail.mp4 (마지막 2초)"]],
                 "notices": NOTICES}

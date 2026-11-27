@@ -40,7 +40,8 @@ button:disabled { cursor: default; }
 .drop:hover { background: #ffeef0; }
 .drop-title { font-size: 26px; font-weight: 600; letter-spacing: -.03em; color: var(--red); }
 .drop-sub { font-size: 15px; color: var(--sub); }
-.has-items .drop { display: none; }
+.view.has-items .drop { display: none; }
+.view[hidden] { display: none; }
 .drop-over { position: absolute; inset: 8px 24px; border: 2px dashed var(--red); background: rgba(238,43,63,.07); display: none; align-items: center; justify-content: center; pointer-events: none; }
 .drop-over span { background: var(--red); color: #fff; font-weight: 600; font-size: 18px; padding: 10px 18px; }
 .dragging .drop-over { display: flex; }
@@ -66,9 +67,10 @@ button:disabled { cursor: default; }
 .sq { width: 10px; height: 10px; background: var(--red); flex: none; }
 .bar-track { width: 96px; height: 8px; background: var(--red-soft); flex: none; }
 .bar-fill { height: 8px; background: var(--red); width: 0; transition: width .3s; }
-.acts { flex: none; width: 360px; display: flex; align-items: center; gap: 8px; justify-content: flex-end; }  /* 고정 폭: 상태 칸이 줄마다 같은 위치에 오도록 */
+.acts { flex: none; width: 404px; display: flex; align-items: center; gap: 8px; justify-content: flex-end; }  /* 고정 폭: 상태 칸이 줄마다 같은 위치에 오도록 */
 .btn, .btn-sm { white-space: nowrap; height: 46px; padding: 0 20px; border: 1.5px solid var(--red); background: #fff; color: var(--ink); font-size: 16px; font-weight: 600; transition: background .15s, color .15s; }
 .btn-sm { height: 40px; padding: 0 14px; font-size: 14px; }
+.acts .btn-sm { padding: 0 10px; }
 .btn:not(:disabled):hover, .btn-sm:not(:disabled):hover { background: var(--red); color: #fff; }
 .btn:disabled, .btn-sm:disabled { border-color: #e3c6ca; color: #b9a5a8; background: #fff; }
 .x { width: 40px; height: 40px; border: 0; background: none; color: var(--sub); display: flex; align-items: center; justify-content: center; }
@@ -140,7 +142,7 @@ button:disabled { cursor: default; }
 .pv-labels { margin-top: 6px; display: flex; justify-content: space-between; font-size: 12px; color: var(--sub); }
 .pv-ctrl { margin-top: 12px; display: flex; align-items: center; gap: 10px; }
 .speed { display: flex; }
-.speed button { height: 40px; padding: 0 12px; border: 1.5px solid var(--red); background: #fff; color: var(--ink); font-size: 14px; font-weight: 600; }
+.speed button { white-space: nowrap; height: 40px; padding: 0 10px; border: 1.5px solid var(--red); background: #fff; color: var(--ink); font-size: 14px; font-weight: 600; }
 .speed button + button { border-left: 0; }
 .speed button.on { background: var(--red); color: #fff; }
 .pv-note { margin-top: auto; padding-top: 10px; font-size: 12px; color: var(--sub); line-height: 1.5; }
@@ -176,3 +178,72 @@ button:disabled { cursor: default; }
 .res-pct { flex: none; width: 44px; text-align: right; }
 .result button { height: 40px; padding: 0 14px; border: 1.5px solid #fff; background: none; color: #fff; font-size: 14px; font-weight: 600; }
 .result button:hover { background: #fff; color: var(--red); }
+
+/* 화면 전환 (이어 붙이기 | 색감만 맞추기) */
+.tabs { display: flex; flex: none; }
+.tabs button { height: 40px; padding: 0 16px; border: 1.5px solid var(--red); background: #fff; color: var(--red); font-size: 17px; font-weight: 600; letter-spacing: -.03em; white-space: nowrap; }
+.tabs button + button { border-left: 0; }
+.tabs button.on { background: var(--red); color: #fff; }
+.tabs button:disabled:not(.on) { color: var(--red-dim); border-color: var(--red-dim); }
+.trim-tag { color: var(--red); font-weight: 600; }
+
+/* 색감만 맞추기 */
+.ref-badge { height: 40px; padding: 0 12px; display: flex; align-items: center; background: var(--red); color: #fff; font-size: 14px; font-weight: 600; white-space: nowrap; }
+.cmp { overflow: hidden; cursor: ew-resize; touch-action: none; }
+.cmp img { position: absolute; inset: 0; }
+.cmp img.after { clip-path: inset(0 0 0 50%); }
+.cmp-line { position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; margin-left: -1px; background: #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.25); pointer-events: none; }
+.cmp-line span { position: absolute; top: 50%; left: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px; background: #fff; border: 2px solid var(--red); }
+.cmp-tag { position: absolute; top: 8px; font-size: 12px; font-weight: 600; color: #fff; background: rgba(0,0,0,.55); padding: 3px 7px; pointer-events: none; }
+.cmp-tag.l { left: 8px; } .cmp-tag.r { right: 8px; }
+.cmp-ref { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--sub); }
+.cmp-ref img { width: 192px; height: 108px; object-fit: contain; background: #111; display: block; }
+.cmp-pos { margin-top: auto; display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--sub); }
+input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 24px; background: transparent; margin: 0; }
+input[type=range]::-webkit-slider-runnable-track { height: 6px; background: var(--red-soft); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: -5px; background: var(--red); border: 0; }
+input[type=range]:disabled::-webkit-slider-thumb { background: var(--red-dim); }
+.cm-card { margin-top: 18px; border-top: 1.5px solid var(--red); padding-top: 12px; cursor: pointer; }
+.cm-card.on .seam-head h3::after { content: " · 미리보기 중"; font-size: 13px; color: var(--sub); font-weight: 400; }
+.cm-line { margin-top: 10px; display: flex; align-items: center; gap: 14px; font-size: 14px; }
+.cm-line label { white-space: nowrap; font-weight: 600; }
+.cm-line input { flex: 1; }
+.cm-line .val { width: 48px; text-align: right; font-weight: 600; color: var(--red); }
+.cm-method { margin-top: 6px; font-size: 13px; color: var(--sub); line-height: 1.5; word-break: keep-all; }
+
+/* 자르기 창 */
+.trim-box { width: 880px; max-height: 94vh; padding: 22px 28px; }
+.trim-box h3 { margin-bottom: 12px; font-size: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.trim-box h4 { margin: 0 0 8px; }
+.tr-body { display: flex; gap: 24px; }
+.tr-left { width: 480px; flex: none; }
+.tr-right { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.tr-right h4 + .tr-row { margin-bottom: 18px; }
+.tr-screen { width: 480px; height: 270px; position: relative; background: #111; }
+.tr-screen img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.tr-screen .pv-wait { display: none; }
+.tr-screen.loading .pv-wait { display: flex; }
+.tr-flag { position: absolute; left: 8px; top: 8px; background: var(--red); color: #fff; font-size: 13px; font-weight: 600; padding: 4px 8px; }
+.tr-flag[hidden] { display: none; }
+.tr-track { margin-top: 12px; height: 28px; position: relative; background: var(--red-soft); cursor: pointer; touch-action: none; }
+.tr-layer { position: absolute; inset: 0; pointer-events: none; }
+.tr-off { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(-45deg, #9b9b9b 0 4px, #c8c8c8 4px 8px); }
+.tr-mark { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--red); }
+.tr-head { position: absolute; top: -5px; bottom: -5px; width: 2px; margin-left: -1px; background: var(--ink); pointer-events: none; }
+.tr-head::before { content: ""; position: absolute; top: -2px; left: -5px; border: 6px solid transparent; border-top-color: var(--ink); }
+.tr-time { margin-top: 8px; display: flex; justify-content: space-between; font-size: 14px; font-weight: 600; }
+.tr-dur { color: var(--sub); font-weight: 400; }
+.tr-ctrl { margin-top: 8px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tr-ctrl .btn-sm { padding: 0 9px; }
+.tr-ctrl .play { width: 60px; }
+.tr-skip { margin-top: 6px; font-size: 13px; }
+.tr-row { display: flex; gap: 6px; }
+.tr-row .btn-sm { flex: 1; padding: 0 8px; }
+.tr-tip { margin: 0 0 8px; font-size: 12px; color: var(--sub); line-height: 1.5; word-break: keep-all; }
+.tr-tip.on { color: var(--red); font-weight: 600; }
+.tr-cuts { list-style: none; margin: 0; padding: 0; overflow-y: auto; max-height: 132px; }
+.tr-cuts li { display: flex; align-items: center; gap: 8px; font-size: 13px; border-bottom: 1px solid var(--red-line); min-height: 36px; }
+.tr-cuts li span { flex: 1; cursor: pointer; }
+.tr-cuts .x { width: 32px; height: 32px; }
+.tr-sum { margin-top: auto; padding-top: 12px; font-size: 13px; line-height: 1.6; color: var(--ink); }
+.tr-sum b { color: var(--red); font-weight: 600; }

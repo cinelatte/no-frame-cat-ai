@@ -5,7 +5,7 @@ from pathlib import Path
 
 APP_NAME = "NO FRAME CAT"
 APP_FOLDER_NAME = "NoFrameCat"
-APP_VERSION = "0.1.4"
+APP_VERSION = "0.1.5"
 APP_SUB = "영상 이어 붙이기와 컬러 수정"
 
 MAX_VIDEOS = 4
@@ -14,6 +14,9 @@ SUPPORTED_EXTENSIONS = (".mp4", ".mov", ".m4v", ".mkv", ".webm")
 PREVIEW_SECONDS = 1.0          # 미리보기: 이음매 앞뒤 1초
 PREVIEW_SIZE = (640, 360)      # 미리보기 화면 크기
 PREVIEW_JPEG_QUALITY = 82
+
+TRIM_WIDTH = 480              # 자르기 창 프레임 폭
+TRIM_JPEG_QUALITY = 78
 
 RIFE_MODEL = "rife-v4.6"
 

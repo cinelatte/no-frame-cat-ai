@@ -10,8 +10,14 @@
     s.render()                    # 이어 붙이기 (뒤에서 처리)
     s.stop()                      # 후보 찾기·이어 붙이기 중지
     s.save_last_frame(id) / s.save_tail(id)
+    s.set_trim(id, {"start": 0.5, "end": 9.0, "cuts": [[3.0, 3.5]]})   # 자르기 (초 단위)
+    s.trim_frames(id)             # 자르기 창에 쓸 작은 프레임 전부
 
-목록이 바뀌면(추가·삭제·순서) 찾아 둔 후보는 버린다.
+    s.set_mode("color")           # 색감만 맞추기 화면 (목록은 따로)
+    s.cm_add([...]); s.cm_set_ref(id); s.cm_set_strength(id, 80)
+    s.cm_analyze(); s.cm_preview(id, 0.5); s.cm_render()
+
+목록이 바뀌면(추가·삭제·순서·자르기) 찾아 둔 후보는 버린다.
 """
 import base64
 import itertools
@@ -22,8 +28,11 @@ import traceback
 
 import cv2
 
-from nfc import extras, morph
+import numpy as np
+
+from nfc import colormatch, extras, morph
 from nfc import io as nio
+from nfc import trim as ntrim
 from nfc.engine import Job
 from nfc.io import Cancelled, VideoError
 
@@ -36,7 +45,19 @@ _ids = itertools.count(1)
 
 def _video_dict(v):
     return {k: v.get(k) for k in ("id", "path", "name", "status", "message", "w", "h", "fps", "n",
-                                  "duration", "size", "busy")}
+                                  "duration", "size", "busy", "trim", "kept")}
+
+
+def _jpeg(f, q):
+    return base64.b64encode(cv2.imencode(".jpg", f, [cv2.IMWRITE_JPEG_QUALITY, q])[1].tobytes()).decode("ascii")
+
+
+def _kept_sec(v):
+    """자르고 남는 길이(초). 자르지 않았으면 None."""
+    if not v.get("trim") or v.get("status") != "ready":
+        return None
+    r = ntrim.kept_frames(v["trim"], v["n"], v["fps"])
+    return round(sum(b - a + 1 for a, b in r) / v["fps"], 3)
 
 
 class Session:
@@ -49,6 +70,14 @@ class Session:
         self.progress = 0.0
         self.message = ""
         self.result = None         # 마지막 결과 파일 경로
+        self.mode = "join"         # "join" 이어 붙이기 | "color" 색감만 맞추기
+        self.cm_videos = []        # 색감만 맞추기 목록 (이어 붙이기 목록과 따로)
+        self.cm_ref = None         # 기준 컷 id
+        self.cm_strength = {}      # id -> 0~100
+        self.cm_info = None        # 분석 결과 {id: info} (분석 전에는 None)
+        self.cm_results = []       # 마지막으로 저장한 파일들
+        self._cm_obj = {}          # id -> ColorMatch
+        self._cm_src = {}          # id -> FrameSource (미리보기용)
         self._cancel = threading.Event()
         self._lock = threading.RLock()
         self._preview_lock = threading.Lock()
@@ -63,7 +92,15 @@ class Session:
     def state(self):
         with self._lock:
             ready = [v for v in self.videos if v["status"] == "ready"]
+            cm_ready = [v for v in self.cm_videos if v["status"] == "ready"]
             return {
+                "mode": self.mode,
+                "cm": {"videos": [_video_dict(v) for v in self.cm_videos], "ref": self.cm_ref,
+                       "strength": {str(k): v for k, v in self.cm_strength.items()},
+                       "info": None if self.cm_info is None else {str(k): v for k, v in self.cm_info.items()},
+                       "results": self.cm_results,
+                       "can_analyze": self.busy is None and len(cm_ready) == len(self.cm_videos) >= 2,
+                       "can_render": self.busy is None and self.cm_info is not None},
                 "videos": [_video_dict(v) for v in self.videos],
                 "seams": self._seams_dict(),
                 "busy": self.busy, "progress": round(self.progress, 4), "message": self.message,
@@ -97,6 +134,8 @@ class Session:
 
     # ------------------------------------------------------------ 목록
     def add(self, paths):
+        if self.mode == "color":
+            return self.cm_add(paths)
         added, skipped = [], 0
         with self._lock:
             if self.busy:
@@ -108,8 +147,7 @@ class Session:
                 if len(self.videos) >= config.MAX_VIDEOS:
                     skipped += 1
                     continue
-                v = {"id": next(_ids), "path": p, "name": os.path.basename(p), "status": "loading",
-                     "message": "", "size": os.path.getsize(p) if os.path.exists(p) else 0, "busy": None}
+                v = self._new_video(p)
                 self.videos.append(v)
                 added.append(v)
             if added:
@@ -121,6 +159,11 @@ class Session:
             threading.Thread(target=self._probe, args=(v,), daemon=True, name=f"probe-{v['id']}").start()
         self._emit("list")
         return [v["id"] for v in added]
+
+    @staticmethod
+    def _new_video(p):
+        return {"id": next(_ids), "path": p, "name": os.path.basename(p), "status": "loading", "message": "",
+                "size": os.path.getsize(p) if os.path.exists(p) else 0, "busy": None, "trim": None, "kept": None}
 
     def _probe(self, v):
         try:
@@ -167,7 +210,8 @@ class Session:
             self._invalidate()
             self._cancel.clear()
             paths = [v["path"] for v in self.videos]
-        threading.Thread(target=self._analyze, args=(paths,), daemon=True, name="analyze").start()
+            trims = [v.get("trim") for v in self.videos]
+        threading.Thread(target=self._analyze, args=(paths, trims), daemon=True, name="analyze").start()
         self._emit("busy")
         return True
 
@@ -178,10 +222,10 @@ class Session:
             self._last_push = now
             self._emit("progress")
 
-    def _analyze(self, paths):
+    def _analyze(self, paths, trims):
         t = time.time()
         try:
-            job = Job(paths)
+            job = Job(paths, trims)
             seams = job.analyze(progress=self._progress, cancel=self._cancel)
             with self._lock:
                 self.job = job
@@ -198,7 +242,7 @@ class Session:
 
     def _finish(self, msg, error=True, **extra):
         with self._lock:
-            kind = self.busy
+            kind = self.busy or "task"
             self.busy, self.progress, self.message = None, 0.0, ""
         if msg:
             self._emit("notice", message=msg, error=error)
@@ -309,6 +353,225 @@ class Session:
 
         threading.Thread(target=work, daemon=True, name=kind).start()
         return True
+
+    # ------------------------------------------------------------ 자르기
+    def set_trim(self, vid, trim):
+        """자르기 정보(초 단위)를 정한다. None 이면 자르기를 없앤다."""
+        with self._lock:
+            if self.busy:
+                return False
+            v = next((x for x in self.videos if x["id"] == vid), None)
+            if v is None or v["status"] != "ready":
+                return False
+            t = ntrim.normalize(trim)
+            if t is not None and t["end"] is not None and t["end"] >= v["duration"] - 0.5 / v["fps"]:
+                t["end"] = None
+                t = ntrim.normalize(t)
+            if t is not None:
+                kept = ntrim.kept_frames(t, v["n"], v["fps"])
+                if sum(b - a + 1 for a, b in kept) < max(2, round(v["fps"] * 0.5)):
+                    self._emit("notice", message="남는 부분이 너무 짧아요. 0.5초 이상 남겨 주세요.", error=True)
+                    return False
+            v["trim"] = t
+            v["kept"] = _kept_sec(v)
+            self._invalidate()
+        self._emit("list")
+        return True
+
+    def trim_frames(self, vid):
+        """자르기 창에서 쓸 작은 프레임 전부 (영상 자체의 초당 프레임 수 기준)."""
+        v = next((x for x in self.videos if x["id"] == vid), None)
+        if v is None or v["status"] != "ready":
+            return None
+        w = config.TRIM_WIDTH
+        h = max(2, int(round(v["h"] * w / v["w"] / 2)) * 2)
+        size = w * h * 3
+        try:
+            p = nio.run([nio.FFMPEG, "-v", "error", "-i", v["path"],
+                         "-vf", f"scale={w}:{h}:flags=area,format=bgr24", "-fps_mode", "passthrough",
+                         "-f", "rawvideo", "-"], capture_output=True)
+            raw = p.stdout
+            k = len(raw) // size
+            frames = [_jpeg(np.frombuffer(raw[i * size:(i + 1) * size], np.uint8).reshape(h, w, 3),
+                            config.TRIM_JPEG_QUALITY) for i in range(k)]
+        except Exception:
+            log.error("trim frames failed\n%s", traceback.format_exc())
+            return None
+        return {"id": vid, "name": v["name"], "fps": v["fps"], "n": len(frames), "w": w, "h": h,
+                "frames": frames, "trim": v.get("trim")}
+
+    # ------------------------------------------------------------ 화면 전환
+    def set_mode(self, mode):
+        with self._lock:
+            if self.busy or mode not in ("join", "color"):
+                return False
+            self.mode = mode
+        self._emit("mode")
+        return True
+
+    # ------------------------------------------------------------ 색감만 맞추기
+    def _cm_invalidate(self):
+        self.cm_info = None
+        self.cm_results = []
+        self._cm_obj = {}
+        for s in self._cm_src.values():
+            s.close()
+        self._cm_src = {}
+
+    def cm_add(self, paths):
+        added, skipped = [], 0
+        with self._lock:
+            if self.busy:
+                self._emit("notice", message="처리 중에는 목록을 바꿀 수 없어요.", error=True)
+                return []
+            for p in paths:
+                if not p:
+                    continue
+                if len(self.cm_videos) >= config.MAX_VIDEOS:
+                    skipped += 1
+                    continue
+                v = self._new_video(p)
+                self.cm_videos.append(v)
+                self.cm_strength[v["id"]] = 100
+                added.append(v)
+            if added:
+                if self.cm_ref is None:
+                    self.cm_ref = self.cm_videos[0]["id"]
+                self._cm_invalidate()
+        if skipped:
+            self._emit("notice", message=f"컷은 {config.MAX_VIDEOS}개까지 올릴 수 있어요. {skipped}개는 올리지 않았어요.",
+                       error=True)
+        for v in added:
+            threading.Thread(target=self._probe, args=(v,), daemon=True, name=f"probe-{v['id']}").start()
+        self._emit("list")
+        return [v["id"] for v in added]
+
+    def cm_remove(self, vid):
+        with self._lock:
+            if self.busy:
+                return False
+            self.cm_videos = [v for v in self.cm_videos if v["id"] != vid]
+            self.cm_strength.pop(vid, None)
+            if self.cm_ref == vid:
+                self.cm_ref = self.cm_videos[0]["id"] if self.cm_videos else None
+            self._cm_invalidate()
+        self._emit("list")
+        return True
+
+    def cm_set_ref(self, vid):
+        with self._lock:
+            if self.busy or not any(v["id"] == vid for v in self.cm_videos) or self.cm_ref == vid:
+                return False
+            self.cm_ref = vid
+            self._cm_invalidate()
+        self._emit("list")
+        return True
+
+    def cm_set_strength(self, vid, value):
+        with self._lock:
+            if self.busy == "cm_render" or vid not in self.cm_strength:
+                return False
+            self.cm_strength[vid] = int(min(max(round(value), 0), 100))
+        self._emit("cm")
+        return True
+
+    def cm_analyze(self):
+        with self._lock:
+            if not self.state()["cm"]["can_analyze"]:
+                return False
+            self.busy, self.progress, self.message = "cm_analyze", 0.0, "컷 읽는 중"
+            self._cm_invalidate()
+            self._cancel.clear()
+            ref = next(v for v in self.cm_videos if v["id"] == self.cm_ref)
+            tgts = [v for v in self.cm_videos if v["id"] != self.cm_ref]
+        threading.Thread(target=self._cm_analyze, args=(ref, tgts), daemon=True, name="cm_analyze").start()
+        self._emit("busy")
+        return True
+
+    def _cm_analyze(self, ref, tgts):
+        t = time.time()
+        try:
+            srcs = {ref["id"]: nio.FrameSource(ref["path"])}
+            self._progress("기준 컷 장면 뽑는 중", 0.05)
+            ref_frames = colormatch.sample(srcs[ref["id"]])
+            objs, infos = {}, {}
+            for i, v in enumerate(tgts):
+                if self._cancel.is_set():
+                    raise Cancelled()
+                lo = 0.1 + 0.9 * i / len(tgts)
+                self._progress(f"{v['name']} 색감 분석 중", lo)
+                srcs[v["id"]] = nio.FrameSource(v["path"])
+                objs[v["id"]] = colormatch.ColorMatch(ref_frames, colormatch.sample(srcs[v["id"]]), self._cancel)
+                infos[v["id"]] = objs[v["id"]].info
+            with self._lock:
+                self._cm_src, self._cm_obj, self.cm_info = srcs, objs, infos
+            log.info("cm analyze %.1fs %s", time.time() - t, infos)
+            self._finish(None)
+        except Cancelled:
+            self._finish("색감 분석을 중지했어요.", error=False)
+        except VideoError as e:
+            self._finish(str(e))
+        except Exception:
+            log.error("cm analyze failed\n%s", traceback.format_exc())
+            self._finish("색감을 분석하는 중에 문제가 생겼어요. 정보 > 기록 파일을 보내 주시면 원인을 찾아볼게요.")
+
+    def cm_preview(self, vid, pos=0.5, strength=None):
+        """맞출 컷의 pos(0~1) 위치 장면: 맞추기 전, 맞춘 뒤, 같은 위치의 기준 컷 장면 (JPEG base64)."""
+        with self._lock:
+            if self.cm_info is None or vid not in self._cm_obj or self.busy:
+                return None
+            cm, src, ref = self._cm_obj[vid], self._cm_src[vid], self._cm_src[self.cm_ref]
+            s = self.cm_strength.get(vid, 100) if strength is None else strength
+        pos = min(max(float(pos), 0.0), 1.0)
+        with self._preview_lock:
+            try:
+                w = config.PREVIEW_SIZE[0]
+                f = src.get(round(pos * src.last))
+                r = ref.get(round(pos * ref.last))
+                sz = lambda x: cv2.resize(x, (w, max(2, round(x.shape[0] * w / x.shape[1]))),
+                                          interpolation=cv2.INTER_AREA)
+                f, r = sz(f), sz(r)
+                q = config.PREVIEW_JPEG_QUALITY
+                return {"id": vid, "pos": pos, "strength": s, "before": _jpeg(f, q),
+                        "after": _jpeg(cm.apply(f, s / 100.0), q), "ref": _jpeg(r, q)}
+            except Exception:
+                log.error("cm preview failed\n%s", traceback.format_exc())
+                return None
+
+    def cm_render(self):
+        with self._lock:
+            if not self.state()["cm"]["can_render"]:
+                return False
+            self.busy, self.progress, self.message = "cm_render", 0.0, "준비 중"
+            self._cancel.clear()
+            work = [(v, self._cm_obj[v["id"]], self.cm_strength.get(v["id"], 100))
+                    for v in self.cm_videos if v["id"] in self._cm_obj]
+        threading.Thread(target=self._cm_render, args=(work,), daemon=True, name="cm_render").start()
+        self._emit("busy")
+        return True
+
+    def _cm_render(self, work):
+        t = time.time()
+        done = []
+        try:
+            for i, (v, cm, s) in enumerate(work):
+                lo, hi = i / len(work), (i + 1) / len(work)
+                self._progress(f"{v['name']} 저장 중", lo)
+                cb = lambda f, lo=lo, hi=hi, name=v["name"]: self._progress(f"{name} 저장 중", lo + (hi - lo) * f)
+                done.append(colormatch.render(v["path"], cm, s / 100.0, progress=cb, cancel=self._cancel))
+            log.info("cm render %.1fs %s", time.time() - t, done)
+            with self._lock:
+                self.cm_results = done
+            self._finish(None, paths=done)
+        except Cancelled:
+            with self._lock:
+                self.cm_results = done
+            self._finish("저장을 중지했어요." + (f" {len(done)}개는 저장했어요." if done else ""), error=False)
+        except VideoError as e:
+            self._finish(str(e))
+        except Exception:
+            log.error("cm render failed\n%s", traceback.format_exc())
+            self._finish("저장하는 중에 문제가 생겼어요. 정보 > 기록 파일을 보내 주시면 원인을 찾아볼게요.")
 
     def close(self):
         self._cancel.set()

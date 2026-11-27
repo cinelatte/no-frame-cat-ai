@@ -39,15 +39,15 @@ def matched(a, b):
     return bw[ok].astype(np.float32), ra[ok].astype(np.float32), float(ok.mean())
 
 
-def _fit_curves(bv, av):
+def _fit_curves(bv, av, bins=BINS, min_n=MIN_N):
     luts = []
-    edges = np.linspace(0, 256, BINS + 1)
+    edges = np.linspace(0, 256, bins + 1)
     for c in range(3):
         x, y = bv[:, c], av[:, c]
         cx, cy, cw = [], [], []
-        for i in range(BINS):
+        for i in range(bins):
             m = (x >= edges[i]) & (x < edges[i + 1])
-            if m.sum() >= MIN_N:
+            if m.sum() >= min_n:
                 cx.append(np.median(x[m]))
                 cy.append(np.median(y[m]))
                 cw.append(float(m.sum()))
@@ -95,8 +95,27 @@ def _apply_curves_f(vals, luts):
     return out
 
 
-def _fit_grid(bv, av, luts):
-    from scipy.ndimage import gaussian_filter
+def _gauss3(a, sigma=1.0):
+    """3차원 배열 가우시안 흐림 (scipy.ndimage.gaussian_filter 와 같은 결과, 가장자리는 거울 반사)."""
+    r = int(4.0 * sigma + 0.5)
+    x = np.arange(-r, r + 1, dtype=np.float64)
+    k = np.exp(-0.5 * (x / sigma) ** 2)
+    k /= k.sum()
+    out = np.asarray(a, np.float64)
+    for ax in range(3):
+        pad = [(0, 0)] * 3
+        pad[ax] = (r, r)
+        p = np.pad(out, pad, mode="symmetric")
+        n = out.shape[ax]
+        acc = np.zeros_like(out)
+        for j, w in enumerate(k):
+            acc += w * np.take(p, np.arange(j, j + n), axis=ax)
+        out = acc
+    return out
+
+
+def _fit_grid(bv, av, luts, lam=LAM):
+    gaussian_filter = _gauss3
     cb = _apply_curves_f(bv, luts)
     r = av - cb
     i0, t = _tri(cb)
@@ -112,17 +131,23 @@ def _fit_grid(bv, av, luts):
                 for c in range(3):
                     np.add.at(acc[..., c], idx, w * r[:, c])
     ws = gaussian_filter(wsum, 1.0)
-    grid = np.stack([gaussian_filter(acc[..., c], 1.0) for c in range(3)], -1) / (ws[..., None] + LAM)
+    grid = np.stack([gaussian_filter(acc[..., c], 1.0) for c in range(3)], -1) / (ws[..., None] + lam)
     return np.clip(grid, -LIMIT, LIMIT).astype(np.float32)
 
 
 def _grid_table(grid):
-    """17^3 격자 -> 128^3 표 (int16). 표의 칸 k 는 곡선을 거친 값 2k~2k+1 에 해당한다."""
-    from scipy.ndimage import map_coordinates
-    centers = (np.arange(Q) * (256 / Q) + (256 / Q - 1) / 2) / 255.0 * (N3 - 1)
-    z, y, x = np.meshgrid(centers, centers, centers, indexing="ij")
-    coords = np.stack([z.ravel(), y.ravel(), x.ravel()])
-    tab = np.stack([map_coordinates(grid[..., c], coords, order=1, mode="nearest") for c in range(3)], -1)
+    """17^3 격자 -> 128^3 표 (int16). 표의 칸 k 는 곡선을 거친 값 2k~2k+1 에 해당한다 (삼선형 보간)."""
+    centers = np.clip((np.arange(Q) * (256 / Q) + (256 / Q - 1) / 2) / 255.0 * (N3 - 1), 0, N3 - 1)
+    i0 = np.minimum(np.floor(centers).astype(np.int64), N3 - 2)
+    t = centers - i0
+    tab = np.zeros((Q, Q, Q, 3), np.float64)
+    for dz in (0, 1):
+        wz = (t if dz else 1 - t)[:, None, None, None]
+        for dy in (0, 1):
+            wy = (t if dy else 1 - t)[None, :, None, None]
+            for dx in (0, 1):
+                wx = (t if dx else 1 - t)[None, None, :, None]
+                tab += wz * wy * wx * grid[np.ix_(i0 + dz, i0 + dy, i0 + dx)]
     return np.round(tab).astype(np.int16).reshape(Q * Q * Q, 3)
 
 
