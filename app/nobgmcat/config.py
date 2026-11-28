@@ -14,7 +14,7 @@ from pathlib import Path
 
 APP_NAME = "NO BGM CAT"
 APP_FOLDER_NAME = "NoBgmCat"
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.2.1"
 
 OUTPUT_SUFFIX = "_NoBgmCat"
 STRONG_SUFFIX = "_strong"
@@ -33,6 +33,10 @@ LOUD_LIMIT = 0.8414
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".m4v", ".mkv", ".webm")
 AUDIO_EXTENSIONS = (".mp3", ".wav")
 SUPPORTED_EXTENSIONS = VIDEO_EXTENSIONS + AUDIO_EXTENSIONS
+
+# 파일 선택 창의 형식 목록. pywebview 는 설명에 글자·숫자·띄어쓰기만 허용한다 (가운뎃점 '·' 같은 기호를 넣으면
+# 창이 아예 열리지 않음). build/check_app.py 가 설치 파일을 만들기 전에 검사한다.
+FILE_DIALOG_TYPES = ("영상과 소리 파일 (" + ";".join("*" + e for e in SUPPORTED_EXTENSIONS) + ")", "모든 파일 (*.*)")
 
 # 처리 설정 (창의 '처리 설정'에서 바꿈, 처음엔 모두 꺼짐)
 DEFAULT_SETTINGS = {"voice": False, "denoise": False, "loud": False}

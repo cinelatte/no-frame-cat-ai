@@ -8,6 +8,7 @@ INS="$ROOT/build/installer"
 STAGE="$INS/stage"
 OUT="$ROOT/dist"
 rm -rf "$STAGE" && mkdir -p "$STAGE/setup" "$OUT"
+python3 "$ROOT/build/check_app.py"
 cd "$ROOT/app"
 cp -r nobgmcat ui assets third_party_licenses THIRD_PARTY_NOTICES.md "$STAGE/"
 find "$STAGE" -name __pycache__ -type d -prune -exec rm -rf {} +

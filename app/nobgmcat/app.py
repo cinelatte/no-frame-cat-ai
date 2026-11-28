@@ -66,13 +66,20 @@ class Api:
 
     def pick_files(self):
         import webview
-        exts = ";".join("*" + e for e in config.SUPPORTED_EXTENSIONS)
-        paths = self._window.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=True,
-                                                file_types=(f"영상·소리 파일 ({exts})", "모든 파일 (*.*)"))
+        try:
+            paths = self._window.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=True,
+                                                    file_types=config.FILE_DIALOG_TYPES)
+        except Exception:
+            log.exception("file dialog failed")   # 오류가 실행 기록에 남도록
+            raise
         return self._q.add(list(paths)) if paths else []
 
     def add_paths(self, paths):
-        return self._q.add([p for p in paths if p])
+        try:
+            return self._q.add([p for p in paths if p])
+        except Exception:
+            log.exception("add_paths failed")
+            raise
 
     def start(self):
         self._q.start()
