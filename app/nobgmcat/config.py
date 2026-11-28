@@ -4,6 +4,9 @@
   음악 비율 = (1 - w) * sqrt(BandIt 비율 * TIGER 비율) + w * BandIt 비율
   기본값(중간)  w = 0.50
   더 강하게     w = 0.75
+
+'대사만 남기기'(배경음악 + 효과음·주변 소리 지우기)는 두 모델의 대사 판별 비율을 섞어 대사만 남긴다.
+  대사 비율 = (1 - w) * (BandIt + TIGER)/2 + w * sqrt(BandIt * TIGER)   (w 가 클수록 엄격)
 """
 import os
 import sys
@@ -11,10 +14,12 @@ from pathlib import Path
 
 APP_NAME = "NO BGM CAT"
 APP_FOLDER_NAME = "NoBgmCat"
-APP_VERSION = "0.1.2"
+APP_VERSION = "0.2.0"
 
 OUTPUT_SUFFIX = "_NoBgmCat"
 STRONG_SUFFIX = "_strong"
+VOICE_SUFFIX = "_voice"
+CLEAN_SUFFIX = "_clean"
 LOUD_SUFFIX = "_loud"
 AUDIO_FORMATS = ("mp3", "wav")
 
@@ -25,7 +30,12 @@ STRENGTH_STRONG = 0.75
 LOUD_MAX_GAIN_DB = 12.0
 LOUD_LIMIT = 0.8414
 
-SUPPORTED_EXTENSIONS = (".mp4", ".mov", ".m4v", ".mkv", ".webm")
+VIDEO_EXTENSIONS = (".mp4", ".mov", ".m4v", ".mkv", ".webm")
+AUDIO_EXTENSIONS = (".mp3", ".wav")
+SUPPORTED_EXTENSIONS = VIDEO_EXTENSIONS + AUDIO_EXTENSIONS
+
+# 처리 설정 (창의 '처리 설정'에서 바꿈, 처음엔 모두 꺼짐)
+DEFAULT_SETTINGS = {"voice": False, "denoise": False, "loud": False}
 
 # 모델 처리 단위
 BANDIT_SR = 48000
@@ -49,6 +59,7 @@ TIGER_WEIGHTS_FILE = "tiger-dnr.safetensors"
 TIGER_WEIGHTS_URL = "https://huggingface.co/JusperLee/TIGER-DnR/resolve/main/model.safetensors"
 TIGER_CONFIG_FILE = "tiger-dnr-config.json"
 TIGER_CONFIG_URL = "https://huggingface.co/JusperLee/TIGER-DnR/resolve/main/config.json"
+DF_DIR = "DeepFilterNet3"   # 잡음 제거 모델 (MIT / Apache 2.0)
 
 
 def app_dir() -> Path:

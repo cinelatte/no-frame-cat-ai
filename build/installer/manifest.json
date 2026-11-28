@@ -1,6 +1,6 @@
 {
  "app": "NO BGM CAT",
- "version": "0.1.2",
+ "version": "0.2.0",
  "python": "3.14",
  "items": [
   {
@@ -180,6 +180,21 @@
    "sha256": "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
    "size": 119467219,
    "dest": "downloads/ffmpeg-9.1-essentials_build.zip"
+  },
+  {
+   "id": "dfnet3",
+   "label": "잡음 제거 모델 DeepFilterNet3",
+   "url": "https://raw.githubusercontent.com/Rikorose/DeepFilterNet/7b14b895fe7fc42cab72b4a4c1e49c982bd6404b/models/DeepFilterNet3.zip",
+   "sha256": "49c52edc8947ae1f9bf50d81530beaf3a2c3245aeaf34b6f31ff535cd22284d2",
+   "size": 7986207,
+   "dest": "downloads/DeepFilterNet3.zip",
+   "unpack": {
+    "to": "models/DeepFilterNet3",
+    "members": {
+     "DeepFilterNet3/config.ini": "config.ini",
+     "DeepFilterNet3/checkpoints/model_120.ckpt.best": "checkpoints/model_120.ckpt.best"
+    }
+   }
   },
   {
    "id": "tiger-config",

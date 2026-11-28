@@ -8,9 +8,10 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
-from . import config, device as devmod
+from . import config
 from .jobs import JobQueue
 from .log import get_logger
 
@@ -25,6 +26,7 @@ NOTICES = [
     {"name": "FFmpeg (gyan.dev 빌드)", "by": "FFmpeg developers", "license": "GPL v3"},
     {"name": "PyTorch", "by": "PyTorch contributors", "license": "BSD"},
     {"name": "pywebview", "by": "Roman Sirokov and contributors", "license": "BSD"},
+    {"name": "DeepFilterNet3 (잡음 제거)", "by": "Hendrik Schröter", "license": "MIT / Apache 2.0"},
     {"name": "Pretendard (글꼴)", "by": "Kil Hyung-jin (길형진)", "license": "SIL Open Font License 1.1"},
 ]
 
@@ -56,18 +58,17 @@ class Api:
         self._window = w
 
     def state(self):
-        return {"jobs": self._q.list(), "summary": self._q.summary(), "loud": self._q.loud}
+        return {"jobs": self._q.list(), "summary": self._q.summary(), "settings": dict(self._q.settings)}
 
-    def set_loud(self, on):
-        """'원래 음량으로 키우기' 선택 칸. 그다음 처리(시작·더 강하게·소리 저장)부터 적용."""
-        self._q.loud = bool(on)
-        return self._q.loud
+    def set_settings(self, new):
+        """'처리 설정' (voice / denoise / loud). 그다음 처리(시작·더 강하게·소리 저장)부터 적용."""
+        return self._q.set_settings(new or {})
 
     def pick_files(self):
         import webview
         exts = ";".join("*" + e for e in config.SUPPORTED_EXTENSIONS)
         paths = self._window.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=True,
-                                                file_types=(f"영상 파일 ({exts})", "모든 파일 (*.*)"))
+                                                file_types=(f"영상·소리 파일 ({exts})", "모든 파일 (*.*)"))
         return self._q.add(list(paths)) if paths else []
 
     def add_paths(self, paths):
@@ -107,11 +108,12 @@ class Api:
         return reveal_in_folder(str(f if f.exists() else d))
 
     def info(self):
+        from . import device as devmod     # PyTorch 를 불러오므로 필요할 때만
         d = devmod.describe()
         gpu = d.get("gpu") and f'{d["gpu"]} ({d["gpu_memory_gb"]}GB)' or ("Apple 칩" if d.get("mps") else "찾지 못함")
         return {"rows": [["버전", config.APP_VERSION], ["그래픽카드", gpu], ["프로그램 폴더", str(config.app_dir())],
-                         ["결과 저장", "원본과 같은 폴더 · 원본이름_NoBgmCat / _NoBgmCat_strong"],
-                         ["원래 음량으로 키우기", "켜면 원본 음량까지 키움 (최대 +12dB) · 이름 뒤에 _loud"]],
+                         ["결과 저장", "원본과 같은 폴더 · 원본이름_NoBgmCat (+ _strong _voice _clean _loud)"],
+                         ["처리 설정", "대사만 남기기 _voice · 녹음 잡음 제거 _clean · 원래 음량으로 키우기 _loud (최대 +12dB)"]],
                 "notices": NOTICES}
 
 
@@ -164,7 +166,21 @@ def main():
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
         except Exception:
             log.exception("AppUserModelID failed")
-    log.info("start %s %s", config.APP_VERSION, devmod.describe())
+    log.info("start %s", config.APP_VERSION)
+
+    def warm_up():
+        """창이 뜬 뒤 PyTorch 를 뒤에서 불러 둔다 (창을 먼저 띄우려고 시작할 때는 불러오지 않음)."""
+        try:
+            t0 = time.time()
+            from . import device as devmod
+            log.info("torch ready in %.1fs %s", time.time() - t0, devmod.describe())
+        except Exception:
+            log.exception("warm up failed")
+
+    def on_shown():
+        threading.Thread(target=warm_up, name="warmup", daemon=True).start()
+
+    window.events.shown += on_shown
     webview.start(bind, window, gui="edgechromium" if sys.platform == "win32" else None, debug=False,
                   icon=str(ICON) if ICON.exists() else None)
     queue.close(timeout=10)

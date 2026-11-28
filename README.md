@@ -1,18 +1,19 @@
 # NO BGM CAT
 
-Seedance 등으로 만든 영상에서 **배경음악만 지우는** Windows 프로그램입니다. (Mac용은 준비 중)
+Seedance 등으로 만든 영상(MP4·MOV·M4V·MKV·WebM)과 소리 파일(MP3·WAV)에서 **배경음악을 지우는** Windows 프로그램입니다. (Mac용은 준비 중)
 Cinelatte studio / NOCAT production · 비공개 원본 저장소
 
-- 결과: 원본 옆에 `원본이름_NoBgmCat.확장자` (더 강하게: `_NoBgmCat_strong`), 화면은 다시 압축하지 않음
+- 결과: 원본 옆에 `원본이름_NoBgmCat[_strong][_voice][_clean][_loud].확장자`, 화면은 다시 압축하지 않음, 소리 파일은 원본과 같은 형식
 - 분리: BandIt v2 + TIGER-DnR 의 음악 판별 결과를 섞은 비율 마스크 (기본 w=0.50, 더 강하게 w=0.75)
+- 처리 설정: 대사만 남기기(`_voice`, 두 모델의 대사 판별 결과), 녹음 잡음 제거(`_clean`, DeepFilterNet3), 원래 음량으로 키우기(`_loud`)
 - 필요 사양: NVIDIA GTX 16 시리즈 / RTX 20 시리즈 이상, 드라이버 580 이상, Windows 10 (1803) 이상 64비트
 
 ## 폴더
 
 | 경로 | 내용 |
 |---|---|
-| `app/nobgmcat/` | 프로그램 코드 (`app.py` 창, `jobs.py` 목록·작업, `separator.py` 분리, `media.py` FFmpeg) |
-| `app/nobgmcat/models/` | BandIt(Apache 2.0)·TIGER(MIT) 모델 코드 — 바꾼 부분은 각 파일 머리말과 `THIRD_PARTY_NOTICES.md` |
+| `app/nobgmcat/` | 프로그램 코드 (`app.py` 창, `jobs.py` 목록·작업, `separator.py` 분리, `denoise.py` 잡음 제거, `media.py` FFmpeg) |
+| `app/nobgmcat/models/` | BandIt(Apache 2.0)·TIGER(MIT)·DeepFilterNet3(MIT/Apache 2.0) 모델 코드 — 바꾼 부분은 각 파일 머리말과 `THIRD_PARTY_NOTICES.md` |
 | `app/ui/` | 창 화면 (HTML·CSS·JS, Pretendard 글꼴) |
 | `app/assets/icon/` | 아이콘 (`NoBgmCat.ico`, Mac용 원본 `icon_1024.png`) |
 | `build/build_icons.py` | 아이콘 만들기 (`build/art/nocat-face-source.png` 사용) |
@@ -52,4 +53,4 @@ NOBGMCAT_MODELS=/모델/폴더 python -m nobgmcat.cli 영상.mp4  # 명령줄
 ```
 
 `NOBGMCAT_ALLOW_CPU=1` 을 주면 그래픽카드 없이(아주 느리게) 시험할 수 있습니다.
-모델 폴더에는 `bandit-v2-multi.ckpt`, `tiger-dnr.safetensors`, `tiger-dnr-config.json` 이 있어야 합니다 (`manifest.json` 주소에서 받기).
+모델 폴더에는 `bandit-v2-multi.ckpt`, `tiger-dnr.safetensors`, `tiger-dnr-config.json`, `DeepFilterNet3/config.ini`, `DeepFilterNet3/checkpoints/model_120.ckpt.best` 가 있어야 합니다 (`manifest.json` 주소에서 받기).

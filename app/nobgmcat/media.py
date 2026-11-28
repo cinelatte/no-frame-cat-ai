@@ -40,34 +40,44 @@ class Probe:
     audio_bitrate: int
     has_video: bool
     container_ext: str
+    audio_codec: str = ""
+
+    @property
+    def is_audio(self) -> bool:
+        """MP3·WAV 같은 소리 파일"""
+        return not self.has_video
 
 
 def probe(path: Path) -> Probe:
     path = Path(path)
     if path.suffix.lower() not in config.SUPPORTED_EXTENSIONS:
-        raise UnsupportedFile("지원하지 않는 파일 형식이에요. MP4, MOV, M4V, MKV, WebM 파일을 넣어 주세요.")
+        raise UnsupportedFile("지원하지 않는 파일 형식이에요. 영상(MP4, MOV, M4V, MKV, WebM)이나 소리(MP3, WAV) 파일을 넣어 주세요.")
     if not path.exists():
         raise MediaError("파일을 찾을 수 없어요. 옮기거나 지웠는지 확인해 주세요.")
     r = run([_tool("ffprobe"), "-v", "error", "-show_entries",
-             "format=duration:stream=index,codec_type,sample_rate,channels,start_time,bit_rate,duration",
+             "format=duration:stream=index,codec_type,codec_name,sample_rate,channels,start_time,bit_rate,duration"
+             ":stream_disposition=attached_pic",
              "-of", "json", str(path)])
     if r.returncode != 0:
-        raise MediaError("영상 파일을 읽지 못했어요. 파일이 손상되었을 수 있어요.", r.stderr.decode("utf-8", "replace")[-2000:])
+        raise MediaError("파일을 읽지 못했어요. 파일이 손상되었을 수 있어요.", r.stderr.decode("utf-8", "replace")[-2000:])
     info = json.loads(r.stdout or b"{}")
     streams = info.get("streams", [])
     audio = [s for s in streams if s.get("codec_type") == "audio"]
-    video = [s for s in streams if s.get("codec_type") == "video"]
-    if not video:
+    # MP3 안의 앨범 표지 그림은 화면(영상)으로 치지 않는다
+    video = [s for s in streams if s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic")]
+    is_audio_file = path.suffix.lower() in config.AUDIO_EXTENSIONS
+    if not video and not is_audio_file:
         raise UnsupportedFile("화면이 없는 파일이에요. 영상 파일을 넣어 주세요.")
     if not audio:
-        raise NoAudio("소리가 없는 영상이에요. 지울 배경음이 없습니다.")
+        raise NoAudio("소리가 없는 파일이에요. 지울 배경음이 없습니다." if is_audio_file else "소리가 없는 영상이에요. 지울 배경음이 없습니다.")
     a = audio[0]
     dur = float(info.get("format", {}).get("duration") or a.get("duration") or 0)
     if dur <= 0:
-        raise MediaError("영상 길이를 확인하지 못했어요. 파일이 손상되었을 수 있어요.")
+        raise MediaError("길이를 확인하지 못했어요. 파일이 손상되었을 수 있어요.")
     return Probe(path=path, duration=dur, sample_rate=int(a.get("sample_rate") or 48000),
                  channels=int(a.get("channels") or 2), audio_start=float(a.get("start_time") or 0.0),
-                 audio_bitrate=int(a.get("bit_rate") or 0), has_video=True, container_ext=path.suffix.lower())
+                 audio_bitrate=int(a.get("bit_rate") or 0), has_video=not is_audio_file, container_ext=path.suffix.lower(),
+                 audio_codec=a.get("codec_name") or "")
 
 
 def decode_audio(path: Path, out_raw: Path, sample_rate: int, channels: int) -> int:
@@ -105,10 +115,12 @@ def _audio_codec_args(ext: str, channels: int, src_bitrate: int):
     return ["-c:a", "aac", "-b:a", f"{kbps}k"]
 
 
-def output_path_for(src: Path, strong: bool = False, ext: str = None, loud: bool = False) -> Path:
-    """원본이름_NoBgmCat.확장자 / _NoBgmCat_strong / 원래 음량으로 키우면 뒤에 _loud"""
+def output_path_for(src: Path, strong: bool = False, ext: str = None, loud: bool = False,
+                    voice: bool = False, clean: bool = False) -> Path:
+    """원본이름_NoBgmCat[_strong][_voice][_clean][_loud].확장자"""
     src = Path(src)
-    suffix = config.OUTPUT_SUFFIX + (config.STRONG_SUFFIX if strong else "") + (config.LOUD_SUFFIX if loud else "")
+    suffix = (config.OUTPUT_SUFFIX + (config.STRONG_SUFFIX if strong else "") + (config.VOICE_SUFFIX if voice else "")
+              + (config.CLEAN_SUFFIX if clean else "") + (config.LOUD_SUFFIX if loud else ""))
     return src.with_name(src.stem + suffix + (ext or src.suffix))
 
 
@@ -150,9 +162,14 @@ def loud_filter(gain_db: float) -> str:
             ":level=0:latency=1")
 
 
+_WAV_CODECS = ("pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le")
+
+
 def encode_audio(src: Probe, clean_raw: Path, out_path: Path, fmt: str, af: str = None):
-    """소리 파일 저장. mp3: 320kbps, wav: 24비트. 샘플레이트·채널은 원본과 같게."""
-    codec = {"mp3": ["-c:a", "libmp3lame", "-b:a", "320k"], "wav": ["-c:a", "pcm_s24le"]}[fmt]
+    """소리 파일 저장. mp3: 320kbps, wav: 24비트 (WAV 원본을 처리할 때는 원본과 같은 비트 수).
+    샘플레이트·채널은 원본과 같게."""
+    wav = src.audio_codec if (src.is_audio and src.audio_codec in _WAV_CODECS) else "pcm_s24le"
+    codec = {"mp3": ["-c:a", "libmp3lame", "-b:a", "320k"], "wav": ["-c:a", wav]}[fmt]
     args = [_tool("ffmpeg"), "-v", "error", "-nostdin", "-y",
             "-f", "f32le", "-ar", str(src.sample_rate), "-ac", str(src.channels), "-i", str(clean_raw),
             *(["-af", af] if af else []), *codec]

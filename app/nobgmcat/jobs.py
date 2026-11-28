@@ -42,8 +42,8 @@ class Job:
     output: Optional[str] = None          # 기본값 결과 영상
     output_strong: Optional[str] = None   # 더 강하게 결과 영상
     strong: bool = False                  # 마지막 처리가 '더 강하게'였는지
-    output_loud: bool = False             # 기본값 결과를 원래 음량으로 키웠는지
-    strong_loud: bool = False             # 더 강하게 결과를 원래 음량으로 키웠는지
+    output_tags: str = ""                 # 기본값 결과에 적용한 처리 설정 (예: "voice clean loud")
+    strong_tags: str = ""                 # 더 강하게 결과에 적용한 처리 설정
     error_code: str = ""
     job_dir: Optional[Path] = field(default=None, repr=False)
     probe: Optional[media.Probe] = field(default=None, repr=False)
@@ -65,10 +65,16 @@ class Job:
         return {"id": self.id, "name": self.path.name, "path": str(self.path), "status": self.status,
                 "progress": round(self.progress, 4), "message": self.message, "duration": self.duration,
                 "size": self.size, "output": self.output, "output_strong": self.output_strong,
-                "output_loud": self.output_loud, "strong_loud": self.strong_loud,
+                "output_tags": self.output_tags, "strong_tags": self.strong_tags,
+                "is_audio": self.path.suffix.lower() in config.AUDIO_EXTENSIONS,
                 "strong": self.strong, "error_code": self.error_code,
                 "startable": self.status in (WAITING, CANCELLED, ERROR) and self.probe is not None,
                 "can_save": can, "can_strong": self.status == DONE and self.output is not None and self.output_strong is None and can}
+
+
+def _tags(cfg: dict) -> str:
+    """결과에 적용한 설정 표시용 ("voice clean loud" 순서)."""
+    return " ".join(k for k, key in (("voice", "voice"), ("clean", "denoise"), ("loud", "loud")) if cfg.get(key))
 
 
 class JobQueue:
@@ -84,7 +90,7 @@ class JobQueue:
         self._engine = None
         self._engine_factory = engine_factory
         self._last_emit = 0.0
-        self.loud = False                    # '원래 음량으로 키우기' (그다음 처리부터 적용)
+        self.settings = dict(config.DEFAULT_SETTINGS)   # 처리 설정: voice / denoise / loud (그다음 처리부터 적용)
 
     # ----------------------------------------------------------- 알림
     def _emit(self, kind: str, job: Optional[Job] = None, force: bool = True):
@@ -155,7 +161,7 @@ class JobQueue:
             j = self.jobs.get(job_id)
             if j is None or j.status != DONE or j.output is None or j.output_strong or job_id == self._current:
                 return False
-            if j.can_save():
+            if j.can_save() and self._has_estimates(j, self.settings["voice"]):
                 j.status, j.progress, j.message = RUNNING, 0.0, "더 강하게 처리하는 중"
                 self._side.add(job_id)
                 threading.Thread(target=self._run_side_strong, args=(j,), name="strong", daemon=True).start()
@@ -173,10 +179,11 @@ class JobQueue:
             self._emit("progress", job, force=False)
         try:
             pr = media.probe(job.path)
-            loud = self.loud
-            out = media.output_path_for(job.path, strong=True, loud=loud)
-            self._get_engine().render(job.job_dir, pr, config.STRENGTH_STRONG, out, prog, None, loud)
-            job.output_strong, job.strong, job.strong_loud = str(out), True, loud
+            cfg = dict(self.settings)
+            out = self._out_path(job.path, True, cfg)
+            self._get_engine().render(job.job_dir, pr, config.STRENGTH_STRONG, out, prog, None,
+                                      cfg["loud"], cfg["voice"], cfg["denoise"])
+            job.output_strong, job.strong, job.strong_tags = str(out), True, _tags(cfg)
             job.status, job.progress, job.message = DONE, 1.0, "완료 · 강하게 처리함"
             log.info("strong done %s", out)
         except NoBgmCatError as e:
@@ -213,6 +220,31 @@ class JobQueue:
             self._worker = threading.Thread(target=self._run, name="worker", daemon=True)
             self._worker.start()
 
+    @staticmethod
+    def _out_path(path: Path, strong: bool, cfg: dict, ext: str = None) -> Path:
+        return media.output_path_for(path, strong=strong, ext=ext, loud=cfg["loud"], voice=cfg["voice"],
+                                     clean=cfg["denoise"])
+
+    @staticmethod
+    def _has_estimates(job: Job, voice: bool) -> bool:
+        if job.job_dir is None:
+            return False
+        names = ("est_bandit.f32", "est_tiger.f32") + (("est_bandit_speech.f32", "est_tiger_dialog.f32") if voice else ())
+        return all((job.job_dir / n).exists() for n in names)
+
+    def set_settings(self, new: dict) -> dict:
+        """처리 설정 바꾸기 (알 수 없는 항목은 무시)."""
+        with self._lock:
+            for k in config.DEFAULT_SETTINGS:
+                if k in new:
+                    self.settings[k] = bool(new[k])
+            return dict(self.settings)
+
+    @property
+    def engine_ready(self) -> bool:
+        e = self._engine
+        return e is not None and getattr(e, "bandit", None) is not None
+
     def _job_dir(self, job_id: int) -> Path:
         return config.cache_dir() / f"job{job_id}"
 
@@ -243,7 +275,7 @@ class JobQueue:
                 self._current = jid
                 self._cancel.clear()
                 job.status, job.progress, job.error_code = RUNNING, 0.0, ""
-                job.message = "준비 중이에요."
+                job.message = "준비 중이에요." if self.engine_ready else "잠시 기다려 주세요 · 처음 한 번은 처리 준비가 필요해요."
             self._emit("started", job)
             t0 = time.time()
 
@@ -275,20 +307,21 @@ class JobQueue:
         pr = media.probe(job.path)          # 처리 직전에 다시 확인 (파일이 바뀌었을 수 있음)
         jd = self._job_dir(job.id)
         job.job_dir = jd
-        loud = self.loud
-        out = media.output_path_for(job.path, strong=strong, loud=loud)
-        if not (strong and eng.has_estimates(jd, pr)):
+        cfg = dict(self.settings)
+        out = self._out_path(job.path, strong, cfg)
+        if not strong:                       # 새로 처리: 지난 판단 결과는 지우고 처음부터
             shutil.rmtree(jd, ignore_errors=True)
-            eng.estimate(jd, pr, lambda f, m: prog(0.92 * f, m), self._cancel)
-            render_prog = lambda f, m: prog(0.92 + 0.08 * f, m)
+        if not eng.has_estimates(jd, pr, cfg["voice"]):
+            eng.estimate(jd, pr, lambda f, m: prog(0.9 * f, m), self._cancel, cfg["voice"])
+            render_prog = lambda f, m: prog(0.9 + 0.1 * f, m)
         else:
             render_prog = prog
         w = config.STRENGTH_STRONG if strong else config.STRENGTH_DEFAULT
-        eng.render(jd, pr, w, out, render_prog, self._cancel, loud)
+        eng.render(jd, pr, w, out, render_prog, self._cancel, cfg["loud"], cfg["voice"], cfg["denoise"])
         if strong:
-            job.output_strong, job.strong_loud = str(out), loud
+            job.output_strong, job.strong_tags = str(out), _tags(cfg)
         else:
-            job.output, job.output_strong, job.output_loud, job.strong_loud = str(out), None, loud, False
+            job.output, job.output_strong, job.output_tags, job.strong_tags = str(out), None, _tags(cfg), ""
 
     # ----------------------------------------------------------- 소리 저장
     def save_audio(self, job_id: int, which: str, fmt: str) -> bool:
@@ -298,15 +331,20 @@ class JobQueue:
             if (j is None or job_id == self._current or job_id in self._side or fmt not in config.AUDIO_FORMATS or which not in ("default", "strong")
                     or (which == "default" and not j.output) or (which == "strong" and not j.output_strong) or not j.can_save()):
                 return False
-
-        loud = self.loud
+            cfg = dict(self.settings)
+            missing = not self._has_estimates(j, cfg["voice"])
+        if missing:   # 알림은 잠금 밖에서 보낸다
+            self._emit_extra("audio_error", j, {"which": which, "format": fmt, "message":
+                             "'대사만 남기기'로 소리를 저장하려면, 설정을 켠 채로 이 영상을 다시 처리해 주세요."})
+            return False
 
         def work():
             try:
                 pr = media.probe(j.path)
-                out = media.output_path_for(j.path, strong=(which == "strong"), ext="." + fmt, loud=loud)
+                out = self._out_path(j.path, which == "strong", cfg, "." + fmt)
                 w = config.STRENGTH_STRONG if which == "strong" else config.STRENGTH_DEFAULT
-                self._get_engine().render_audio(j.job_dir, pr, w, out, fmt, loud=loud)
+                self._get_engine().render_audio(j.job_dir, pr, w, out, fmt, loud=cfg["loud"], voice=cfg["voice"],
+                                                denoise=cfg["denoise"])
                 log.info("audio saved %s", out)
                 self._emit_extra("audio_saved", j, {"which": which, "format": fmt, "path": str(out)})
             except NoBgmCatError as e:

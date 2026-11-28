@@ -19,6 +19,12 @@ NO BGM CAT은 아래의 공개 모델과 도구를 사용합니다. 각 저작�
 - NO BGM CAT은 가중치를 수정하지 않고 공식 출처에서 받은 파일을 그대로 사용하며, 그중 음악 네트워크만 불러옵니다.
 - 코드 변경: DnR 묶음 클래스와 Hugging Face 기반 클래스를 빼고 단일 네트워크만 남김, 디버그 출력 제거 (`nobgmcat/models/tiger/`).
 
+### DeepFilterNet3 (녹음 잡음 제거)
+- 저자: Hendrik Schröter et al., https://github.com/Rikorose/DeepFilterNet
+- 코드·가중치: MIT License 또는 Apache License 2.0 (둘 중 선택, `third_party_licenses/DeepFilterNet-LICENSE-MIT.txt`) — 가중치 DeepFilterNet3.zip (commit 7b14b89)은 설치할 때 받음
+- 코드 변경: df 패키지의 deepfilternet3.py, modules.py, multiframe.py, config.py 를 옮기고 가져오기 경로와 로그만 바꿈.
+  Rust 로 된 신호 처리(libDF)는 Python 3.14 Windows 판이 없어 같은 계산을 PyTorch 로 다시 씀 (`nobgmcat/models/dfnet/`, NO VOICE CAT 과 같은 코드).
+
 ## 글꼴
 
 ### Pretendard 1.3.9

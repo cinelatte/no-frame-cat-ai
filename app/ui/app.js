@@ -20,7 +20,7 @@
   // 화면 시험용: 같은 엔진을 HTTP 로 연결 (프로그램에서는 쓰지 않음)
   function devBridge() {
     const call = (name) => (...args) => fetch("/api/" + name, { method: "POST", body: JSON.stringify(args) }).then((r) => r.json());
-    const names = ["state", "pick_files", "add_paths", "start", "stop", "remove", "strong", "save_audio", "open_result", "reveal", "open_logs", "info", "set_loud"];
+    const names = ["state", "pick_files", "add_paths", "start", "stop", "remove", "strong", "save_audio", "open_result", "reveal", "open_logs", "info", "set_settings"];
     const b = {};
     names.forEach((n) => (b[n] = call(n)));
     const es = new EventSource("/events");
@@ -32,7 +32,7 @@
     const s = await api.state();
     s.jobs.forEach((j) => jobs.set(j.id, j));
     summary = s.summary;
-    $("chkLoud").checked = !!s.loud;
+    applySettings(s.settings || {});
     renderAll();
   }
 
@@ -64,7 +64,7 @@
   const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
   function rowHtml(j) {
-    const info = j.duration ? `${fmtDur(j.duration)} · ${fmtSize(j.size)}` : "";
+    const info = j.duration ? `${j.is_audio ? "소리 파일 · " : ""}${fmtDur(j.duration)} · ${fmtSize(j.size)}` : "";
     let sub = info, state = "", acts = "";
     switch (j.status) {
       case "waiting":
@@ -78,11 +78,11 @@
         break;
       }
       case "done": {
-        const res = "기본값" + (j.output_loud ? "(키움)" : "") + (j.output_strong ? ", strong" + (j.strong_loud ? "(키움)" : "") : "");
+        const res = "기본값" + tagText(j.output_tags) + (j.output_strong ? ", strong" + tagText(j.strong_tags) : "");
         sub = `${info} · 결과: ${res}`;
         state = `<div class="state"><span class="sq"></span>완료</div>`;
         acts = (j.can_strong ? `<button class="btn-sm" data-act="strong">더 강하게 다시 처리</button>` : "") +
-          `<button class="btn-sm" data-act="save" ${j.can_save ? "" : "disabled"} title="${j.can_save ? "소리만 MP3·WAV로 저장" : "판단 결과가 없어 저장할 수 없어요. 다시 처리하면 저장할 수 있어요."}">소리 저장</button>` +
+          (j.is_audio ? "" : `<button class="btn-sm" data-act="save" ${j.can_save ? "" : "disabled"} title="${j.can_save ? "소리만 MP3·WAV로 저장" : "판단 결과가 없어 저장할 수 없어요. 다시 처리하면 저장할 수 있어요."}">소리 저장</button>`) +
           `<button class="x" data-act="remove" aria-label="목록에서 빼기" title="목록에서 빼기">${X_ICON}</button>`;
         break;
       }
@@ -146,7 +146,7 @@
     const grp = (which, title) => `<div class="grp"><h5>${title}</h5><div class="opts">` +
       `<button class="btn-sm" data-which="${which}" data-fmt="mp3">MP3</button><button class="btn-sm" data-which="${which}" data-fmt="wav">WAV</button></div></div>`;
     m.innerHTML = grp("default", j.output_strong ? "기본값 결과" : "소리 저장") + (j.output_strong ? grp("strong", "더 강하게 결과") : "") +
-      `<div class="hint">원본과 같은 폴더에 저장돼요. MP3 320kbps · WAV 24비트${$("chkLoud").checked ? "<br>원래 음량으로 키워서 저장해요 (_loud)" : ""}</div>`;
+      `<div class="hint">원본과 같은 폴더에 저장돼요. MP3 320kbps · WAV 24비트${settings.voice || settings.denoise || settings.loud ? "<br>지금 처리 설정을 적용해서 저장해요 (" + sumText() + ")" : ""}</div>`;
     m.dataset.id = j.id;
     m.hidden = false;
     const r = anchor.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
@@ -155,7 +155,39 @@
     m.style.top = Math.max(8, top) + "px";
     m.querySelector("button").focus();
   }
-  const closeMenu = () => { $("saveMenu").hidden = true; };
+  const closeMenu = () => { $("saveMenu").hidden = true; $("setMenu").hidden = true; };
+
+  /* ------------------------------------------------------------ 처리 설정 */
+  let settings = { voice: false, denoise: false, loud: false };
+  const TAGS = { voice: "대사만", clean: "잡음 제거", loud: "키움" };
+  const tagText = (t) => (t ? "(" + t.split(" ").map((k) => TAGS[k] || k).join("·") + ")" : "");
+  const sumText = () => (settings.denoise || settings.loud || settings.voice)
+    ? [settings.voice ? "대사만" : "배경음악", settings.denoise ? "잡음 제거" : "", settings.loud ? "음량 키움" : ""].filter(Boolean).join(" · ")
+    : "배경음악만";
+  function applySettings(s) {
+    settings = { voice: !!s.voice, denoise: !!s.denoise, loud: !!s.loud };
+    document.querySelector(`#setMenu input[name=mode][value=${settings.voice ? "voice" : "music"}]`).checked = true;
+    $("optDenoise").checked = settings.denoise;
+    $("optLoud").checked = settings.loud;
+    const sum = $("setSum");
+    sum.textContent = sumText();
+    sum.title = "지금 처리 설정: " + sumText();
+    sum.classList.toggle("on", settings.voice || settings.denoise || settings.loud);
+  }
+  async function changeSettings() {
+    const next = { voice: document.querySelector("#setMenu input[name=mode]:checked").value === "voice",
+                   denoise: $("optDenoise").checked, loud: $("optLoud").checked };
+    applySettings((await api.set_settings(next)) || next);
+  }
+  function openSetMenu(anchor) {
+    const m = $("setMenu");
+    $("saveMenu").hidden = true;
+    m.hidden = false;
+    const r = anchor.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
+    m.style.left = Math.max(8, Math.min(innerWidth - mw - 8, r.right - mw)) + "px";
+    m.style.top = Math.max(8, r.top - mh - 6) + "px";
+    m.querySelector("input:checked").focus();
+  }
 
   /* ------------------------------------------------------------ 알림 띠 */
   function showToast(msg, isErr, revealPath) {
@@ -208,9 +240,10 @@
     closeMenu();
     if (!(await api.save_audio(id, b.dataset.which, b.dataset.fmt))) showToast("지금은 소리를 저장할 수 없어요. 영상을 다시 처리해 주세요.", true);
   });
-  document.addEventListener("click", (e) => { if (!e.target.closest("#saveMenu")) closeMenu(); });
-  // 원래 음량으로 키우기: 그다음 처리(시작·더 강하게·소리 저장)부터 적용
-  $("chkLoud").addEventListener("change", async (e) => { e.target.checked = !!(await api.set_loud(e.target.checked)); });
+  document.addEventListener("click", (e) => { if (!e.target.closest("#saveMenu, #setMenu, #btnSettings")) closeMenu(); });
+  $("btnSettings").addEventListener("click", (e) => { if ($("setMenu").hidden) openSetMenu(e.currentTarget); else closeMenu(); });
+  $("setMenu").addEventListener("change", changeSettings);
+
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeMenu(); $("infoModal").hidden = true; } });
 
   // 끌어다 놓기: 표시만 여기서 하고, 실제 파일 경로는 프로그램 쪽에서 받는다

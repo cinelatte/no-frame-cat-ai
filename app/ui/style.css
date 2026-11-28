@@ -70,12 +70,19 @@ button:disabled { cursor: default; }
 
 /* 아래 */
 .bar { height: 76px; flex: none; border-top: 1.5px solid var(--red); display: flex; align-items: center; gap: 12px; padding: 0 32px; }
-.loud { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: none; font-size: 15px; color: var(--ink); cursor: pointer; white-space: nowrap; }
-.loud input { position: absolute; opacity: 0; width: 0; height: 0; }
-.loud .box { width: 18px; height: 18px; border: 1.5px solid var(--red); background: #fff; flex: none; position: relative; }
-.loud input:checked + .box { background: var(--red); }
-.loud input:checked + .box::after { content: ""; position: absolute; left: 5px; top: 1px; width: 5px; height: 10px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
-.loud input:focus-visible + .box { outline: 2px solid var(--red); outline-offset: 2px; }
+.set-sum { margin-left: auto; font-size: 14px; color: var(--sub); white-space: nowrap; max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+.set-sum.on { color: var(--red); font-weight: 600; }
+.set-menu { width: 300px; }
+.chk { display: flex; align-items: flex-start; gap: 10px; font-size: 15px; color: var(--ink); cursor: pointer; padding: 6px 0; line-height: 1.35; }
+.chk small { display: block; font-size: 12px; color: var(--sub); margin-top: 2px; }
+.chk input { position: absolute; opacity: 0; width: 0; height: 0; }
+.chk .box { width: 18px; height: 18px; margin-top: 1px; border: 1.5px solid var(--red); background: #fff; flex: none; position: relative; }
+.chk.radio .box { border-radius: 50%; }
+.chk input:checked + .box { background: var(--red); }
+.chk input:checked + .box::after { content: ""; position: absolute; left: 5px; top: 1px; width: 5px; height: 10px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.chk.radio input:checked + .box { background: #fff; }
+.chk.radio input:checked + .box::after { left: 3px; top: 3px; width: 9px; height: 9px; border: 0; border-radius: 50%; background: var(--red); transform: none; }
+.chk input:focus-visible + .box { outline: 2px solid var(--red); outline-offset: 2px; }
 .btn-main { width: 130px; height: 52px; border: 0; background: var(--red); color: #fff; font-size: 20px; font-weight: 600; }
 .btn-main:disabled { background: var(--red-dim); }
 .btn-main.small { width: auto; height: 46px; padding: 0 24px; font-size: 16px; }

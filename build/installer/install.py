@@ -309,6 +309,9 @@ def already_installed(root: Path, item: dict, installed: dict, site: Path) -> bo
         return site.exists()
     if item["id"] == "ffmpeg":
         return (root / "tools" / "ffmpeg.exe").exists() and (root / "tools" / "ffprobe.exe").exists()
+    if item.get("unpack"):
+        u = item["unpack"]
+        return all((root / u["to"] / dst).exists() for dst in u["members"].values())
     dest = root / item["dest"]
     return dest.exists() and (not item.get("size") or dest.stat().st_size == item["size"])
 
@@ -357,6 +360,23 @@ PIP_FROM_WHEEL = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
                   "from pip._internal.cli.main import main; sys.exit(main())")
 
 
+def unpack_model(root: Path, item: dict):
+    """압축 파일로 받는 모델(DeepFilterNet3): 필요한 파일만 정해진 자리에 푼다."""
+    u = item["unpack"]
+    to = root / u["to"]
+    with zipfile.ZipFile(root / item["dest"]) as z:
+        names = set(z.namelist())
+        for src, dst in u["members"].items():
+            if src not in names:
+                raise InstallError(f"{item['label']} 파일을 풀지 못했어요.", "E602")
+            out = to / dst
+            out.parent.mkdir(parents=True, exist_ok=True)
+            tmp = out.with_name(out.name + ".partial")
+            with z.open(src) as a, open(tmp, "wb") as b:
+                shutil.copyfileobj(a, b, CHUNK)
+            os.replace(tmp, out)
+
+
 def pip_install(py: Path, wheels, log_path: Path, extra=()):
     pipwhl = next((w for w in wheels if w.name.startswith("pip-")), None)
     runner = [str(py), "-c", PIP_FROM_WHEEL, str(pipwhl)] if pipwhl else [str(py), "-m", "pip"]
@@ -389,7 +409,7 @@ if sys.platform == 'win32':
     pythonnet.load('netfx')
     import clr
     out['clr'] = 'ok'
-import nobgmcat.separator, nobgmcat.app
+import nobgmcat.separator, nobgmcat.denoise, nobgmcat.app
 out['app'] = 'ok'
 print('NBC_VERIFY ' + json.dumps(out))
 """
@@ -458,6 +478,11 @@ def main(argv=None):
         for i in pending:   # 모델은 받으면서 지문값을 확인했으므로 바로 기록
             if i["dest"].startswith("models/"):
                 installed[i["id"]] = i["sha256"]
+        for i in pending:   # 압축으로 받은 모델은 풀어서 제자리에 둔다
+            if i.get("unpack"):
+                unpack_model(root, i)
+                installed[i["id"]] = i["sha256"]
+                (root / i["dest"]).unlink(missing_ok=True)
         save_state(root, manifest, installed)
 
         say("[3/5] FFmpeg 풀기")

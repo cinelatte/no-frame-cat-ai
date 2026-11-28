@@ -9,6 +9,7 @@
      결과 = 원본 - ISTFT(STFT(원본) * r)
 """
 import json
+import os
 import time
 import uuid
 from pathlib import Path
@@ -23,6 +24,9 @@ from .log import get_logger
 
 ProgressFn = Callable[[float, str], None]
 log = get_logger()
+PREPARE_MSG = "잠시 기다려 주세요 · 처음 한 번은 처리 준비가 필요해요."
+MUSIC_FILES = ("est_bandit.f32", "est_tiger.f32")
+VOICE_FILES = ("est_bandit_speech.f32", "est_tiger_dialog.f32")
 
 
 def _check(cancel):
@@ -34,7 +38,9 @@ class Engine:
     def __init__(self, dev: Optional[torch.device] = None):
         self.dev = dev or devmod.pick()
         self.bandit = None
-        self.tiger = None
+        self.tiger = None          # TIGER 음악 네트워크
+        self.tiger_dialog = None   # TIGER 대사 네트워크 ('대사만 남기기')
+        self.denoiser = None       # DeepFilterNet3 ('녹음 잡음 제거', 처음 쓸 때 불러옴)
 
     # ------------------------------------------------------------------ 모델
     def load(self, progress: ProgressFn = lambda f, m: None):
@@ -46,9 +52,9 @@ class Engine:
             if not p.exists():
                 raise ModelMissing("분리 모델 파일이 없어요. 프로그램을 다시 설치해 주세요.", str(p))
         t0 = time.time()
-        progress(0.0, "분리 모델을 불러오는 중이에요.")
+        progress(0.0, PREPARE_MSG)
         from .models.bandit.bandit import Bandit
-        m = Bandit(in_channels=1, stems=["music"], band_type="musical", n_bands=64,
+        m = Bandit(in_channels=1, stems=["speech", "music"], band_type="musical", n_bands=64,
                    normalize_channel_independently=False, treat_channel_as_feature=True, n_sqm_modules=8,
                    emb_dim=128, rnn_dim=256, bidirectional=True, rnn_type="GRU", mlp_dim=512,
                    hidden_activation="Tanh", hidden_activation_kwargs=None, complex_mask=True, use_freq_weights=True,
@@ -56,41 +62,67 @@ class Engine:
                    center=True, normalized=True, pad_mode="reflect", onesided=True, fs=config.BANDIT_SR)
         ck = torch.load(bw, map_location="cpu", weights_only=True)
         sd = {k[6:]: v for k, v in ck["state_dict"].items()
-              if k.startswith("model.") and not k.startswith(("model.mask_estim.speech.", "model.mask_estim.sfx."))}
+              if k.startswith("model.") and not k.startswith("model.mask_estim.sfx.")}
         del ck
         m.load_state_dict(sd, strict=True)
         self.bandit = m.eval().to(self.dev)
-        progress(0.5, "분리 모델을 불러오는 중이에요.")
+        progress(0.5, PREPARE_MSG)
 
         from safetensors.torch import load_file
         from .models.tiger.tiger import TIGER
         cfg = json.loads(tc.read_text(encoding="utf-8"))
         keys = ("out_channels", "in_channels", "num_blocks", "upsampling_depth", "att_n_head", "att_hid_chan",
                 "att_kernel_size", "att_stride", "win", "stride", "num_sources", "sample_rate")
-        t = TIGER(**{k: cfg[k] for k in keys if k in cfg})
-        sd = {k[6:]: v for k, v in load_file(str(tw)).items() if k.startswith("music.")}
-        t.load_state_dict(sd, strict=True)
-        self.tiger = t.eval().to(self.dev)
-        progress(1.0, "분리 모델을 불러왔어요.")
+        weights = load_file(str(tw))
+        nets = {}
+        for name in ("music", "dialog"):     # DnR 가중치에는 음악·대사·효과음 네트워크가 따로 들어 있다
+            t = TIGER(**{k: cfg[k] for k in keys if k in cfg})
+            pre = name + "."
+            t.load_state_dict({k[len(pre):]: v for k, v in weights.items() if k.startswith(pre)}, strict=True)
+            nets[name] = t.eval().to(self.dev)
+        del weights
+        self.tiger, self.tiger_dialog = nets["music"], nets["dialog"]
+        progress(1.0, PREPARE_MSG)
         log.info("models loaded on %s in %.1fs", self.dev, time.time() - t0)
 
     # ------------------------------------------------------------ 1) 판단
-    def estimate(self, job_dir: Path, pr: media.Probe, progress: ProgressFn, cancel=None):
+    def estimate(self, job_dir: Path, pr: media.Probe, progress: ProgressFn, cancel=None, voice: bool = False):
+        """판단 결과(음악 후보, voice 이면 대사 후보까지)를 만든다. 이미 있는 것은 다시 만들지 않는다."""
         job_dir.mkdir(parents=True, exist_ok=True)
         self.load(lambda f, m: progress(0.02 * f, m))
+        need_music = not all((job_dir / f).exists() for f in MUSIC_FILES) or not (job_dir / "meta.json").exists()
+        need_voice = voice and not all((job_dir / f).exists() for f in VOICE_FILES)
+        if not (need_music or need_voice):
+            return
         _check(cancel)
         progress(0.02, "소리를 꺼내는 중이에요.")
         n_b = media.decode_audio(pr.path, job_dir / "in_bandit.f32", config.BANDIT_SR, 1)
         n_t = media.decode_audio(pr.path, job_dir / "in_tiger.f32", config.TIGER_SR, 1)
-        n_native = media.decode_audio(pr.path, job_dir / "mix.f32", pr.sample_rate, pr.channels)
+        n_native = media.decode_audio(pr.path, job_dir / "mix.f32", pr.sample_rate, pr.channels) if need_music else None
+        (job_dir / "mix.f32").unlink(missing_ok=True)
         _check(cancel)
+        heads = [h for h, need in (("music", need_music), ("speech", need_voice)) if need]
+        bandit_out = {"music": job_dir / "est_bandit_48k.f32", "speech": job_dir / "est_bandit_speech_48k.f32"}
+        passes = [("bandit", 1.0)] + ([("tiger_music", 0.8)] if need_music else []) + ([("tiger_dialog", 0.8)] if need_voice else [])
+        total = sum(w for _, w in passes)
+        spans, acc = {}, 0.04
+        for name, w in passes:
+            spans[name] = (acc, 0.88 * w / total)
+            acc += 0.88 * w / total
+        what = "대사와 배경음" if need_voice else "배경음"
         try:
-            self._run_bandit(job_dir / "in_bandit.f32", n_b, job_dir / "est_bandit_48k.f32",
-                             lambda f: progress(0.04 + 0.48 * f, f"배경음 후보를 찾는 중 · 첫 번째 모델 {round(f * 100)}%"),
-                             cancel)
-            self._run_tiger(job_dir / "in_tiger.f32", n_t, job_dir / "est_tiger_44k.f32",
-                            lambda f: progress(0.52 + 0.40 * f, f"배경음 후보를 확인하는 중 · 두 번째 모델 {round(f * 100)}%"),
-                            cancel)
+            a0, d0 = spans["bandit"]
+            self._run_bandit(job_dir / "in_bandit.f32", n_b, {h: bandit_out[h] for h in heads},
+                             lambda f: progress(a0 + d0 * f, f"{what} 후보를 찾는 중 · 첫 번째 모델 {round(f * 100)}%"), cancel)
+            if need_music:
+                a1, d1 = spans["tiger_music"]
+                self._run_tiger(self.tiger, job_dir / "in_tiger.f32", n_t, job_dir / "est_tiger_44k.f32",
+                                lambda f: progress(a1 + d1 * f, f"배경음 후보를 확인하는 중 · 두 번째 모델 {round(f * 100)}%"), cancel)
+            if need_voice:
+                a2, d2 = spans["tiger_dialog"]
+                self._run_tiger(self.tiger_dialog, job_dir / "in_tiger.f32", n_t, job_dir / "est_tiger_dialog_44k.f32",
+                                lambda f: progress(a2 + d2 * f, f"대사 후보를 확인하는 중 · 두 번째 모델 {round(f * 100)}%"), cancel,
+                                track=2)
         except NoBgmCatError:
             raise
         except RuntimeError as e:
@@ -101,19 +133,29 @@ class Engine:
         finally:
             devmod.free_memory(self.dev)
         _check(cancel)
-        media.resample_raw(job_dir / "est_bandit_48k.f32", config.BANDIT_SR, job_dir / "est_bandit.f32", pr.sample_rate)
-        media.resample_raw(job_dir / "est_tiger_44k.f32", config.TIGER_SR, job_dir / "est_tiger.f32", pr.sample_rate)
-        for f in ("in_bandit.f32", "in_tiger.f32", "est_bandit_48k.f32", "est_tiger_44k.f32"):
+        conv = []
+        if need_music:
+            conv += [("est_bandit_48k.f32", config.BANDIT_SR, "est_bandit.f32"), ("est_tiger_44k.f32", config.TIGER_SR, "est_tiger.f32")]
+        if need_voice:
+            conv += [("est_bandit_speech_48k.f32", config.BANDIT_SR, "est_bandit_speech.f32"),
+                     ("est_tiger_dialog_44k.f32", config.TIGER_SR, "est_tiger_dialog.f32")]
+        for src, sr, dst in conv:
+            media.resample_raw(job_dir / src, sr, job_dir / dst, pr.sample_rate)
+            (job_dir / src).unlink(missing_ok=True)
+        for f in ("in_bandit.f32", "in_tiger.f32"):
             (job_dir / f).unlink(missing_ok=True)
-        (job_dir / "meta.json").write_text(json.dumps({
-            "source": str(pr.path), "mtime": pr.path.stat().st_mtime, "size": pr.path.stat().st_size,
-            "sample_rate": pr.sample_rate, "channels": pr.channels, "samples": n_native}), encoding="utf-8")
+        if need_music:
+            (job_dir / "meta.json").write_text(json.dumps({
+                "source": str(pr.path), "mtime": pr.path.stat().st_mtime, "size": pr.path.stat().st_size,
+                "sample_rate": pr.sample_rate, "channels": pr.channels, "samples": n_native}), encoding="utf-8")
 
     @torch.no_grad()
-    def _run_bandit(self, in_raw: Path, n: int, out_raw: Path, prog, cancel):
-        """8초 구간, 4초 간격, Hann 창으로 겹쳐 더한다."""
+    def _run_bandit(self, in_raw: Path, n: int, outs: dict, prog, cancel):
+        """8초 구간, 4초 간격, Hann 창으로 겹쳐 더한다. outs: {"music"/"speech": 결과 파일} — 한 번에 같이 계산."""
         x = np.memmap(in_raw, dtype=np.float32, mode="r", shape=(n,))
-        out = np.memmap(out_raw, dtype=np.float32, mode="w+", shape=(n,))
+        heads = list(outs)
+        out_raw = outs[heads[0]]
+        res = {h: np.memmap(outs[h], dtype=np.float32, mode="w+", shape=(n,)) for h in heads}
         chunk, hop = int(config.BANDIT_CHUNK_S * config.BANDIT_SR), int(config.BANDIT_HOP_S * config.BANDIT_SR)
         win = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(chunk) / (chunk - 1))
         wsum = np.memmap(str(out_raw) + ".w", dtype=np.float32, mode="w+", shape=(n,))
@@ -128,18 +170,20 @@ class Engine:
             t = torch.from_numpy(seg).to(self.dev).view(1, 1, chunk)
             X = m.stft(t)
             q = m.tf_model(m.band_split(X))
-            mask = m.mask_estim["music"](q)
-            y = m.istft(torch.reshape(X * mask.to(X.dtype), X.shape), chunk).reshape(chunk).float().cpu().numpy()
-            out[a:b] += (y * win)[a - s:b - s]
+            for h in heads:
+                mask = m.mask_estim[h](q)
+                y = m.istft(torch.reshape(X * mask.to(X.dtype), X.shape), chunk).reshape(chunk).float().cpu().numpy()
+                res[h][a:b] += (y * win)[a - s:b - s]
             wsum[a:b] += win[a - s:b - s]
             prog((i + 1) / len(starts))
-        _divide_blocks(out, wsum, 1e-8)
-        out.flush()
-        del out, wsum
+        for h in heads:
+            _divide_blocks(res[h], wsum, 1e-8)
+            res[h].flush()
+        del res, wsum
         Path(str(out_raw) + ".w").unlink(missing_ok=True)
 
     @torch.no_grad()
-    def _run_tiger(self, in_raw: Path, n: int, out_raw: Path, prog, cancel):
+    def _run_tiger(self, net, in_raw: Path, n: int, out_raw: Path, prog, cancel, track: int = 0):
         """공식 방식과 같게 12초 구간, 4초 간격으로 처리하고 겹친 추정을 평균한다."""
         x = np.memmap(in_raw, dtype=np.float32, mode="r", shape=(n,))
         out = np.memmap(out_raw, dtype=np.float32, mode="w+", shape=(n,))
@@ -153,7 +197,7 @@ class Engine:
             seg[:] = 0
             seg[a - s:b - s] = x[a:b]
             t = torch.from_numpy(seg).to(self.dev).view(1, 1, chunk)
-            y = self.tiger(t)[0, 0, :chunk].float().cpu().numpy()  # 음악 네트워크의 첫 번째 출력 = 음악
+            y = net(t)[0, track, :chunk].float().cpu().numpy()  # 공식 코드와 같게: 음악 네트워크 0번, 대사 네트워크 2번 출력
             out[a:b] += y[a - s:b - s]
             cnt[a:b] += 1
             prog((i + 1) / len(starts))
@@ -164,19 +208,21 @@ class Engine:
 
     # ------------------------------------------------------------ 2) 결과
     @staticmethod
-    def has_estimates(job_dir: Path, pr: media.Probe) -> bool:
+    def has_estimates(job_dir: Path, pr: media.Probe, voice: bool = False) -> bool:
         try:
             meta = json.loads((job_dir / "meta.json").read_text(encoding="utf-8"))
             st = pr.path.stat()
             return (meta["source"] == str(pr.path) and meta["mtime"] == st.st_mtime and meta["size"] == st.st_size
-                    and all((job_dir / f).exists() for f in ("est_bandit.f32", "est_tiger.f32")))
+                    and all((job_dir / f).exists() for f in MUSIC_FILES + (VOICE_FILES if voice else ())))
         except (OSError, ValueError, KeyError):
             return False
 
     def _clean(self, job_dir: Path, pr: media.Probe, strength: float, progress: ProgressFn, cancel, tag: str,
-               loud: bool = False):
+               loud: bool = False, voice: bool = False, denoise: bool = False):
         """배경음을 걷어 낸 소리(float32 raw, 원본 샘플레이트·채널)를 만들어 (경로, 음량 필터)를 돌려준다.
-        loud 이면 원본과 결과의 음량(LUFS)을 재서 원본 음량까지 키우는 필터를 만든다 (최대 +12dB)."""
+        voice   : 배경음악 + 효과음·주변 소리를 지우고 대사만 남긴다 (대사 판별 결과 사용)
+        denoise : 그다음 녹음 잡음을 줄인다 (DeepFilterNet3)
+        loud    : 원본과 결과의 음량(LUFS)을 재서 원본 음량까지 키우는 필터를 만든다 (최대 +12dB)."""
         meta = json.loads((job_dir / "meta.json").read_text(encoding="utf-8"))
         C = meta["channels"]
         mix_raw = job_dir / f"mix_{tag}.f32"
@@ -185,8 +231,9 @@ class Engine:
         try:
             n = min(meta["samples"], mix_raw.stat().st_size // (4 * C))
             mix = np.memmap(mix_raw, dtype=np.float32, mode="r", shape=(n, C))
-            eb = np.memmap(job_dir / "est_bandit.f32", dtype=np.float32, mode="r")
-            et = np.memmap(job_dir / "est_tiger.f32", dtype=np.float32, mode="r")
+            files = VOICE_FILES if voice else MUSIC_FILES
+            eb = np.memmap(job_dir / files[0], dtype=np.float32, mode="r")
+            et = np.memmap(job_dir / files[1], dtype=np.float32, mode="r")
             clean_raw = job_dir / f"clean_{tag}.f32"
             out = np.memmap(clean_raw, dtype=np.float32, mode="w+", shape=(n, C))
             N, H = config.MASK_NFFT, config.MASK_HOP
@@ -205,12 +252,17 @@ class Engine:
                 mag = st(xs.mean(0)).abs() + 1e-9
                 rb = (st(_slice(eb, a, b)).abs() / mag).clamp(max=1.0)
                 rt = (st(_slice(et, a, b)).abs() / mag).clamp(max=1.0)
-                r = (1.0 - strength) * torch.sqrt(rb * rt) + strength * rb
-                music = torch.istft(st(xs) * r, N, H, window=win, center=True, length=L)
-                clean = (xs - music).T.numpy()
+                if voice:   # 대사 비율: 두 모델이 함께 대사라고 볼수록 남긴다 (w 가 클수록 엄격)
+                    r = (1.0 - strength) * 0.5 * (rb + rt) + strength * torch.sqrt(rb * rt)
+                    clean = torch.istft(st(xs) * r, N, H, window=win, center=True, length=L).T.numpy()
+                else:       # 음악 비율만큼 빼 낸다
+                    r = (1.0 - strength) * torch.sqrt(rb * rt) + strength * rb
+                    music = torch.istft(st(xs) * r, N, H, window=win, center=True, length=L)
+                    clean = (xs - music).T.numpy()
                 e = min(n, s + block)
                 out[s:e] = clean[s - a:e - a]
-                progress(0.05 + 0.75 * (i + 1) / len(starts), "배경음을 지우고 있어요.")
+                progress(0.05 + (0.55 if denoise else 0.75) * (i + 1) / len(starts),
+                         "대사만 남기고 있어요." if voice else "배경음을 지우고 있어요.")
             step = 1 << 22
             peak = max((float(np.max(np.abs(out[i:i + step]))) for i in range(0, n, step)), default=0.0)
             if peak > 1.0:  # 드물게 1을 넘으면 잘림 대신 전체를 살짝 줄인다
@@ -218,6 +270,21 @@ class Engine:
                     out[i:i + step] = out[i:i + step] / peak * 0.999
             out.flush()
             del out, mix
+            if denoise:
+                _check(cancel)
+                dn_raw = job_dir / f"clean_dn_{tag}.f32"
+                try:
+                    self._get_denoiser().run_file(clean_raw, dn_raw, pr.sample_rate, C, n,
+                                                  lambda f: progress(0.6 + 0.2 * f, "녹음 잡음을 줄이고 있어요."), cancel)
+                except RuntimeError as e:
+                    dn_raw.unlink(missing_ok=True)
+                    if devmod.is_oom(e):
+                        devmod.free_memory(self.dev)
+                        raise GpuMemoryError("그래픽카드 메모리가 부족해요. 다른 프로그램(게임, 영상 편집 등)을 닫고 다시 시도해 주세요.", str(e))
+                    raise
+                finally:
+                    devmod.free_memory(self.dev)
+                os.replace(dn_raw, clean_raw)
             af = None
             if loud:
                 _check(cancel)
@@ -233,24 +300,36 @@ class Engine:
         finally:
             mix_raw.unlink(missing_ok=True)
 
+    def _get_denoiser(self):
+        if self.denoiser is None:
+            from .denoise import Denoiser
+            self.denoiser = Denoiser(self.dev)
+        self.denoiser.load()
+        return self.denoiser
+
     def render(self, job_dir: Path, pr: media.Probe, strength: float, out_path: Path, progress: ProgressFn, cancel=None,
-               loud: bool = False):
-        """결과 영상(원본 화면 + 새 소리)."""
+               loud: bool = False, voice: bool = False, denoise: bool = False):
+        """결과 영상(원본 화면 + 새 소리). 소리 파일(MP3·WAV)이면 같은 형식의 소리 파일."""
         tag = uuid.uuid4().hex[:8]
-        clean_raw, af = self._clean(job_dir, pr, strength, progress, cancel, tag, loud)
+        clean_raw, af = self._clean(job_dir, pr, strength, progress, cancel, tag, loud, voice, denoise)
         try:
             _check(cancel)
-            progress(0.85, "결과 영상을 만드는 중이에요.")
-            media.mux(pr, clean_raw, out_path, af)
+            if pr.is_audio:
+                progress(0.85, "결과 소리 파일을 만드는 중이에요.")
+                media.encode_audio(pr, clean_raw, out_path, pr.container_ext.lstrip("."), af)
+            else:
+                progress(0.85, "결과 영상을 만드는 중이에요.")
+                media.mux(pr, clean_raw, out_path, af)
         finally:
             clean_raw.unlink(missing_ok=True)
         progress(1.0, "끝났어요.")
 
     def render_audio(self, job_dir: Path, pr: media.Probe, strength: float, out_path: Path, fmt: str,
-                     progress: ProgressFn = lambda f, m: None, cancel=None, loud: bool = False):
+                     progress: ProgressFn = lambda f, m: None, cancel=None, loud: bool = False,
+                     voice: bool = False, denoise: bool = False):
         """소리 파일(MP3 320kbps / WAV 24비트). 결과 영상에서 다시 뽑지 않고 판단 결과로 바로 만든다."""
         tag = uuid.uuid4().hex[:8]
-        clean_raw, af = self._clean(job_dir, pr, strength, progress, cancel, tag, loud)
+        clean_raw, af = self._clean(job_dir, pr, strength, progress, cancel, tag, loud, voice, denoise)
         try:
             progress(0.85, "소리 파일을 만드는 중이에요.")
             media.encode_audio(pr, clean_raw, out_path, fmt, af)
