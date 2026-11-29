@@ -20,7 +20,8 @@
   // 화면 시험용: 같은 엔진을 HTTP 로 연결 (프로그램에서는 쓰지 않음)
   function devBridge() {
     const call = (name) => (...args) => fetch("/api/" + name, { method: "POST", body: JSON.stringify(args) }).then((r) => r.json());
-    const names = ["state", "pick_files", "add_paths", "start", "stop", "remove", "strong", "save_audio", "open_result", "reveal", "open_logs", "info", "set_settings"];
+    const names = ["state", "pick_files", "add_paths", "start", "stop", "remove", "strong", "save_audio", "open_result", "reveal", "open_logs", "info", "set_settings",
+      "ed_pick", "ed_add", "ed_peaks", "ed_audio", "ed_save", "ed_clear"];
     const b = {};
     names.forEach((n) => (b[n] = call(n)));
     const es = new EventSource("/events");
@@ -29,6 +30,7 @@
   }
 
   async function boot() {
+    window.nbcApi = api;
     const s = await api.state();
     s.jobs.forEach((j) => jobs.set(j.id, j));
     summary = s.summary;
@@ -39,6 +41,11 @@
   /* ------------------------------------------------------------ 알림 */
   window.nbc = {
     onEvent(e) {
+      if (e.type && e.type.startsWith("ed_")) { if (window.nbcEdit) window.nbcEdit.onEvent(e); return; }
+      if (e.type === "dropped") {   // 끌어다 놓은 파일: 지금 보고 있는 탭으로
+        if (tab === "edit") api.ed_add(e.paths); else api.add_paths(e.paths);
+        return;
+      }
       if (e.summary) summary = e.summary;
       const j = e.job;
       switch (e.type) {
@@ -82,7 +89,7 @@
         sub = `${info} · 결과: ${res}`;
         state = `<div class="state"><span class="sq"></span>완료</div>`;
         acts = (j.can_strong ? `<button class="btn-sm" data-act="strong">더 강하게 다시 처리</button>` : "") +
-          (j.is_audio ? "" : `<button class="btn-sm" data-act="save" ${j.can_save ? "" : "disabled"} title="${j.can_save ? "소리만 MP3·WAV로 저장" : "판단 결과가 없어 저장할 수 없어요. 다시 처리하면 저장할 수 있어요."}">소리 저장</button>`) +
+          (j.is_audio ? `<button class="btn-sm" data-act="edit" title="결과를 편집 탭에서 열기">편집</button>` : `<button class="btn-sm" data-act="save" ${j.can_save ? "" : "disabled"} title="${j.can_save ? "소리만 MP3·WAV로 저장" : "판단 결과가 없어 저장할 수 없어요. 다시 처리하면 저장할 수 있어요."}">소리 저장</button>`) +
           `<button class="x" data-act="remove" aria-label="목록에서 빼기" title="목록에서 빼기">${X_ICON}</button>`;
         break;
       }
@@ -157,6 +164,40 @@
   }
   const closeMenu = () => { $("saveMenu").hidden = true; $("setMenu").hidden = true; };
 
+  /* ------------------------------------------------------------ 편집으로 보내기 (기본값·더 강하게 둘 다 있으면 고르기) */
+  function openEditMenu(j, anchor) {
+    const m = $("saveMenu");
+    m.innerHTML = `<div class="grp"><h5>편집할 결과</h5><div class="opts col">` +
+      `<button class="btn-sm" data-edit="default">기본값 결과</button><button class="btn-sm" data-edit="strong">더 강하게 결과</button></div></div>` +
+      `<div class="hint">편집 탭에 열려요. 이미 편집 중인 소리가 있으면 그 뒤에 이어 붙어요.</div>`;
+    m.dataset.id = j.id;
+    m.hidden = false;
+    const r = anchor.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
+    let top = r.bottom + 6; if (top + mh > innerHeight - 8) top = r.top - mh - 6;
+    m.style.left = Math.max(8, Math.min(innerWidth - mw - 8, r.right - mw)) + "px";
+    m.style.top = Math.max(8, top) + "px";
+    m.querySelector("button").focus();
+  }
+  function sendToEdit(path) {
+    if (!path) return;
+    setTab("edit");
+    api.ed_add([path]);
+  }
+
+  /* ------------------------------------------------------------ 탭 */
+  let tab = "list";
+  function setTab(t) {
+    if (t === tab) return;
+    tab = t;
+    closeMenu();
+    const ed = t === "edit";
+    $("tabList").classList.toggle("on", !ed); $("tabList").setAttribute("aria-selected", String(!ed));
+    $("tabEdit").classList.toggle("on", ed); $("tabEdit").setAttribute("aria-selected", String(ed));
+    $("listWrap").hidden = ed; $("listBar").hidden = ed;
+    $("ed").hidden = !ed; $("edBar").hidden = !ed;
+    if (window.nbcEdit) window.nbcEdit.shown(ed);
+  }
+
   /* ------------------------------------------------------------ 처리 설정 */
   let settings = { voice: false, denoise: false, loud: false };
   const TAGS = { voice: "대사만", clean: "잡음 제거", loud: "키움" };
@@ -228,6 +269,9 @@
     if (btn.dataset.act === "remove") { if (!(await api.remove(id))) showToast("처리 중인 영상은 뺄 수 없어요. 먼저 중지해 주세요.", true); }
     else if (btn.dataset.act === "strong") api.strong(id);
     else if (btn.dataset.act === "save") { e.stopPropagation(); openSaveMenu(j, btn); }
+    else if (btn.dataset.act === "edit") {
+      if (j.output_strong) { e.stopPropagation(); openEditMenu(j, btn); } else sendToEdit(j.output);
+    }
   });
   $("list").addEventListener("dblclick", (e) => {
     const li = e.target.closest(".row"); if (!li || e.target.closest("button")) return;
@@ -235,6 +279,13 @@
     if (j && j.status === "done") api.open_result(j.id, j.output_strong ? "strong" : "default");
   });
   $("saveMenu").addEventListener("click", async (e) => {
+    const eb = e.target.closest("button[data-edit]");
+    if (eb) {
+      const j = jobs.get(Number($("saveMenu").dataset.id));
+      closeMenu();
+      if (j) sendToEdit(eb.dataset.edit === "strong" ? j.output_strong : j.output);
+      return;
+    }
     const b = e.target.closest("button[data-fmt]"); if (!b) return;
     const id = Number($("saveMenu").dataset.id);
     closeMenu();
@@ -245,6 +296,9 @@
   $("setMenu").addEventListener("change", changeSettings);
 
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeMenu(); $("infoModal").hidden = true; } });
+  $("tabList").onclick = () => setTab("list");
+  $("tabEdit").onclick = () => setTab("edit");
+  window.nbcUI = { toast: showToast, esc, baseName, setTab, tab: () => tab };
 
   // 끌어다 놓기: 표시만 여기서 하고, 실제 파일 경로는 프로그램 쪽에서 받는다
   let dragDepth = 0;

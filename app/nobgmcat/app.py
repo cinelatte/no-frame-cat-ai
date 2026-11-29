@@ -50,9 +50,17 @@ def reveal_in_folder(path: str) -> bool:
 class Api:
     """화면(JavaScript)에서 window.pywebview.api.이름() 으로 부르는 기능들."""
 
-    def __init__(self, queue: JobQueue):
+    def __init__(self, queue: JobQueue, on_event=lambda e: None):
         self._q = queue
         self._window = None
+        self._on_event = on_event
+        self._ed = None
+
+    def _editor(self):
+        if self._ed is None:
+            from .editor import Editor      # numpy 를 불러오므로 편집 탭을 처음 쓸 때만
+            self._ed = Editor(on_event=self._on_event)
+        return self._ed
 
     def _set_window(self, w):
         self._window = w
@@ -108,6 +116,32 @@ class Api:
     def reveal(self, path):
         return reveal_in_folder(path)
 
+    # ------------------------------------------------ 편집 탭
+    def ed_pick(self):
+        import webview
+        try:
+            paths = self._window.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=True,
+                                                    file_types=config.EDIT_DIALOG_TYPES)
+        except Exception:
+            log.exception("edit file dialog failed")
+            raise
+        return self._editor().add(list(paths)) if paths else 0
+
+    def ed_add(self, paths):
+        return self._editor().add([p for p in (paths or []) if p])
+
+    def ed_peaks(self, sid, s0, s1, bucket):
+        return self._editor().peaks(sid, s0, s1, bucket)
+
+    def ed_audio(self, clips, xf, start, n):
+        return self._editor().audio(clips, xf, start, n)
+
+    def ed_save(self, clips, xf, fmt):
+        return self._editor().save(clips, xf, fmt)
+
+    def ed_clear(self):
+        return self._editor().clear() if self._ed is not None else True
+
     def open_logs(self):
         d = config.logs_dir()
         d.mkdir(parents=True, exist_ok=True)
@@ -120,7 +154,8 @@ class Api:
         gpu = d.get("gpu") and f'{d["gpu"]} ({d["gpu_memory_gb"]}GB)' or ("Apple 칩" if d.get("mps") else "찾지 못함")
         return {"rows": [["버전", config.APP_VERSION], ["그래픽카드", gpu], ["프로그램 폴더", str(config.app_dir())],
                          ["결과 저장", "원본과 같은 폴더 · 원본이름_NoBgmCat (+ _strong _voice _clean _loud)"],
-                         ["처리 설정", "대사만 남기기 _voice · 녹음 잡음 제거 _clean · 원래 음량으로 키우기 _loud (최대 +12dB)"]],
+                         ["처리 설정", "대사만 남기기 _voice · 녹음 잡음 제거 _clean · 원래 음량으로 키우기 _loud (최대 +12dB)"],
+                         ["편집 저장", "첫 조각 파일과 같은 폴더 · 원본이름_edit (MP3 320kbps · WAV)"]],
                 "notices": NOTICES}
 
 
@@ -141,7 +176,7 @@ def main():
     import shutil
     shutil.rmtree(config.cache_dir(), ignore_errors=True)   # 지난번에 비정상 종료됐을 때 남은 판단 결과 정리
     queue = JobQueue(on_event=push)
-    api = Api(queue)
+    api = Api(queue, on_event=push)
     window = webview.create_window(config.APP_NAME, url=str(UI_DIR / "index.html"), js_api=api,
                                    width=1040, height=680, min_size=(980, 620), background_color="#FFFFFF",
                                    text_select=False, zoomable=False)
@@ -159,8 +194,8 @@ def main():
     def on_drop(e):
         files = (e.get("dataTransfer") or {}).get("files") or []
         paths = [f.get("pywebviewFullPath") for f in files if f.get("pywebviewFullPath")]
-        if paths:
-            queue.add(paths)
+        if paths:   # 지금 보고 있는 탭(영상 목록 / 편집)에 따라 화면이 넣을 곳을 정한다
+            push({"type": "dropped", "paths": paths})
 
     def bind(w):
         w.dom.document.events.drop += DOMEventHandler(on_drop, prevent_default=True, stop_propagation=True)

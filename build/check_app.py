@@ -12,7 +12,7 @@ from nobgmcat import config  # noqa: E402  (config 는 다른 부품 없이 불�
 
 # pywebview 6.x webview/util.py parse_file_type 과 같은 규칙
 VALID = r"^([\w ]+)\((\*(?:\.(?:\w+|\*))*(?:;\*(?:\.(?:\w+|\*))*)*)\)$"
-bad = [t for t in config.FILE_DIALOG_TYPES if not re.search(VALID, t)]
+bad = [t for t in config.FILE_DIALOG_TYPES + config.EDIT_DIALOG_TYPES if not re.search(VALID, t)]
 if bad:
     sys.exit(f"파일 선택 창 형식이 잘못됨: {bad}")
 if not compileall.compile_dir(str(APP / "nobgmcat"), quiet=1, force=True, legacy=False):

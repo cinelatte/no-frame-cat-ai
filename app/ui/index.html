@@ -16,8 +16,10 @@
 
   <main class="panel" id="panel">
     <header class="panel-head">
-      <h2>영상 목록</h2>
-      <span class="count" id="count">0개</span>
+      <div class="tabs" role="tablist">
+        <button class="tab on" id="tabList" role="tab" type="button" aria-selected="true">영상 목록 <span class="count" id="count">0개</span></button>
+        <button class="tab" id="tabEdit" role="tab" type="button" aria-selected="false">편집</button>
+      </div>
       <button class="link" id="btnInfo" type="button">정보</button>
     </header>
 
@@ -30,7 +32,55 @@
       <div class="drop-over" id="dropOver" aria-hidden="true"><span>놓으면 목록에 올라가요</span></div>
     </section>
 
-    <footer class="bar">
+    <section class="ed" id="ed" hidden>
+      <div class="drop" id="edDrop" role="button" tabindex="0" title="클릭해서 파일을 고를 수도 있어요">
+        <div class="drop-title" id="edDropTitle">편집할 MP3·WAV 파일을 여기에 끌어다 놓으세요</div>
+        <div class="drop-sub" id="edDropSub">클릭해서 고를 수도 있어요 · 여러 개를 넣으면 차례대로 이어 붙어요</div>
+      </div>
+      <div class="ed-main" id="edMain" hidden>
+        <div class="tools">
+          <button class="tb" id="edPlay" type="button" title="재생 · 멈춤 (스페이스)"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9-5.5z"/></svg><span>재생</span></button>
+          <button class="tb" id="edPlaySel" type="button" title="선택한 구간만 듣기" disabled>구간 듣기</button>
+          <span class="sep"></span>
+          <button class="tb" id="edDel" type="button" title="선택한 구간 지우기 (Delete)" disabled>지우기</button>
+          <button class="tb" id="edKeep" type="button" title="선택한 구간만 남기기" disabled>남기기</button>
+          <span class="sep"></span>
+          <button class="tb ic" id="edUndo" type="button" title="되돌리기 (Ctrl+Z)" aria-label="되돌리기" disabled><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3 2 6.5 5.5 10M2.5 6.5H10a3.5 3.5 0 0 1 0 7H7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button class="tb ic" id="edRedo" type="button" title="다시 실행 (Ctrl+Y)" aria-label="다시 실행" disabled><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 3 14 6.5 10.5 10M13.5 6.5H6a3.5 3.5 0 0 0 0 7h3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <span class="grow"></span>
+          <button class="tb ic" id="edZoomOut" type="button" title="축소 (Ctrl+휠)" aria-label="축소"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+          <span class="zoomlv" id="edZoomLv">×1</span>
+          <button class="tb ic" id="edZoomIn" type="button" title="확대 (Ctrl+휠)" aria-label="확대"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M8 3v10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+          <button class="tb" id="edFit" type="button" title="전체 길이를 한 화면에">전체 보기</button>
+        </div>
+        <div class="ov" id="edOv" title="끌어서 보는 위치 옮기기"><canvas id="edOvCv"></canvas><div class="vp" id="edVp"></div><div class="ov-ph" id="edOvPh"></div></div>
+        <div class="ruler" id="edRuler"></div>
+        <div class="wave" id="edWave"><canvas id="edWaveCv"></canvas><div class="wave-ov" id="edWaveOv"></div><div class="ph" id="edPh"></div><div class="wave-empty" id="edWaveEmpty" hidden>남은 소리가 없어요 · 되돌리기(Ctrl+Z)로 돌아갈 수 있어요</div></div>
+        <div class="readout">
+          <span>선택 <b id="edSelT">없음</b></span>
+          <span>재생 위치 <b id="edPhT">0:00.000</b></span>
+          <span>전체 <b id="edTotT">0:00.000</b></span>
+          <span class="ed-status" id="edStatus"></span>
+        </div>
+        <div class="clips">
+          <span class="lbl">조각 순서</span>
+          <div class="chips" id="edChips" title="끌어서 순서를 바꾸고, 누르면 그 조각을 선택해요"></div>
+          <label class="xf">이음매 겹침
+            <select id="edXf"><option value="0">없음</option><option value="0.01">0.01초</option><option value="0.1">0.1초</option><option value="0.5">0.5초</option><option value="1">1초</option></select>
+          </label>
+        </div>
+      </div>
+      <div class="drop-over" aria-hidden="true"><span>놓으면 편집에 이어 붙어요</span></div>
+    </section>
+
+    <footer class="bar" id="edBar" hidden>
+      <button class="btn" id="edAdd" type="button">파일 추가</button>
+      <button class="btn" id="edClear" type="button" disabled>모두 비우기</button>
+      <span class="set-sum" id="edName"></span>
+      <button class="btn-main" id="edSave" type="button" disabled>저장</button>
+    </footer>
+
+    <footer class="bar" id="listBar">
       <button class="btn" id="btnAdd" type="button">파일 추가</button>
       <button class="btn" id="btnFolder" type="button" disabled>결과 폴더 열기</button>
       <span class="set-sum" id="setSum">배경음악만</span>
@@ -59,7 +109,18 @@
   </div>
   <div class="hint">바꾼 설정은 그다음 처리(시작·더 강하게·소리 저장)부터 적용돼요.</div>
 </div>
+<div class="menu" id="edSaveMenu" role="menu" hidden></div>
 <div class="toast" id="toast" role="status" hidden></div>
+
+<div class="modal" id="confirmModal" hidden>
+  <div class="modal-box small" role="alertdialog" aria-modal="true" aria-labelledby="confirmMsg">
+    <p class="confirm-msg" id="confirmMsg"></p>
+    <div class="modal-acts">
+      <button class="btn" id="confirmNo" type="button">취소</button>
+      <button class="btn-main small" id="confirmYes" type="button">비우기</button>
+    </div>
+  </div>
+</div>
 
 <div class="modal" id="infoModal" hidden>
   <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="infoTitle">
@@ -75,5 +136,6 @@
 </div>
 
 <script src="app.js"></script>
+<script src="edit.js"></script>
 </body>
 </html>

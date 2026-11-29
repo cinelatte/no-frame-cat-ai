@@ -14,7 +14,7 @@ from pathlib import Path
 
 APP_NAME = "NO BGM CAT"
 APP_FOLDER_NAME = "NoBgmCat"
-APP_VERSION = "0.2.1"
+APP_VERSION = "0.3.0"
 
 OUTPUT_SUFFIX = "_NoBgmCat"
 STRONG_SUFFIX = "_strong"
@@ -37,6 +37,12 @@ SUPPORTED_EXTENSIONS = VIDEO_EXTENSIONS + AUDIO_EXTENSIONS
 # 파일 선택 창의 형식 목록. pywebview 는 설명에 글자·숫자·띄어쓰기만 허용한다 (가운뎃점 '·' 같은 기호를 넣으면
 # 창이 아예 열리지 않음). build/check_app.py 가 설치 파일을 만들기 전에 검사한다.
 FILE_DIALOG_TYPES = ("영상과 소리 파일 (" + ";".join("*" + e for e in SUPPORTED_EXTENSIONS) + ")", "모든 파일 (*.*)")
+
+# 편집 탭: MP3·WAV 만 연다. 저장 이름은 원본이름_edit (같은 이름이 있으면 _edit_2, _edit_3 …)
+EDIT_DIALOG_TYPES = ("소리 파일 (" + ";".join("*" + e for e in AUDIO_EXTENSIONS) + ")", "모든 파일 (*.*)")
+EDIT_SUFFIX = "_edit"
+EDIT_CROSSFADES = (0.0, 0.01, 0.1, 0.5, 1.0)   # 이음매 겹침(초) 고르기
+EDIT_DEFAULT_CROSSFADE = 0.01
 
 # 처리 설정 (창의 '처리 설정'에서 바꿈, 처음엔 모두 꺼짐)
 DEFAULT_SETTINGS = {"voice": False, "denoise": False, "loud": False}

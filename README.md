@@ -6,15 +6,16 @@ Cinelatte studio / NOCAT production · 비공개 원본 저장소
 - 결과: 원본 옆에 `원본이름_NoBgmCat[_strong][_voice][_clean][_loud].확장자`, 화면은 다시 압축하지 않음, 소리 파일은 원본과 같은 형식
 - 분리: BandIt v2 + TIGER-DnR 의 음악 판별 결과를 섞은 비율 마스크 (기본 w=0.50, 더 강하게 w=0.75)
 - 처리 설정: 대사만 남기기(`_voice`, 두 모델의 대사 판별 결과), 녹음 잡음 제거(`_clean`, DeepFilterNet3), 원래 음량으로 키우기(`_loud`)
+- 편집 탭: MP3·WAV 자르기·이어 붙이기 (지우기·남기기·조각 순서·이음매 겹침·되돌리기·파형 확대), MP3 320kbps 또는 WAV로 `원본이름_edit` 저장 — 원본은 그대로
 - 필요 사양: NVIDIA GTX 16 시리즈 / RTX 20 시리즈 이상, 드라이버 580 이상, Windows 10 (1803) 이상 64비트
 
 ## 폴더
 
 | 경로 | 내용 |
 |---|---|
-| `app/nobgmcat/` | 프로그램 코드 (`app.py` 창, `jobs.py` 목록·작업, `separator.py` 분리, `denoise.py` 잡음 제거, `media.py` FFmpeg) |
+| `app/nobgmcat/` | 프로그램 코드 (`app.py` 창, `jobs.py` 목록·작업, `editor.py` 편집 탭, `separator.py` 분리, `denoise.py` 잡음 제거, `media.py` FFmpeg) |
 | `app/nobgmcat/models/` | BandIt(Apache 2.0)·TIGER(MIT)·DeepFilterNet3(MIT/Apache 2.0) 모델 코드 — 바꾼 부분은 각 파일 머리말과 `THIRD_PARTY_NOTICES.md` |
-| `app/ui/` | 창 화면 (HTML·CSS·JS, Pretendard 글꼴) |
+| `app/ui/` | 창 화면 (HTML·CSS·JS — `edit.js` 편집 탭, Pretendard 글꼴) |
 | `app/assets/icon/` | 아이콘 (`NoBgmCat.ico`, Mac용 원본 `icon_1024.png`) |
 | `build/build_icons.py` | 아이콘 만들기 (`build/art/nocat-face-source.png` 사용) |
 | `build/installer/` | 설치 파일 (NSIS 스크립트, 설치 도우미 `install.py`, 받을 목록 `manifest.json`) |
