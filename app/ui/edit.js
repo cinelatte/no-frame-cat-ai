@@ -24,6 +24,9 @@
     undo: [], redo: [],
     loading: null, saving: null,
     visible: false,
+    video: null,                  // 영상 모드: {name, stem, ext} — 길이는 그대로, 구간 채우기만
+    fills: [],                    // [{a, b, kind: "bg"|"mute"}] (초)
+    plan: [],                     // editor.py 가 정한 채우기 계획 (배경 소리 위치)
   };
   let LAY = { lens: [], pos: [], ovl: [0, 0], total: 0, xfs: 0 };
   const fine = new Map();         // 확대했을 때 쓰는 자세한 파형: key -> {s0, s1, bucket, mn, mx}
@@ -54,7 +57,7 @@
   const fmtZoom = (z) => "×" + (z < 10 ? (Math.round(z * 10) / 10) : z < 1000 ? Math.round(z) : Math.round(z / 100) * 100);
 
   /* ------------------------------------------------------------ 되돌리기 */
-  const snap = () => ({ clips: S.clips.map((c) => ({ ...c })), xf: S.xf });
+  const snap = () => ({ clips: S.clips.map((c) => ({ ...c })), xf: S.xf, fills: S.fills.map((f) => ({ ...f })) });
   function commit(prev) {
     S.undo.push(prev);
     if (S.undo.length > 300) S.undo.shift();
@@ -63,6 +66,7 @@
   function restore(st) {
     S.clips = st.clips.map((c) => ({ ...c }));
     S.xf = st.xf;
+    if (S.video) { S.fills = (st.fills || []).map((f) => ({ ...f })); syncFills(); }
     $("edXf").value = String(S.xf);
     relayout();
     S.sel = null; S.cur = -1;
@@ -131,6 +135,65 @@
     if (!P.playing) S.ph = a;
     changed(false);
   }
+
+  /* ------------------------------------------------------------ 영상: 구간 채우기 */
+  let warnedNoDonor = false;
+  async function syncFills() {
+    const sr = S.sr;
+    try {
+      S.plan = (await api().ed_set_fills(S.fills.map((f) => ({ a: Math.round(f.a * sr), b: Math.round(f.b * sr), kind: f.kind })))) || [];
+    } catch (e) { S.plan = []; }
+    if (!warnedNoDonor && S.plan.some((p) => p.kind === "bg" && p.donor == null)) {
+      warnedNoDonor = true;
+      ui().toast("배경 소리로 쓸 만한 곳이 없어 그 구간은 무음으로 채웠어요.", true);
+    }
+    draw();
+  }
+  async function addFill(kind) {
+    if (!S.video || !S.sel || S.sel[1] - S.sel[0] < 0.005) return;
+    stopPlay();
+    commit(snap());
+    let [a, b] = S.sel;
+    const out = [];
+    S.fills.forEach((f) => {
+      if (f.b <= a || f.a >= b) { out.push(f); return; }
+      if (f.kind === kind) { a = Math.min(a, f.a); b = Math.max(b, f.b); return; }   // 같은 채우기끼리는 합친다
+      if (f.a < a) out.push({ ...f, b: a });                                           // 다른 채우기는 겹친 부분만 바꾼다
+      if (f.b > b) out.push({ ...f, a: b });
+    });
+    out.push({ a, b, kind });
+    S.fills = out.filter((f) => f.b - f.a >= 0.005).sort((x, y) => x.a - y.a);
+    S.sel = null;
+    await syncFills();
+    changed();
+  }
+  async function removeFill(i) {
+    if (i < 0 || i >= S.fills.length) return;
+    stopPlay();
+    commit(snap());
+    S.fills.splice(i, 1);
+    await syncFills();
+    changed();
+  }
+  function renderFills() {
+    const el = $("edFills");
+    el.innerHTML = S.fills.length ? S.fills.map((f, i) =>
+      `<div class="fchip${f.kind === "mute" ? " mute" : ""}" data-i="${i}" title="누르면 이 구간을 선택해요"><span class="n">${i + 1}</span>${fmtT(f.a)} ~ ${fmtT(f.b)} <em>${f.kind === "mute" ? "무음" : "배경 소리"}</em><button class="rm" type="button" data-rm="${i}" aria-label="채우기 빼기" title="채우기 빼기">×</button></div>`).join("")
+      : `<span class="fills-empty">파형에서 구간을 고른 뒤 오른쪽 버튼을 누르세요</span>`;
+  }
+  $("edFills").addEventListener("click", (e) => {
+    const rm = e.target.closest("[data-rm]");
+    if (rm) { removeFill(Number(rm.dataset.rm)); return; }
+    const c = e.target.closest(".fchip"); if (!c) return;
+    const f = S.fills[Number(c.dataset.i)];
+    S.sel = [f.a, f.b];
+    const [v0, v1] = S.view, span = v1 - v0;
+    if (f.a < v0 || f.b > v1) { if (f.b - f.a < span * 0.9) setView((f.a + f.b) / 2 - span / 2, (f.a + f.b) / 2 + span / 2); else setView(f.a - 0.2, f.b + 0.2); }
+    if (!P.playing) S.ph = f.a;
+    changed(false);
+  });
+  $("edFillBg").onclick = () => addFill("bg");
+  $("edFillMute").onclick = () => addFill("mute");
 
   /* ------------------------------------------------------------ 보기(확대) */
   function setView(v0, v1) {
@@ -284,6 +347,11 @@
         if (xa >= 0 && xa <= W) h += `<div class="join" style="left:${xa.toFixed(1)}px"></div>`;
       }
     });
+    S.fills.forEach((f, i) => {
+      const a = X(f.a), b = X(f.b);
+      if (b < -2 || a > W + 2) return;
+      h += `<div class="fillz${f.kind === "mute" ? " mute" : ""}" style="left:${a.toFixed(1)}px;width:${Math.max(2, b - a).toFixed(1)}px">${b - a > 46 ? `<span>${i + 1} · ${f.kind === "mute" ? "무음" : "배경 소리"}</span>` : ""}</div>`;
+    });
     if (S.sel) {
       const a = X(S.sel[0]), b = X(S.sel[1]);
       if (b >= -10 && a <= W + 10) h += `<div class="sel" style="left:${a.toFixed(1)}px;width:${Math.max(0, b - a).toFixed(1)}px"><b class="l"></b><b class="r"></b></div>`;
@@ -317,6 +385,12 @@
     $("edClear").disabled = !has || !!S.saving;
     $("edSave").disabled = !n || !!S.saving;
     $("edDel").disabled = $("edKeep").disabled = $("edPlaySel").disabled = !S.sel || !n;
+    const vid = !!S.video;
+    $("edDel").hidden = $("edKeep").hidden = $("edSepCut").hidden = vid;
+    $("edChips").hidden = vid; $("edXf").parentElement.hidden = vid;
+    $("edFills").hidden = $("edFillBg").hidden = $("edFillMute").hidden = !vid;
+    $("edClipsLbl").textContent = vid ? "채울 구간" : "조각 순서";
+    $("edFillBg").disabled = $("edFillMute").disabled = !vid || !S.sel || S.sel[1] - S.sel[0] < 0.005 || !!S.saving;
     $("edUndo").disabled = !S.undo.length;
     $("edRedo").disabled = !S.redo.length;
     $("edPlay").disabled = !n;
@@ -325,8 +399,9 @@
     $("edPlaySel").classList.toggle("on", P.playing && P.range);
     $("edPlaySel").textContent = P.playing && P.range ? "멈춤" : "구간 듣기";
     const first = n ? S.src.get(S.clips[0].src) : null;
-    $("edName").textContent = first ? `${first.stem}_edit 으로 저장` : "";
-    $("edName").title = first ? `${first.stem}_edit 으로 저장 (같은 이름이 있으면 _edit_2 처럼 번호를 붙여요)` : "";
+    const sfx = vid ? "_fill" : "_edit";
+    $("edName").textContent = first ? `${first.stem}${sfx} 으로 저장` : "";
+    $("edName").title = first ? `${first.stem}${sfx} 으로 저장 (같은 이름이 있으면 ${sfx}_2 처럼 번호를 붙여요)` : "";
     $("edTotT").textContent = fmtT(total());
     $("edSelT").textContent = S.sel ? `${fmtT(S.sel[0])} ~ ${fmtT(S.sel[1])} (${fmtLen(S.sel[1] - S.sel[0])})` : "없음";
     const [v0, v1] = S.view, T = total();
@@ -339,13 +414,13 @@
     $("edStatus").textContent = st;
     $("edStatus").title = st;
     if (!has) {
-      $("edDropTitle").textContent = S.loading ? "파형을 그리는 중…" : "편집할 MP3·WAV 파일을 여기에 끌어다 놓으세요";
-      $("edDropSub").textContent = S.loading ? `${S.loading.name} ${Math.round(S.loading.progress * 100)}%` : "클릭해서 고를 수도 있어요 · 여러 개를 넣으면 차례대로 이어 붙어요";
+      $("edDropTitle").textContent = S.loading ? "파형을 그리는 중…" : "편집할 MP3·WAV 파일이나 영상을 여기에 끌어다 놓으세요";
+      $("edDropSub").textContent = S.loading ? `${S.loading.name} ${Math.round(S.loading.progress * 100)}%` : "클릭해서 고를 수도 있어요 · 소리는 자르고 이어 붙이고, 영상은 구간을 골라 소리를 채워요";
     }
   }
 
   function changed(chips = true) {
-    if (chips) renderChips();
+    if (chips) { renderChips(); if (S.video) renderFills(); }
     else document.querySelectorAll("#edChips .chip").forEach((el) => el.classList.toggle("cur", Number(el.dataset.k) === S.cur));
     renderChrome();
     draw();
@@ -550,6 +625,11 @@
   /* ------------------------------------------------------------ 저장 */
   function openSaveMenu() {
     const m = $("edSaveMenu"), first = S.src.get(S.clips[0].src);
+    if (S.video) {
+      const ext = S.video.ext.replace(".", "").toUpperCase();
+      m.innerHTML = `<div class="grp"><h5>저장</h5><div class="opts"><button class="btn-sm" data-fmt="video">${ext} (화면 그대로)</button></div></div>` +
+        `<div class="hint">${ui().esc(S.video.stem)}_fill${S.video.ext} 로 같은 폴더에 저장돼요. 같은 이름이 있으면 _fill_2 처럼 번호를 붙여요.<br>화면은 다시 압축하지 않고 소리만 고쳐 넣어요.${S.fills.length ? "" : "<br>채운 구간이 없어서 소리는 그대로예요."}</div>`;
+    } else
     m.innerHTML = `<div class="grp"><h5>저장 형식</h5><div class="opts"><button class="btn-sm" data-fmt="mp3">MP3</button><button class="btn-sm" data-fmt="wav">WAV</button></div></div>` +
       `<div class="hint">첫 조각 파일과 같은 폴더에 ${ui().esc(first.stem)}_edit 로 저장돼요. 같은 이름이 있으면 _edit_2 처럼 번호를 붙여요.<br>MP3 320kbps · WAV ${S.sr / 1000}kHz (첫 파일과 같은 샘플레이트)</div>`;
     m.hidden = false;
@@ -566,32 +646,29 @@
     stopPlay();
     S.saving = { progress: 0 };
     renderChrome();
-    const ok = await api().ed_save(S.clips, LAY.xfs, b.dataset.fmt);
+    const ok = b.dataset.fmt === "video" ? await api().ed_save_video() : await api().ed_save(S.clips, LAY.xfs, b.dataset.fmt);
     if (!ok) { S.saving = null; renderChrome(); ui().toast("지금은 저장할 수 없어요. 잠시 뒤 다시 해 주세요.", true); }
   });
   document.addEventListener("click", (e) => { if (!e.target.closest("#edSaveMenu, #edSave")) $("edSaveMenu").hidden = true; });
 
   /* ------------------------------------------------------------ 모두 비우기 */
-  function confirmBox(msg) {
-    return new Promise((res) => {
-      $("confirmMsg").textContent = msg;
-      $("confirmModal").hidden = false;
-      $("confirmNo").focus();
-      const done = (v) => { $("confirmModal").hidden = true; $("confirmYes").onclick = $("confirmNo").onclick = null; res(v); };
-      $("confirmYes").onclick = () => done(true);
-      $("confirmNo").onclick = () => done(false);
-    });
+  async function confirmBox(msg, yes = "비우기") {
+    return (await ui().ask(msg, [{ k: "no", t: "취소" }, { k: "yes", t: yes, main: true }])) === "yes";
   }
   $("edClear").addEventListener("click", async () => {
     if (!(await confirmBox("편집 중인 소리를 모두 비울까요?\n원본 파일은 그대로 있어요."))) return;
+    await clearAll();
+  });
+  async function clearAll() {
     stopPlay();
     await api().ed_clear();
     S.src.clear(); S.clips = []; S.undo = []; S.redo = []; S.sel = null; S.ph = 0; S.cur = -1; S.loading = null;
     S.sr = S.ch = 0; S.view = [0, 1];
+    S.video = null; S.fills = []; S.plan = []; S.xf = XF_DEFAULT; $("edXf").value = String(S.xf); warnedNoDonor = false;
     fine.clear(); finePending.clear();
     relayout();
     changed();
-  });
+  }
 
   /* ------------------------------------------------------------ 버튼 · 단축키 */
   const pick = () => api().ed_pick();
@@ -616,7 +693,7 @@
     if (tag === "select" || tag === "input") return;
     const k = e.key, ctrl = e.ctrlKey || e.metaKey;
     if (k === " ") { e.preventDefault(); if (S.clips.length) togglePlay(); }
-    else if (k === "Delete" || k === "Backspace") { e.preventDefault(); cut(false); }
+    else if (k === "Delete" || k === "Backspace") { e.preventDefault(); if (!S.video) cut(false); }
     else if (ctrl && (k === "z" || k === "Z")) { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
     else if (ctrl && (k === "y" || k === "Y")) { e.preventDefault(); redo(); }
     else if (k === "Escape") { $("edSaveMenu").hidden = true; if (S.sel) { S.sel = null; changed(false); } }
@@ -632,14 +709,29 @@
     if (firstFile) { S.sr = e.sr; S.ch = e.ch; }
     const wasFull = !S.clips.length || S.view[1] >= total() - 1e-6 && S.view[0] <= 1e-6;
     S.src.set(s.id, s);
-    commit(snap());
+    if (e.video) { S.video = e.video; S.fills = []; S.plan = []; S.xf = 0; S.undo = []; S.redo = []; }
+    else commit(snap());
     S.clips.push({ src: s.id, a: 0, b: s.n });
     relayout();
     if (wasFull) S.view = [0, total()]; else keepView();
     changed();
   }
 
+  async function openItem(item, isVideo) {
+    ui().setTab("edit");
+    if (S.src.size || S.loading) {
+      const msg = isVideo ? "편집 중인 내용을 비우고 이 영상을 열까요?\n영상은 한 번에 하나만 열려요."
+        : S.video ? "편집 중인 영상을 비우고 이 소리를 열까요?" : null;
+      if (msg) {
+        if (!(await confirmBox(msg, "비우고 열기"))) return;
+        await clearAll();
+      }
+    }
+    api().ed_add([item]);
+  }
+
   window.nbcEdit = {
+    openItem,
     shown(v) { S.visible = v; if (!v) { stopPlay(); $("edSaveMenu").hidden = true; } else { renderChrome(); draw(); } },
     onEvent(e) {
       switch (e.type) {

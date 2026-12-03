@@ -34,8 +34,8 @@
 
     <section class="ed" id="ed" hidden>
       <div class="drop" id="edDrop" role="button" tabindex="0" title="클릭해서 파일을 고를 수도 있어요">
-        <div class="drop-title" id="edDropTitle">편집할 MP3·WAV 파일을 여기에 끌어다 놓으세요</div>
-        <div class="drop-sub" id="edDropSub">클릭해서 고를 수도 있어요 · 여러 개를 넣으면 차례대로 이어 붙어요</div>
+        <div class="drop-title" id="edDropTitle">편집할 MP3·WAV 파일이나 영상을 여기에 끌어다 놓으세요</div>
+        <div class="drop-sub" id="edDropSub">클릭해서 고를 수도 있어요 · 소리는 자르고 이어 붙이고, 영상은 구간을 골라 소리를 채워요</div>
       </div>
       <div class="ed-main" id="edMain" hidden>
         <div class="tools">
@@ -44,7 +44,7 @@
           <span class="sep"></span>
           <button class="tb" id="edDel" type="button" title="선택한 구간 지우기 (Delete)" disabled>지우기</button>
           <button class="tb" id="edKeep" type="button" title="선택한 구간만 남기기" disabled>남기기</button>
-          <span class="sep"></span>
+          <span class="sep" id="edSepCut"></span>
           <button class="tb ic" id="edUndo" type="button" title="되돌리기 (Ctrl+Z)" aria-label="되돌리기" disabled><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3 2 6.5 5.5 10M2.5 6.5H10a3.5 3.5 0 0 1 0 7H7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
           <button class="tb ic" id="edRedo" type="button" title="다시 실행 (Ctrl+Y)" aria-label="다시 실행" disabled><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 3 14 6.5 10.5 10M13.5 6.5H6a3.5 3.5 0 0 0 0 7h3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
           <span class="grow"></span>
@@ -63,14 +63,17 @@
           <span class="ed-status" id="edStatus"></span>
         </div>
         <div class="clips">
-          <span class="lbl">조각 순서</span>
+          <span class="lbl" id="edClipsLbl">조각 순서</span>
           <div class="chips" id="edChips" title="끌어서 순서를 바꾸고, 누르면 그 조각을 선택해요"></div>
+          <div class="chips" id="edFills" hidden title="누르면 그 구간을 선택하고, ×를 누르면 채우기를 빼요"></div>
+          <button class="btn-sm fillbtn" id="edFillBg" type="button" hidden disabled title="선택한 구간을 같은 영상의 비슷한 배경 소리로 채우기">배경 소리로 채우기</button>
+          <button class="btn-sm fillbtn" id="edFillMute" type="button" hidden disabled title="선택한 구간을 소리 없이 비우기">무음으로 비우기</button>
           <label class="xf">이음매 겹침
             <select id="edXf"><option value="0">없음</option><option value="0.01">0.01초</option><option value="0.1">0.1초</option><option value="0.5">0.5초</option><option value="1">1초</option></select>
           </label>
         </div>
       </div>
-      <div class="drop-over" aria-hidden="true"><span>놓으면 편집에 이어 붙어요</span></div>
+      <div class="drop-over" aria-hidden="true"><span>놓으면 편집 탭에 열려요</span></div>
     </section>
 
     <footer class="bar" id="edBar" hidden>
@@ -84,6 +87,7 @@
       <button class="btn" id="btnAdd" type="button">파일 추가</button>
       <button class="btn" id="btnFolder" type="button" disabled>결과 폴더 열기</button>
       <span class="set-sum" id="setSum">배경음악만</span>
+      <button class="btn" id="btnSaveAll" type="button" disabled title="들어본 결과를 한꺼번에 원본 옆에 저장">모두 저장</button>
       <button class="btn" id="btnSettings" type="button" aria-haspopup="true">처리 설정</button>
       <button class="btn-main" id="btnStart" type="button" disabled>시작</button>
     </footer>
@@ -136,6 +140,7 @@
 </div>
 
 <script src="app.js"></script>
+<script src="player.js"></script>
 <script src="edit.js"></script>
 </body>
 </html>

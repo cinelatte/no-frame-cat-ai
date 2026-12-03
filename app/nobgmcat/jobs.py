@@ -6,11 +6,13 @@
     q.stop()                      # 지금 처리 중인 영상 중지, 나머지는 대기로 남김
     q.strong(job_id)              # 끝난 영상을 '더 강하게' 다시 처리 (모델을 다시 돌리지 않음, _strong 파일로 따로 저장)
     q.save_audio(job_id, "default"|"strong", "mp3"|"wav")   # 소리 파일 저장 (판단 결과가 남아 있을 때만)
+    q.save(job_id, "default"|"strong"|"both") / q.save_all()   # 결과는 임시 폴더에 만들어 두고, 들어본 뒤 저장할 때 원본 옆으로 옮긴다
     q.remove(job_id)              # 목록에서 빼기 (판단 결과 파일도 지움)
     q.close()                     # 프로그램 종료 시: 중지하고 임시 파일 정리
 """
 import itertools
 import json
+import os
 import shutil
 import threading
 import time
@@ -39,8 +41,11 @@ class Job:
     message: str = ""
     duration: float = 0.0
     size: int = 0
-    output: Optional[str] = None          # 기본값 결과 영상
-    output_strong: Optional[str] = None   # 더 강하게 결과 영상
+    output: Optional[str] = None          # 기본값 결과를 저장할 곳 (원본 옆)
+    output_strong: Optional[str] = None   # 더 강하게 결과를 저장할 곳
+    tmp: Optional[str] = None             # 저장 전: 임시 폴더에 만들어 둔 기본값 결과 (저장하면 None)
+    tmp_strong: Optional[str] = None
+    saving: bool = False
     strong: bool = False                  # 마지막 처리가 '더 강하게'였는지
     output_tags: str = ""                 # 기본값 결과에 적용한 처리 설정 (예: "voice clean loud")
     strong_tags: str = ""                 # 더 강하게 결과에 적용한 처리 설정
@@ -60,11 +65,28 @@ class Job:
         except (OSError, ValueError, KeyError):
             return False
 
+    @property
+    def unsaved(self) -> int:
+        return int(self.tmp is not None) + int(self.tmp_strong is not None)
+
+    def play_path(self, which: str) -> Optional[str]:
+        """들어볼 파일: 저장 전이면 임시 파일, 저장했으면 저장한 파일."""
+        if which == "strong":
+            return self.tmp_strong or self.output_strong
+        if which == "default":
+            return self.tmp or self.output
+        return str(self.path)
+
     def to_dict(self) -> dict:
         can = self.status != RUNNING and self.can_save()
         return {"id": self.id, "name": self.path.name, "path": str(self.path), "status": self.status,
                 "progress": round(self.progress, 4), "message": self.message, "duration": self.duration,
                 "size": self.size, "output": self.output, "output_strong": self.output_strong,
+                "saved": self.output is not None and self.tmp is None,
+                "saved_strong": self.output_strong is not None and self.tmp_strong is None,
+                "unsaved": self.unsaved, "saving": self.saving,
+                "play": self.play_path("default") if self.output else None,
+                "play_strong": self.play_path("strong") if self.output_strong else None,
                 "output_tags": self.output_tags, "strong_tags": self.strong_tags,
                 "is_audio": self.path.suffix.lower() in config.AUDIO_EXTENSIONS,
                 "strong": self.strong, "error_code": self.error_code,
@@ -107,7 +129,8 @@ class JobQueue:
         with self._lock:
             js = list(self.jobs.values())
             return {"total": len(js), "done": sum(j.status == DONE for j in js),
-                    "running": self._current is not None, "waiting": sum(j.status == WAITING for j in js)}
+                    "running": self._current is not None, "waiting": sum(j.status == WAITING for j in js),
+                    "unsaved": sum(j.unsaved > 0 for j in js)}
 
     def list(self):
         with self._lock:
@@ -139,9 +162,17 @@ class JobQueue:
             job = self.jobs.get(job_id)
             if job is None or job_id == self._current or job_id in self._side:
                 return False
+            if job.saving:
+                return False
             self._pending = deque(x for x in self._pending if x[0] != job_id)
             del self.jobs[job_id]
         shutil.rmtree(self._job_dir(job_id), ignore_errors=True)
+        for t in (job.tmp, job.tmp_strong):
+            if t:
+                try:
+                    os.remove(t)
+                except OSError:
+                    pass
         self._emit("removed", job)
         return True
 
@@ -181,9 +212,10 @@ class JobQueue:
             pr = media.probe(job.path)
             cfg = dict(self.settings)
             out = self._out_path(job.path, True, cfg)
-            self._get_engine().render(job.job_dir, pr, config.STRENGTH_STRONG, out, prog, None,
+            tmp = self._tmp_path(job, True, out)
+            self._get_engine().render(job.job_dir, pr, config.STRENGTH_STRONG, tmp, prog, None,
                                       cfg["loud"], cfg["voice"], cfg["denoise"])
-            job.output_strong, job.strong, job.strong_tags = str(out), True, _tags(cfg)
+            job.output_strong, job.tmp_strong, job.strong, job.strong_tags = str(out), str(tmp), True, _tags(cfg)
             job.status, job.progress, job.message = DONE, 1.0, "완료 · 강하게 처리함"
             log.info("strong done %s", out)
         except NoBgmCatError as e:
@@ -247,6 +279,12 @@ class JobQueue:
 
     def _job_dir(self, job_id: int) -> Path:
         return config.cache_dir() / f"job{job_id}"
+
+    @staticmethod
+    def _tmp_path(job: Job, strong: bool, out: Path) -> Path:
+        d = config.cache_dir() / "results"
+        d.mkdir(parents=True, exist_ok=True)
+        return d / f"job{job.id}_{'strong' if strong else 'default'}{out.suffix}"
 
     def _get_engine(self):
         with self._lock:
@@ -317,11 +355,19 @@ class JobQueue:
         else:
             render_prog = prog
         w = config.STRENGTH_STRONG if strong else config.STRENGTH_DEFAULT
-        eng.render(jd, pr, w, out, render_prog, self._cancel, cfg["loud"], cfg["voice"], cfg["denoise"])
+        tmp = self._tmp_path(job, strong, out)
+        eng.render(jd, pr, w, tmp, render_prog, self._cancel, cfg["loud"], cfg["voice"], cfg["denoise"])
         if strong:
-            job.output_strong, job.strong_tags = str(out), _tags(cfg)
+            job.output_strong, job.tmp_strong, job.strong_tags = str(out), str(tmp), _tags(cfg)
         else:
-            job.output, job.output_strong, job.output_tags, job.strong_tags = str(out), None, _tags(cfg), ""
+            for t in (job.tmp_strong,):     # 처음부터 다시 처리하면 지난 '더 강하게' 결과는 버린다
+                if t:
+                    try:
+                        os.remove(t)
+                    except OSError:
+                        pass
+            job.output, job.tmp, job.output_strong, job.tmp_strong = str(out), str(tmp), None, None
+            job.output_tags, job.strong_tags = _tags(cfg), ""
 
     # ----------------------------------------------------------- 소리 저장
     def save_audio(self, job_id: int, which: str, fmt: str) -> bool:
@@ -357,6 +403,68 @@ class JobQueue:
 
         threading.Thread(target=work, name="audio", daemon=True).start()
         return True
+
+    # ----------------------------------------------------------- 결과 저장 (들어본 뒤)
+    def unsaved_count(self) -> int:
+        with self._lock:
+            return sum(j.unsaved > 0 for j in self.jobs.values())
+
+    def save(self, job_id: int, which: str = "both", wait: bool = False) -> bool:
+        """임시 폴더의 결과를 원본 옆(output 경로)으로 옮긴다. 결과는 saved / save_error 알림으로 온다."""
+        with self._lock:
+            j = self.jobs.get(job_id)
+            if j is None or j.saving or j.status == RUNNING or which not in ("default", "strong", "both"):
+                return False
+            todo = [(k, getattr(j, a), getattr(j, o)) for k, a, o in (("default", "tmp", "output"), ("strong", "tmp_strong", "output_strong"))
+                    if (which in (k, "both")) and getattr(j, a)]
+            if not todo:
+                return False
+            j.saving = True
+        self._emit("updated", j)
+
+        def work():
+            err = None
+            for k, src, dst in todo:
+                try:
+                    tmp = dst + ".partial"
+                    shutil.copyfile(src, tmp) if Path(src).drive.lower() != Path(dst).drive.lower() else shutil.move(src, tmp)
+                    os.replace(tmp, dst)
+                    try:
+                        os.remove(src)
+                    except OSError:
+                        pass
+                    with self._lock:
+                        setattr(j, "tmp" if k == "default" else "tmp_strong", None)
+                    log.info("saved %s", dst)
+                except PermissionError as e:
+                    log.error("save failed %s: %s", dst, e)
+                    err = "파일을 저장하지 못했어요. 같은 이름의 파일이 다른 프로그램에서 열려 있는지 확인해 주세요."
+                except OSError as e:
+                    log.error("save failed %s: %s", dst, e)
+                    err = "파일을 저장하지 못했어요. 폴더에 쓰기 권한이 있는지, 저장 공간이 충분한지 확인해 주세요."
+                finally:
+                    try:
+                        if os.path.exists(dst + ".partial"):
+                            os.remove(dst + ".partial")
+                    except OSError:
+                        pass
+            with self._lock:
+                j.saving = False
+            if err:
+                self._emit_extra("save_error", j, {"message": err})
+            else:
+                self._emit_extra("saved", j, {"paths": [d for _, _, d in todo]})
+
+        if wait:
+            work()
+        else:
+            threading.Thread(target=work, name="save", daemon=True).start()
+        return True
+
+    def save_all(self, wait: bool = False) -> int:
+        with self._lock:
+            ids = [j.id for j in self.jobs.values() if j.unsaved and not j.saving and j.status != RUNNING]
+        return sum(self.save(i, "both", wait) for i in ids)
 
     def _emit_extra(self, kind: str, job: Job, extra: dict):
         try:

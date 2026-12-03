@@ -55,6 +55,8 @@ class Api:
         self._window = None
         self._on_event = on_event
         self._ed = None
+        self._ls = None
+        self.force_close = False
 
     def _editor(self):
         if self._ed is None:
@@ -111,7 +113,48 @@ class Api:
         if not j:
             return False
         path = j["output_strong"] if which == "strong" and j["output_strong"] else j["output"]
+        if path and not os.path.exists(path):      # 아직 저장 전이면 원본 폴더를 연다
+            path = j["path"]
         return reveal_in_folder(path) if path else False
+
+    # ------------------------------------------------ 결과 저장 (들어본 뒤)
+    def save(self, job_id, which="both"):
+        return self._q.save(int(job_id), which)
+
+    def save_all(self):
+        return self._q.save_all()
+
+    def close_app(self, save_first=False):
+        """저장하지 않은 결과가 있을 때 닫기 확인 창에서 고른 대로 닫는다."""
+        if save_first:
+            self._q.stop()
+            self._q.save_all(wait=True)
+        self.force_close = True
+        if self._window is not None:
+            threading.Thread(target=self._window.destroy, daemon=True).start()
+        return True
+
+    # ------------------------------------------------ 듣기
+    def _listener(self):
+        if self._ls is None:
+            from .editor import Listener      # numpy 를 불러오므로 처음 쓸 때만
+            self._ls = Listener()
+        return self._ls
+
+    def listen_open(self, job_id):
+        job = self._q.jobs.get(int(job_id))
+        if job is None:
+            return None
+        paths = {"orig": str(job.path), "default": job.play_path("default") if job.output else None,
+                 "strong": job.play_path("strong") if job.output_strong else None}
+        try:
+            return self._listener().open(job.id, paths)
+        except Exception as e:
+            log.exception("listen open failed")
+            return {"error": getattr(e, "message", "소리를 불러오지 못했어요.")}
+
+    def listen_audio(self, job_id, which, start, n):
+        return self._listener().audio(int(job_id), which, start, n)
 
     def reveal(self, path):
         return reveal_in_folder(path)
@@ -139,6 +182,12 @@ class Api:
     def ed_save(self, clips, xf, fmt):
         return self._editor().save(clips, xf, fmt)
 
+    def ed_set_fills(self, fills):
+        return self._editor().set_fills(fills)
+
+    def ed_save_video(self):
+        return self._editor().save_video()
+
     def ed_clear(self):
         return self._editor().clear() if self._ed is not None else True
 
@@ -153,9 +202,9 @@ class Api:
         d = devmod.describe()
         gpu = d.get("gpu") and f'{d["gpu"]} ({d["gpu_memory_gb"]}GB)' or ("Apple 칩" if d.get("mps") else "찾지 못함")
         return {"rows": [["버전", config.APP_VERSION], ["그래픽카드", gpu], ["프로그램 폴더", str(config.app_dir())],
-                         ["결과 저장", "원본과 같은 폴더 · 원본이름_NoBgmCat (+ _strong _voice _clean _loud)"],
+                         ["결과 저장", "들어본 뒤 '저장'을 누르면 원본과 같은 폴더에 · 원본이름_NoBgmCat (+ _strong _voice _clean _loud)"],
                          ["처리 설정", "대사만 남기기 _voice · 녹음 잡음 제거 _clean · 원래 음량으로 키우기 _loud (최대 +12dB)"],
-                         ["편집 저장", "첫 조각 파일과 같은 폴더 · 원본이름_edit (MP3 320kbps · WAV)"]],
+                         ["편집 저장", "소리: 첫 조각 파일과 같은 폴더 · 원본이름_edit (MP3 320kbps · WAV) / 영상: 원본이름_fill (화면 그대로)"]],
                 "notices": NOTICES}
 
 
@@ -184,6 +233,15 @@ def main():
     api._set_window(window)
 
     def on_closing():
+        if api.force_close:
+            threading.Thread(target=queue.close, daemon=True).start()
+            return True
+        n = queue.unsaved_count()
+        if n:     # 화면에서 '취소 / 저장하지 않고 닫기 / 모두 저장하고 닫기' 를 고르게 한다
+            # closing 은 창(UI) 스레드에서 불리므로 여기서 evaluate_js 를 부르면 멈춘다 → 다른 스레드에서 보낸다
+            ev = {"type": "confirm_close", "count": n, "running": queue.summary()["running"]}
+            threading.Thread(target=push, args=(ev,), daemon=True).start()
+            return False
         if queue.summary()["running"]:
             ok = window.create_confirmation_dialog(config.APP_NAME, "처리 중인 영상이 있어요. 중지하고 닫을까요?")
             if not ok:

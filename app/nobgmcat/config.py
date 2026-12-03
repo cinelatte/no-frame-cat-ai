@@ -14,7 +14,7 @@ from pathlib import Path
 
 APP_NAME = "NO BGM CAT"
 APP_FOLDER_NAME = "NoBgmCat"
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.4.0"
 
 OUTPUT_SUFFIX = "_NoBgmCat"
 STRONG_SUFFIX = "_strong"
@@ -38,8 +38,8 @@ SUPPORTED_EXTENSIONS = VIDEO_EXTENSIONS + AUDIO_EXTENSIONS
 # 창이 아예 열리지 않음). build/check_app.py 가 설치 파일을 만들기 전에 검사한다.
 FILE_DIALOG_TYPES = ("영상과 소리 파일 (" + ";".join("*" + e for e in SUPPORTED_EXTENSIONS) + ")", "모든 파일 (*.*)")
 
-# 편집 탭: MP3·WAV 만 연다. 저장 이름은 원본이름_edit (같은 이름이 있으면 _edit_2, _edit_3 …)
-EDIT_DIALOG_TYPES = ("소리 파일 (" + ";".join("*" + e for e in AUDIO_EXTENSIONS) + ")", "모든 파일 (*.*)")
+# 편집 탭: MP3·WAV 는 자르고 이어 붙여 원본이름_edit, 영상은 구간 채우기만 해서 원본이름_fill (같은 이름이 있으면 _2, _3 …)
+EDIT_DIALOG_TYPES = ("소리와 영상 파일 (" + ";".join("*" + e for e in AUDIO_EXTENSIONS + VIDEO_EXTENSIONS) + ")", "모든 파일 (*.*)")
 EDIT_SUFFIX = "_edit"
 EDIT_CROSSFADES = (0.0, 0.01, 0.1, 0.5, 1.0)   # 이음매 겹침(초) 고르기
 EDIT_DEFAULT_CROSSFADE = 0.01
