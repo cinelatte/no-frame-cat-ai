@@ -5,7 +5,7 @@ from pathlib import Path
 
 APP_NAME = "NO FRAME CAT"
 APP_FOLDER_NAME = "NoFrameCat"
-APP_VERSION = "0.1.5"
+APP_VERSION = "0.1.6"
 APP_SUB = "영상 이어 붙이기와 컬러 수정"
 
 MAX_VIDEOS = 4

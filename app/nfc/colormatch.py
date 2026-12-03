@@ -6,7 +6,9 @@
 2. 장면끼리 같은 물체의 같은 점을 찾아 짝짓는다 (SIFT 특징점 + 두 시점 기하 검사).
    짝지은 점 주변의 색을 모아 "맞출 컷 색 -> 기준 컷 색" 변환을 만든다 (이음매 색감 맞춤과 같은
    색 곡선 + 색별 보정, 자료가 성긴 만큼 더 조심스럽게).
-3. 짝지은 점이 모자라면 (공통 물체가 거의 안 보이면) 두 컷 전체의 밝기·색 분포를 맞추는 방식으로 바꾼다.
+   짝이 조금뿐이면(구도가 많이 다른 숏끼리 등) 채널별 밝기·대비만 맞추고, 그것도 실제로 색 차이를 줄이지 못하면
+   (짝지은 점의 절반으로 만든 변환을 나머지 절반으로 검사) 바꾸지 않는다.
+3. 짝지은 점이 거의 없으면 (공통 물체가 안 보이면) 두 컷 전체의 밝기·색 분포를 맞추는 방식으로 바꾼다.
 
 강도(0~1)는 원본과 맞춘 결과를 섞는 비율이다.
 """
@@ -22,7 +24,9 @@ from .io import Cancelled, FrameSource, VideoError, Writer, output_path, run
 
 SAMPLES = 8            # 컷마다 뽑는 장면 수
 WIDTH = 640            # 짝짓기용 축소 폭
-MIN_PAIRS = 300        # 이보다 적게 짝지어지면 분포 맞춤으로
+MIN_PAIRS = 300        # 이만큼 짝지어지면 색 곡선 + 색별 보정
+MIN_LINEAR = 30        # 이만큼이면 채널별 밝기·대비만, 이보다 적으면 분포 맞춤
+LINEAR_GAIN = 0.15     # 검사에서 색 차이(ΔE)가 이만큼은 줄어야 적용
 PATCH = 7              # 점 주변 색을 볼 칸 크기
 MAX_STD = 18.0         # 점 주변이 이보다 얼룩덜룩하면 (경계선 위) 쓰지 않음
 SUFFIX = "ColorMatch"
@@ -115,16 +119,55 @@ def _dist_curves(tgt_frames, ref_frames):
     return np.stack(luts)
 
 
+def _linear_luts(tv, rv):
+    """채널마다 y = g*x + o (튀는 점 20% 는 빼고 두 번 맞춤). 기울기는 0.8~1.25 로 제한."""
+    v = np.arange(256, dtype=np.float32)
+    luts = []
+    for c in range(3):
+        x, y = tv[:, c].astype(np.float64), rv[:, c].astype(np.float64)
+        keep = np.ones(len(x), bool)
+        for _ in range(2):
+            g, o = np.polyfit(x[keep], y[keep], 1)
+            g = float(np.clip(g, 0.8, 1.25))
+            o = float(np.median(y[keep] - g * x[keep]))
+            r = np.abs(y - (g * x + o))
+            keep = r <= np.percentile(r, 80)
+        luts.append(np.clip(g * v + o, 0, 255).astype(np.float32))
+    return np.stack(luts)
+
+
+def _apply_luts(vals, luts):
+    return G._apply_curves_f(vals, luts)
+
+
+def _linear_checked(tv, rv):
+    """절반으로 맞추고 나머지 절반으로 검사해서, 색 차이가 실제로 줄어들 때만 채널별 변환을 돌려준다."""
+    idx = np.random.default_rng(0).permutation(len(tv))
+    h = len(idx) // 2
+    gain = 0.0
+    for tr, te in ((idx[:h], idx[h:]), (idx[h:], idx[:h])):
+        l = _linear_luts(tv[tr], rv[tr])
+        gain += G.delta_e(tv[te], rv[te]) - G.delta_e(_apply_luts(tv[te], l), rv[te])
+    gain /= 2
+    return (_linear_luts(tv, rv) if gain >= LINEAR_GAIN else None), round(float(gain), 2)
+
+
 class ColorMatch:
     """맞출 컷 -> 기준 컷 색감 변환. info 에 방식과 짝 수, 맞추기 전후 색 차이(ΔE)를 담는다."""
 
     def __init__(self, ref_frames, tgt_frames, cancel=None):
         tv, rv = pairs(ref_frames, tgt_frames, cancel)
         self.info = {"pairs": int(len(tv))}
+        ident = np.tile(np.arange(256, dtype=np.float32), (3, 1))
         if len(tv) >= MIN_PAIRS:
             self.info["method"] = "pairs"
             self.luts = G._fit_curves(tv, rv, bins=16, min_n=12)
             self.grid = G._fit_grid(tv, rv, self.luts, lam=60.0)
+        elif len(tv) >= MIN_LINEAR:
+            luts, gain = _linear_checked(tv, rv)
+            self.info.update(method="linear" if luts is not None else "none", check_gain=gain)
+            self.luts = luts if luts is not None else ident
+            self.grid = np.zeros((G.N3, G.N3, G.N3, 3), np.float32)
         else:
             self.info["method"] = "distribution"
             self.luts = _dist_curves(tgt_frames, ref_frames)

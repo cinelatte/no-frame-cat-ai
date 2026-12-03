@@ -8,16 +8,24 @@
     out, info = job.render([seams[0][0], seams[1][0]],
                            options=[{"align": True, "morph": True}, {"align": False, "morph": True}])
 
+후보의 종류 (후보의 "kind"):
+  "cut"     : 보통 후보. 앞 영상 a 번까지, 뒤 영상 b+1 번부터 쓰고 이음매 앞뒤를 보간한다.
+  "overlap" : 멈춘 구간 겹치기. 앞 영상 끝과 뒤 영상 앞이 둘 다 멈춰 있을 때, 그 구간끼리 겹쳐서
+              긴 보간(기본 최대 1초)으로 생김새·크기·밝기 차이를 서서히 넘긴다. 두 영상 모두 자르지 않는다.
+  "hardcut" : 그대로 잇기. 서로 다른 숏이면 자르기·위치 맞춤·보간 없이 붙이고, 색감만 앞 영상에 맞춘다.
+options 에는 "morph_len"(보간 길이 초: 0.25 / 0.5 / 1.0)도 줄 수 있다.
+
 자르기: Job(paths, trims=[None, {"start": 0.5, "end": 9.0, "cuts": [[3.0, 3.5]]}, ...]) 처럼 영상마다
 쓸 부분을 주면, 자른 결과를 하나의 영상처럼 다룬다 (이음매도 자른 결과에서 찾는다).
 """
 import os
 import uuid
 
-from . import candidates, morph
+from . import candidates, cutkind, morph
+from . import colormatch
 from .io import Cancelled, FrameSource, VideoError, Writer, output_path, run
 from . import io as _io
-from .seam import make_plan
+from .seam import SeamPlan, make_plan
 from .trim import Trimmed
 
 SEARCH_SEC = 2.0      # 이음매 후보를 찾는 범위 (앞 영상 끝 / 뒤 영상 앞)
@@ -27,6 +35,28 @@ HALF_SEC = 0.1        # 보간 구간의 절반 (30fps 에서 3프레임 -> 6프
 AUDIO_FADE = 0.03     # 이음매에서 소리를 겹치는 길이(초)
 CUT_FADE = 0.01       # 중간을 잘라낸 자리에서 소리를 겹치는 길이(초) — "틱" 소리 방지
 SUFFIX = "NoFrameCat"
+MORPH_LENS = (0.25, 0.5, 1.0)   # 고를 수 있는 보간 길이(초)
+CUT_MORPH = 0.25      # 보통 후보의 기본 보간 길이
+OVERLAP_MAX = 1.0     # 멈춘 구간 겹치기의 최대(기본) 보간 길이
+OVERLAP_MIN = 0.25    # 두 영상 모두 이만큼은 멈춰 있어야 겹치기 후보를 만든다
+OVERLAP_SPILL = 0.25  # 멈춘 구간 뒤 움직임이 막 시작되는 부분도 이만큼은 겹치기에 넣을 수 있다
+
+
+class _Sampler:
+    """colormatch.sample 에 넘길 수 있게 get 함수를 영상처럼 감싼 것."""
+
+    def __init__(self, get, n):
+        self.get, self.n, self.last = get, n, n - 1
+
+
+class _CMGrade:
+    """색감만 맞추기(ColorMatch)를 이음매 색감 맞춤(Grade) 자리에 쓰기 위한 것."""
+
+    def __init__(self, cm):
+        self.cm, self.info = cm, cm.info
+
+    def apply(self, frame, k=0):
+        return self.cm.apply(frame, 1.0)
 
 
 def _sub(progress, lo, hi, label):
@@ -55,6 +85,8 @@ class Job:
         self.search = max(2, round(f * SEARCH_SEC))
         self.min_keep = max(2, round(f * MIN_KEEP_SEC))
         self.candidates = [None] * (len(paths) - 1)
+        self.kinds = [None] * (len(paths) - 1)       # 이음매마다 {"hardcut": bool, ...}
+        self._cm_cache = {}
         self._ranges = [self._range(k) for k in range(len(paths) - 1)]
 
     # ---------- 탐색 범위 ----------
@@ -86,16 +118,101 @@ class Job:
         m = len(self._ranges)
         for k, (a_lo, a_hi, b_hi) in enumerate(self._ranges):
             cb = _sub(progress, k / m, (k + 1) / m, f"이음매 {k + 1} 후보 찾는 중")
-            cands = candidates.find(self.sources[k], self.sources[k + 1], a_lo, a_hi, b_hi, progress=cb,
-                                    cancel=cancel)
+            A, B = self.sources[k], self.sources[k + 1]
+            cands = candidates.find(A, B, a_lo, a_hi, b_hi, progress=cb, cancel=cancel)
             for c in cands:
+                c["kind"] = "cut"
                 c["seam"] = k
-                c["cut_a_sec"] = round((self.sources[k].last - c["a"]) / float(self.fps), 2)
+                c["cut_a_sec"] = round((A.last - c["a"]) / float(self.fps), 2)
                 c["cut_b_sec"] = round((c["b"] + 1) / float(self.fps), 2)
+            if cancel is not None and cancel.is_set():
+                raise Cancelled()
+            kind = {"hardcut": False}
+            if not cands or cands[0]["score"] >= candidates.FAIR:
+                hard, detail = cutkind.is_hardcut(A, B, cands[0] if cands else {"a": A.last, "b": -1})
+                kind.update(hardcut=hard, hardcut_check=detail)
+            if kind["hardcut"]:
+                cands.insert(0, {"kind": "hardcut", "seam": k, "a": A.last, "b": -1, "score": None,
+                                 "grade": "하드컷", "cut_a_sec": 0.0, "cut_b_sec": 0.0})
+            else:
+                ov = self._overlap(k)
+                kind["still"] = ov["still"]
+                if ov["lmax"]:
+                    cands.insert(0, {"kind": "overlap", "seam": k, "lmax": ov["lmax"],
+                                     "lmax_sec": round(ov["lmax"] / float(self.fps), 2),
+                                     "score": None, "grade": "멈춘 구간", "cut_a_sec": 0.0, "cut_b_sec": 0.0,
+                                     **self._overlap_ab(k, ov["lmax"])})
+            self.kinds[k] = kind
             self.candidates[k] = cands
         if progress:
             progress("후보 찾기 완료", 1.0)
         return self.candidates
+
+    # ---------- 이음매 종류 ----------
+    def _overlap(self, k):
+        """멈춘 구간 겹치기에 쓸 수 있는 최대 프레임 수 (못 쓰면 0)."""
+        A, B = self.sources[k], self.sources[k + 1]
+        f = float(self.fps)
+        mx = max(2, round(f * OVERLAP_MAX))
+        spill = round(f * OVERLAP_SPILL)
+        # 가운데 영상은 앞뒤 이음매가 서로 침범하지 않게 길이의 절반까지만
+        room_a = A.n if k == 0 else A.n // 2
+        room_b = B.n if k + 1 == len(self.sources) - 1 else B.n // 2
+        sa = cutkind.still_tail(A, mx + spill)
+        sb = cutkind.still_head(B, mx + spill)
+        still = {"a_sec": round(sa / f, 2), "b_sec": round(sb / f, 2)}
+        if min(sa, sb) < round(f * OVERLAP_MIN):
+            return {"lmax": 0, "still": still}
+        lmax = min(mx, min(sa, sb) + spill, room_a - 1, room_b - 1)
+        return {"lmax": max(0, lmax), "still": still}
+
+    def _overlap_ab(self, k, L):
+        """L 프레임 겹치기의 a, b. 보간 구간은 d = -c .. L-1-c (앞 영상 끝 L장과 뒤 영상 처음 L장)."""
+        A = self.sources[k]
+        c = L // 2
+        return {"a": A.last - L + 1 + c, "b": c}
+
+    def morph_len(self, c, o):
+        """이 후보에 실제로 쓸 보간 길이(프레임)."""
+        f = float(self.fps)
+        sec = (o or {}).get("morph_len") or (OVERLAP_MAX if c.get("kind") == "overlap" else CUT_MORPH)
+        n = max(2, round(f * float(sec)))
+        if c.get("kind") == "overlap":
+            n = min(n, c["lmax"])
+        return n
+
+    def _make(self, k, c, o, get_a, get_b, method):
+        """후보 c 와 선택 o 로 이음매 k 의 계획을 세운다. get_a 는 결과에 나가는 모습의 앞 영상 프레임."""
+        A, B = self.sources[k], self.sources[k + 1]
+        kind = c.get("kind", "cut")
+        if kind == "hardcut":
+            p = SeamPlan(A.last, -1, A.last, B.last, method=method)
+            p.info["kind"] = "hardcut"
+            if o["color"]:
+                # 앞 영상이 원본 그대로일 때(첫 이음매, 미리보기)만 기억해 두고 다시 쓴다
+                raw = k == 0 or getattr(get_a, "__self__", None) is A
+                cm = self._cm_cache.get(k) if raw else None
+                if cm is None:
+                    cm = colormatch.ColorMatch(colormatch.sample(_Sampler(get_a, A.n)), colormatch.sample(B))
+                    if raw:
+                        self._cm_cache[k] = cm
+                p.grade = _CMGrade(cm)
+                p.info["grade"] = cm.info
+            return p
+        L = self.morph_len(c, o)
+        if kind == "overlap":
+            ab = self._overlap_ab(k, L)
+            p = make_plan(get_a, get_b, ab["a"], ab["b"], A.last, B.last, do_color=o["color"], do_align=False,
+                          do_morph=False, fade=self.fade, method=method)
+            cc = L // 2
+            p.window, p.ease = (-cc, L - 1 - cc), True
+            p.info.update(kind="overlap", morph_window=list(p.window), overlap_frames=L,
+                          morph_method=method if (method != "rife" or morph.rife_ready()) else "opencv")
+            return p
+        p = make_plan(get_a, get_b, c["a"], c["b"], A.last, B.last, do_color=o["color"], do_align=o["align"],
+                      do_morph=o["morph"], fade=self.fade, half=max(1, L // 2), method=method)
+        p.info["kind"] = "cut"
+        return p
 
     # ---------- 2. 계획 ----------
     def _plans(self, choices, options, method):
@@ -108,13 +225,15 @@ class Job:
         for k, c in enumerate(choices):
             A, B = self.sources[k], self.sources[k + 1]
             start = plans[k - 1].b + 1 if k > 0 else 0
-            if not (start < c["a"] <= A.last and 0 <= c["b"] < B.last):
-                raise VideoError(f"이음매 {k + 1} 의 지점이 영상 범위를 벗어났습니다.")
             o = {"color": True, "align": True, "morph": True}
             o.update((options or [{}] * len(choices))[k] or {})
-            plans.append(make_plan(lambda n, k=k: proc(k, n), B.get, c["a"], c["b"], A.last, B.last,
-                                   do_color=o["color"], do_align=o["align"], do_morph=o["morph"],
-                                   fade=self.fade, half=self.half, method=method))
+            p = self._make(k, c, o, lambda n, k=k: proc(k, n), B.get, method)
+            lo_b = -1 if c.get("kind") == "hardcut" else 0
+            if not (start < p.a <= A.last and lo_b <= p.b < B.last):
+                raise VideoError(f"이음매 {k + 1} 의 지점이 영상 범위를 벗어났습니다.")
+            if p.window and start > p.a + p.window[0]:
+                raise VideoError(f"이음매 {k + 1} 의 보간 구간이 앞 이음매와 겹칩니다. 보간 길이를 줄여 주세요.")
+            plans.append(p)
         return plans, proc
 
     @staticmethod
@@ -192,12 +311,12 @@ class Job:
         s = max(1, round(float(self.fps) * seconds))
         o = {"color": True, "align": True, "morph": True}
         o.update(option or {})
-        plan = make_plan(A.get, B.get, cand["a"], cand["b"], A.last, B.last,
-                         do_color=o["color"], do_align=o["align"], do_morph=o["morph"],
-                         fade=self.fade, half=self.half, method=method)
+        plan = self._make(k, cand, o, A.get, B.get, method)
         proc = lambda kk, n: A.get(n) if kk == 0 else plan.correct_b(B.get(n), n)
-        f0, f1 = max(0, cand["a"] - s + 1), cand["a"]
-        g0, g1 = cand["b"] + 1, min(B.last, cand["b"] + s)
+        if plan.window:                       # 보간이 길면 미리보기도 그만큼 길게
+            s = max(s, plan.window[1] - plan.window[0] + 1 + round(float(self.fps) * 0.5))
+        f0, f1 = max(0, plan.a - s + 1), plan.a
+        g0, g1 = plan.b + 1, min(B.last, plan.b + s)
         out = []
         for kk, lo, hi in ((0, f0, f1), (1, g0, g1)):
             for n in range(lo, hi + 1):

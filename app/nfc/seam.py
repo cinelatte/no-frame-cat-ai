@@ -28,6 +28,7 @@ class SeamPlan:
     amt: np.ndarray = None         # amt[k]: 뒤 영상 b+k 번에 적용할 위치 맞춤 양
     window: tuple = None           # 보간 구간 (d0, d1)
     method: str = "rife"
+    ease: bool = False             # 보간 비율을 부드러운 곡선으로 (긴 보간)
     info: dict = field(default_factory=dict)
 
     def correct_b(self, frame, m):
@@ -51,7 +52,8 @@ class SeamPlan:
             return None
         d0, d1 = self.window
         if d0 <= d <= d1:
-            return (d - d0 + 1) / (d1 - d0 + 2)
+            x = (d - d0 + 1) / (d1 - d0 + 2)
+            return x * x * (3 - 2 * x) if self.ease else x
         return None
 
 

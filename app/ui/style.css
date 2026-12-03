@@ -162,7 +162,7 @@ button:disabled { cursor: default; }
 .grade.g1 { background: var(--red); color: #fff; }
 .grade.g2 { background: var(--red-soft); color: var(--red); }
 .grade.g3 { background: #eee; color: var(--sub); }
-.opts { margin-top: 10px; display: flex; gap: 22px; }
+.opts { margin-top: 10px; display: flex; align-items: center; gap: 22px; }
 .chk { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink); cursor: pointer; white-space: nowrap; }
 .chk input { position: absolute; opacity: 0; width: 0; height: 0; }
 .chk .box { width: 18px; height: 18px; border: 1.5px solid var(--red); background: #fff; flex: none; position: relative; }
@@ -247,3 +247,14 @@ input[type=range]:disabled::-webkit-slider-thumb { background: var(--red-dim); }
 .tr-cuts .x { width: 32px; height: 32px; }
 .tr-sum { margin-top: auto; padding-top: 12px; font-size: 13px; line-height: 1.6; color: var(--ink); }
 .tr-sum b { color: var(--red); font-weight: 600; }
+
+/* 이음매 종류·보간 길이 */
+.hc-tag { margin-left: auto; font-size: 13px; font-weight: 600; color: #fff; background: var(--ink); padding: 3px 8px; white-space: nowrap; }
+.lens { display: flex; align-items: center; margin-left: auto; }
+.len-label { font-size: 14px; font-weight: 600; margin-right: 8px; white-space: nowrap; }
+.lens button { height: 32px; padding: 0 9px; border: 1.5px solid var(--red); background: #fff; color: var(--red); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.lens button + button { border-left: 0; }
+.lens button.on { background: var(--red); color: #fff; }
+.lens button:disabled { border-color: var(--red-dim); color: var(--red-dim); }
+.lens button.on:disabled { background: var(--red-dim); color: #fff; }
+.len-note { margin-left: 8px; font-size: 12px; color: var(--sub); white-space: nowrap; }

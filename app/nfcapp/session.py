@@ -33,7 +33,7 @@ import numpy as np
 from nfc import colormatch, extras, morph
 from nfc import io as nio
 from nfc import trim as ntrim
-from nfc.engine import Job
+from nfc.engine import CUT_MORPH, MORPH_LENS, OVERLAP_MAX, Job
 from nfc.io import Cancelled, VideoError
 
 from . import config
@@ -116,7 +116,8 @@ class Session:
         for k, s in enumerate(self.seams):
             a, b = self.videos[k], self.videos[k + 1]
             out.append({"index": k, "from": a["name"], "to": b["name"], "chosen": s["chosen"],
-                        "color": s["color"], "align": s["align"], "morph": s["morph"], "cands": s["cands"]})
+                        "color": s["color"], "align": s["align"], "morph": s["morph"],
+                        "morph_len": s["morph_len"], "hardcut": s.get("hardcut", False), "cands": s["cands"]})
         return out
 
     def _emit(self, kind, **extra):
@@ -229,7 +230,11 @@ class Session:
             seams = job.analyze(progress=self._progress, cancel=self._cancel)
             with self._lock:
                 self.job = job
-                self.seams = [{"cands": c, "chosen": 0, "color": True, "align": True, "morph": True} for c in seams]
+                self.seams = [{"cands": c, "chosen": 0, "color": True, "align": True, "morph": True,
+                               "morph_len": self._default_len(c[0]) if c else CUT_MORPH,
+                               "hardcut": bool((job.kinds[k] or {}).get("hardcut"))}
+                              for k, c in enumerate(seams)]
+            log.info("seam kinds %s", job.kinds)
             log.info("analyze %.1fs %s", time.time() - t, [[(c["a"], c["b"], c["score"]) for c in s] for s in seams])
             self._finish(None)
         except Cancelled:
@@ -257,14 +262,24 @@ class Session:
             if not 0 <= idx < len(s["cands"]):
                 return False
             s["chosen"] = idx
+            s["morph_len"] = self._default_len(s["cands"][idx])
         self._emit("seams")
         return True
 
+    @staticmethod
+    def _default_len(c):
+        return OVERLAP_MAX if c.get("kind") == "overlap" else CUT_MORPH
+
     def set_option(self, seam, key, value):
         with self._lock:
-            if self.seams is None or key not in ("color", "align", "morph") or self.busy == "render":
+            if self.seams is None or key not in ("color", "align", "morph", "morph_len") or self.busy == "render":
                 return False
-            self.seams[seam][key] = bool(value)
+            if key == "morph_len":
+                if float(value) not in MORPH_LENS:
+                    return False
+                self.seams[seam][key] = float(value)
+            else:
+                self.seams[seam][key] = bool(value)
         self._emit("seams")
         return True
 
@@ -275,7 +290,7 @@ class Session:
                 return None
             s = self.seams[seam]
             cand = s["cands"][idx]
-            opt = {"color": s["color"], "align": s["align"], "morph": s["morph"]}
+            opt = {"color": s["color"], "align": s["align"], "morph": s["morph"], "morph_len": s["morph_len"]}
             job = self.job
         with self._preview_lock:
             try:
@@ -297,7 +312,8 @@ class Session:
             self.busy, self.progress, self.message = "render", 0.0, "준비 중"
             self._cancel.clear()
             choices = [s["cands"][s["chosen"]] for s in self.seams]
-            options = [{"color": s["color"], "align": s["align"], "morph": s["morph"]} for s in self.seams]
+            options = [{"color": s["color"], "align": s["align"], "morph": s["morph"], "morph_len": s["morph_len"]}
+                       for s in self.seams]
             job = self.job
         threading.Thread(target=self._render, args=(job, choices, options), daemon=True, name="render").start()
         self._emit("busy")

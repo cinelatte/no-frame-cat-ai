@@ -81,7 +81,8 @@ class Api:
         return self._s.choose(int(seam), int(idx))
 
     def set_option(self, seam, key, value):
-        return self._s.set_option(int(seam), str(key), bool(value))
+        key = str(key)
+        return self._s.set_option(int(seam), key, float(value) if key == "morph_len" else bool(value))
 
     def preview(self, seam, idx):
         return self._s.preview(int(seam), int(idx))
@@ -140,6 +141,7 @@ class Api:
                          ["프로그램 폴더", str(config.app_dir())],
                          ["색감 맞춤", "3D 색 지도 (이음매에서 만들어 뒤 영상 전체에 적용)"],
                          ["결과 저장", "첫 번째 영상과 같은 폴더 · 첫영상이름_NoFrameCat"],
+                         ["이음매 종류", "멈춘 구간 겹치기(보간 최대 1초) · 하드컷은 그대로 잇기 + 색감만 맞춤"],
                          ["자르기", "1프레임 단위 · 앞·끝과 중간 여러 구간 (원본은 그대로)"],
                          ["색감만 맞추기", "원본과 같은 폴더 · 원본이름_ColorMatch (기준 컷은 저장하지 않음)"],
                          ["마지막 프레임", "원본과 같은 폴더 · 원본이름_lastframe.png"],

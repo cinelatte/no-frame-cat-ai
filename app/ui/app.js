@@ -114,27 +114,63 @@
 
   function gradeClass(g) { return g === "잘 맞음" ? "g1" : g === "보통" ? "g2" : "g3"; }
 
-  function candHtml(c, j, on) {
-    const name = c.keeps_first_clip ? "앞 영상 끝까지" : `${j + 1}순위`;
-    const cut = c.cut_a_sec === 0 ? "앞 영상은 자르지 않음" : `앞 영상 끝 ${c.cut_a_sec}초 잘라냄`;
-    return `<button type="button" class="cand${on ? " on" : ""}" data-idx="${j}" aria-pressed="${on}">` +
-      `<div class="c1">${name}<span class="grade ${gradeClass(c.grade)}">${esc(c.grade)}</span></div>` +
-      `<div class="c2">${cut}<br>뒤 영상 앞 ${c.cut_b_sec}초 잘라냄</div></button>`;
+  // 보통 후보의 순위 (멈춘 구간·하드컷 후보는 빼고 센다)
+  function candName(s, j) {
+    const c = s.cands[j];
+    if (c.kind === "overlap") return "멈춘 구간 겹치기";
+    if (c.kind === "hardcut") return "그대로 잇기";
+    if (c.keeps_first_clip) return "앞 영상 끝까지";
+    return `${s.cands.slice(0, j + 1).filter((x) => x.kind === "cut" && !x.keeps_first_clip).length}순위`;
+  }
+
+  function candHtml(s, c, j, on) {
+    const name = candName(s, j);
+    let tag = `<span class="grade ${gradeClass(c.grade)}">${esc(c.grade)}</span>`, body;
+    if (c.kind === "overlap") {
+      tag = `<span class="grade g1">추천</span>`;
+      body = `앞뒤 영상을 자르지 않고<br>멈춘 구간끼리 겹쳐 보간 (최대 ${c.lmax_sec}초)`;
+    } else if (c.kind === "hardcut") {
+      tag = `<span class="grade g1">하드컷</span>`;
+      body = `자르지 않고 바로 붙임<br>색감만 앞 영상에 맞춤`;
+    } else {
+      const cut = c.cut_a_sec === 0 ? "앞 영상은 자르지 않음" : `앞 영상 끝 ${c.cut_a_sec}초 잘라냄`;
+      body = `${cut}<br>뒤 영상 앞 ${c.cut_b_sec}초 잘라냄`;
+    }
+    return `<button type="button" class="cand${on ? " on" : ""}${c.kind !== "cut" ? " special" : ""}" data-idx="${j}" aria-pressed="${on}">` +
+      `<div class="c1">${name}${tag}</div><div class="c2">${body}</div></button>`;
+  }
+
+  function lenHtml(s, c, lock) {
+    const lens = [0.25, 0.5, 1];
+    const off = lock || c.kind === "hardcut" || (c.kind === "cut" && !s.morph);
+    let note = "";
+    if (c.kind === "overlap" && s.morph_len > c.lmax_sec + 1e-6) note = `<span class="len-note">→ ${c.lmax_sec}초로 줄임 (멈춘 구간 길이)</span>`;
+    return `<div class="lens" title="이음매에서 앞 영상이 뒤 영상으로 넘어가는 시간"><span class="len-label">보간 길이</span>` +
+      lens.map((v) => `<button type="button" data-len="${v}" class="${c.kind !== "hardcut" && Math.abs(s.morph_len - v) < 1e-6 ? "on" : ""}" ${off ? "disabled" : ""}>${v}초</button>`).join("") +
+      note + `</div>`;
   }
 
   function renderSeams() {
     const box = $("seams");
     if (!st.seams) { box.innerHTML = ""; return; }
     const lock = st.busy === "render";
-    box.innerHTML = st.seams.map((s) =>
-      `<div class="seam" data-seam="${s.index}"><div class="seam-head"><h3>이음매 ${s.index + 1}</h3>` +
-      `<span class="from">${esc(s.from)} → ${esc(s.to)}</span></div>` +
-      `<div class="cands">${s.cands.map((c, j) => candHtml(c, j, j === s.chosen)).join("")}</div>` +
-      `<div class="opts">` +
-      `<label class="chk" title="뒤 영상 전체의 색감을 앞 영상에 맞춰요 (밝기·대비·색 기울기·색별 차이)"><input type="checkbox" data-opt="color" ${s.color ? "checked" : ""} ${lock ? "disabled" : ""}><span class="box" aria-hidden="true"></span><span>색감 맞춤</span></label>` +
-      `<label class="chk" title="뒤 영상의 화면을 살짝 밀고 확대해서 앞 영상 위치에 맞춰요 (최대 5% 확대)"><input type="checkbox" data-opt="align" ${s.align ? "checked" : ""} ${lock ? "disabled" : ""}><span class="box" aria-hidden="true"></span><span>위치 맞춤</span></label>` +
-      `<label class="chk" title="이음매 앞뒤 몇 프레임을 중간 모습으로 만들어 부드럽게 넘겨요"><input type="checkbox" data-opt="morph" ${s.morph ? "checked" : ""} ${lock ? "disabled" : ""}><span class="box" aria-hidden="true"></span><span>보간</span></label>` +
-      `</div></div>`).join("");
+    box.innerHTML = st.seams.map((s) => {
+      const c = s.cands[s.chosen], k = c.kind;
+      // 하드컷: 위치·보간 없음 / 멈춘 구간: 보간이 위치까지 넘겨 주므로 위치 맞춤은 쓰지 않고 보간은 항상 켬
+      const alignOff = lock || k !== "cut", morphOff = lock || k !== "cut";
+      const alignOn = k === "cut" ? s.align : false, morphOn = k === "cut" ? s.morph : k === "overlap";
+      const alignTip = k === "overlap" ? "멈춘 구간 겹치기에서는 보간이 위치까지 서서히 맞춰 줘요" : k === "hardcut" ? "하드컷에서는 위치를 맞추지 않아요" : "뒤 영상의 화면을 살짝 밀고 확대해서 앞 영상 위치에 맞춰요 (최대 5% 확대)";
+      const colorTip = k === "hardcut" ? "두 숏에서 같은 물체를 찾아 뒤 영상 전체의 색감을 앞 영상에 맞춰요" : "뒤 영상 전체의 색감을 앞 영상에 맞춰요 (밝기·대비·색 기울기·색별 차이)";
+      return `<div class="seam" data-seam="${s.index}"><div class="seam-head"><h3>이음매 ${s.index + 1}</h3>` +
+        `<span class="from">${esc(s.from)} → ${esc(s.to)}</span>` +
+        (s.hardcut ? `<span class="hc-tag" title="두 영상이 이어지는 장면이 아니라 서로 다른 숏으로 보여요. 다른 후보를 골라 이어 붙일 수도 있어요.">하드컷으로 보여요</span>` : "") + `</div>` +
+        `<div class="cands">${s.cands.map((cc, j) => candHtml(s, cc, j, j === s.chosen)).join("")}</div>` +
+        `<div class="opts">` +
+        `<label class="chk" title="${colorTip}"><input type="checkbox" data-opt="color" ${s.color ? "checked" : ""} ${lock ? "disabled" : ""}><span class="box" aria-hidden="true"></span><span>색감 맞춤</span></label>` +
+        `<label class="chk" title="${alignTip}"><input type="checkbox" data-opt="align" ${alignOn ? "checked" : ""} ${alignOff ? "disabled" : ""}><span class="box" aria-hidden="true"></span><span>위치 맞춤</span></label>` +
+        `<label class="chk" title="이음매 앞뒤를 중간 모습으로 만들어 부드럽게 넘겨요"><input type="checkbox" data-opt="morph" ${morphOn ? "checked" : ""} ${morphOff ? "disabled" : ""}><span class="box" aria-hidden="true"></span><span>보간</span></label>` +
+        lenHtml(s, c, lock) + `</div></div>`;
+    }).join("");
   }
 
   // 진행 막대: 분석은 목록 아래 칸, 저장은 결과 띠 자리(끝나면 같은 자리에서 결과로 바뀜)
@@ -250,9 +286,10 @@
     const req = ++pv.req;
     $("preview").hidden = false;
     $("preview").classList.add("loading");
-    $("pvTitle").textContent = `이음매 ${seam + 1} · ${c.keeps_first_clip ? "앞 영상 끝까지" : idx + 1 + "순위"} 미리보기`;
-    const on = [s.color && "색감 맞춤", s.align && "위치 맞춤", s.morph && "보간"].filter(Boolean);
-    $("pvSub").textContent = `${s.from} → ${s.to}` + (on.length ? ` · ${on.join("·")}` : " · 자르기만");
+    $("pvTitle").textContent = `이음매 ${seam + 1} · ${candName(s, idx)} 미리보기`;
+    const k = c.kind, len = k === "overlap" ? Math.min(s.morph_len, c.lmax_sec) : s.morph_len;
+    const on = [s.color && "색감 맞춤", k === "cut" && s.align && "위치 맞춤", (k === "overlap" || (k === "cut" && s.morph)) && `보간 ${len}초`].filter(Boolean);
+    $("pvSub").textContent = `${s.from} → ${s.to}` + (on.length ? ` · ${on.join("·")}` : k === "hardcut" ? " · 그대로 잇기" : " · 자르기만");
     pv.pause();
     // 아래쪽 이음매를 고른 경우에도 미리보기가 보이도록 화면을 옮긴다
     const box = $("preview").getBoundingClientRect(), wrap = $("listWrap").getBoundingClientRect();
@@ -571,6 +608,12 @@
     const seam = Number(c.closest(".seam").dataset.seam), idx = Number(c.dataset.idx);
     await api.choose(seam, idx);
     loadPreview(seam, idx);
+  });
+  $("seams").addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-len]"); if (!b || b.disabled || st.busy === "render") return;
+    const seam = Number(b.closest(".seam").dataset.seam);
+    await api.set_option(seam, "morph_len", Number(b.dataset.len));
+    if (pv.key && pv.key.startsWith(seam + ":")) loadPreview(seam, st.seams[seam].chosen);
   });
   $("seams").addEventListener("change", async (e) => {
     const inp = e.target.closest("input[data-opt]"); if (!inp) return;
