@@ -163,7 +163,8 @@
     });
     out.push({ a, b, kind });
     S.fills = out.filter((f) => f.b - f.a >= 0.005).sort((x, y) => x.a - y.a);
-    S.sel = null;
+    S.sel = [a, b];            // 채운 구간을 그대로 선택해 두어 바로 '구간 듣기'로 확인할 수 있게
+    if (!P.playing) S.ph = a;
     await syncFills();
     changed();
   }
@@ -398,6 +399,7 @@
     $("edPlay").querySelector("svg").innerHTML = P.playing && !P.range ? '<path d="M4 2.5h3v11H4zM9 2.5h3v11H9z"/>' : '<path d="M4 2.5v11l9-5.5z"/>';
     $("edPlaySel").classList.toggle("on", P.playing && P.range);
     $("edPlaySel").textContent = P.playing && P.range ? "멈춤" : "구간 듣기";
+    $("edPlaySel").title = fillAtSel() ? "채운 구간을 앞뒤 1초와 함께 듣기" : "선택한 구간만 듣기";
     const first = n ? S.src.get(S.clips[0].src) : null;
     const sfx = vid ? "_fill" : "_edit";
     $("edName").textContent = first ? `${first.stem}${sfx} 으로 저장` : "";
@@ -496,7 +498,15 @@
     drawPh();
   }
   function togglePlay() { if (P.playing && !P.range) stopPlay(); else play(S.ph); }
-  function togglePlaySel() { if (P.playing && P.range) stopPlay(); else if (S.sel) play(S.sel[0], S.sel[1], true); }
+  // 선택한 구간이 영상의 '채운 구간'이면 앞뒤 1초를 함께 들려준다 (이어 붙인 곳이 자연스러운지 확인)
+  const FILL_CTX = 1.0;
+  const fillAtSel = () => S.video && S.sel && S.fills.find((f) => Math.abs(f.a - S.sel[0]) < 1e-4 && Math.abs(f.b - S.sel[1]) < 1e-4);
+  function togglePlaySel() {
+    if (P.playing && P.range) { stopPlay(); return; }
+    if (!S.sel) return;
+    if (fillAtSel()) play(Math.max(0, S.sel[0] - FILL_CTX), Math.min(total(), S.sel[1] + FILL_CTX), true);
+    else play(S.sel[0], S.sel[1], true);
+  }
 
   /* ------------------------------------------------------------ 마우스 */
   const waveT = (e) => { const r = $("edWave").getBoundingClientRect(), [v0, v1] = S.view; return clamp(v0 + ((e.clientX - r.left) / r.width) * (v1 - v0), 0, total()); };
@@ -541,6 +551,25 @@
     changed(false);
   };
   $("edWave").addEventListener("pointerup", endDrag);
+
+  // 재생 위치 선 맨 위의 삼각형을 잡아 끌어 재생 위치 옮기기 (재생 중이면 놓은 자리부터 이어서)
+  let phDrag = null;
+  $("edPhGrab").addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || !S.clips.length) return;
+    e.preventDefault(); e.stopPropagation();
+    $("edPhGrab").setPointerCapture(e.pointerId);
+    phDrag = { resume: P.playing && !P.range };
+    stopPlay();
+  });
+  $("edPhGrab").addEventListener("pointermove", (e) => {
+    if (!phDrag) return;
+    const r = $("edWave").getBoundingClientRect(), [v0, v1] = S.view;
+    S.ph = clamp(v0 + ((e.clientX - r.left) / r.width) * (v1 - v0), 0, total());
+    drawPh();
+  });
+  const endPh = () => { if (!phDrag) return; const d = phDrag; phDrag = null; if (d.resume) play(S.ph); };
+  $("edPhGrab").addEventListener("pointerup", endPh);
+  $("edPhGrab").addEventListener("pointercancel", endPh);
   $("edWave").addEventListener("pointercancel", endDrag);
 
   function onWheel(e, el) {

@@ -14,7 +14,7 @@ from pathlib import Path
 
 APP_NAME = "NO BGM CAT"
 APP_FOLDER_NAME = "NoBgmCat"
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.4.1"
 
 OUTPUT_SUFFIX = "_NoBgmCat"
 STRONG_SUFFIX = "_strong"

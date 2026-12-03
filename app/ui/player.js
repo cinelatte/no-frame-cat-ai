@@ -61,12 +61,23 @@
       draw();
       if (was) play(at);
     };
-    el.querySelector(".mini").onpointerdown = (e) => {
-      if (!cur || !cur.info) return;
-      const r = e.currentTarget.getBoundingClientRect();
-      const t = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * cur.info.dur;
-      if (P.playing) play(t); else { cur.pos = t; drawPh(); }
+    // 진행 바: 누르거나 끌어서 위치 옮기기 (재생 중이면 놓은 자리부터 이어서)
+    const mini = el.querySelector(".mini");
+    let drag = null;
+    const at = (e) => { const r = mini.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * cur.info.dur; };
+    mini.onpointerdown = (e) => {
+      if (!cur || !cur.info || e.button !== 0) return;
+      e.preventDefault();
+      mini.setPointerCapture(e.pointerId);
+      drag = { resume: P.playing };
+      stop();
+      mini.classList.add("drag");
+      cur.pos = at(e); draw();
     };
+    mini.onpointermove = (e) => { if (!drag || !cur || !cur.info) return; cur.pos = at(e); draw(); };
+    const end = () => { if (!drag) return; const d = drag; drag = null; mini.classList.remove("drag"); if (d.resume && cur) play(cur.pos); };
+    mini.onpointerup = end;
+    mini.onpointercancel = end;
     el.querySelector("[data-toedit]").onclick = toEdit;
     updateEditBtn();
   }

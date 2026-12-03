@@ -212,3 +212,5 @@ button:disabled { cursor: default; }
 .fillbtn { height: 32px; flex: none; }
 .fills-empty { font-size: 13px; color: var(--sub); white-space: nowrap; align-self: center; }
 #confirmModal .modal-acts { flex-wrap: wrap; }
+.wave .ph .ph-grab { position: absolute; top: -2px; left: -9px; width: 20px; height: 18px; pointer-events: auto; cursor: ew-resize; z-index: 2; }
+.player-row .mini.drag { cursor: grabbing; }
