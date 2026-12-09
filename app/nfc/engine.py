@@ -13,6 +13,8 @@
   "overlap" : 멈춘 구간 겹치기. 앞 영상 끝과 뒤 영상 앞이 둘 다 멈춰 있을 때, 그 구간끼리 겹쳐서
               긴 보간(기본 최대 1초)으로 생김새·크기·밝기 차이를 서서히 넘긴다. 두 영상 모두 자르지 않는다.
   "hardcut" : 그대로 잇기. 서로 다른 숏이면 자르기·위치 맞춤·보간 없이 붙이고, 색감만 앞 영상에 맞춘다.
+              단 두 숏에서 같은 물체를 충분히 찾지 못하면 색감은 바꾸지 않는다 (밝기·색 차이가 연출 의도일 수
+              있고, 공통 물체 없이 화면 전체 분포를 맞추면 색이 틀어지기 때문).
 options 에는 "morph_len"(보간 길이 초: 0.25 / 0.5 / 1.0)도 줄 수 있다.
 
 자르기: Job(paths, trims=[None, {"start": 0.5, "end": 9.0, "cuts": [[3.0, 3.5]]}, ...]) 처럼 영상마다
@@ -53,6 +55,9 @@ class _Sampler:
 
     def __init__(self, get, n):
         self.get, self.n, self.last = get, n, n - 1
+
+
+HARDCUT_COLOR_METHODS = ("pairs", "linear")   # 하드컷에서 색감을 바꾸는 경우 (같은 물체로 맞춘 경우만)
 
 
 class _CMGrade:
@@ -138,8 +143,11 @@ class Job:
                 hard, detail = cutkind.is_hardcut(A, B, cands[0] if cands else {"a": A.last, "b": -1})
                 kind.update(hardcut=hard, hardcut_check=detail)
             if kind["hardcut"]:
+                cm = self._hardcut_cm(k, A.get)
                 cands.insert(0, {"kind": "hardcut", "seam": k, "a": A.last, "b": -1, "score": None,
-                                 "grade": "하드컷", "cut_a_sec": 0.0, "cut_b_sec": 0.0})
+                                 "grade": "하드컷", "cut_a_sec": 0.0, "cut_b_sec": 0.0,
+                                 "color_ok": cm.info["method"] in HARDCUT_COLOR_METHODS,
+                                 "color_info": cm.info})
             else:
                 ov = self._overlap(k)
                 kind["still"] = ov["still"]
@@ -178,6 +186,17 @@ class Job:
         c = L // 2
         return {"a": A.last - L + 1 + c, "b": c}
 
+    def _hardcut_cm(self, k, get_a):
+        """하드컷 색감 맞춤 계산. 앞 영상이 원본 그대로일 때(첫 이음매, 분석, 미리보기)만 기억해 두고 다시 쓴다."""
+        A, B = self.sources[k], self.sources[k + 1]
+        raw = k == 0 or getattr(get_a, "__self__", None) is A
+        cm = self._cm_cache.get(k) if raw else None
+        if cm is None:
+            cm = colormatch.ColorMatch(colormatch.sample(_Sampler(get_a, A.n)), colormatch.sample(B))
+            if raw:
+                self._cm_cache[k] = cm
+        return cm
+
     def morph_len(self, c, o):
         """이 후보에 실제로 쓸 보간 길이(프레임)."""
         f = float(self.fps)
@@ -195,15 +214,12 @@ class Job:
             p = SeamPlan(A.last, -1, A.last, B.last, method=method)
             p.info["kind"] = "hardcut"
             if o["color"]:
-                # 앞 영상이 원본 그대로일 때(첫 이음매, 미리보기)만 기억해 두고 다시 쓴다
-                raw = k == 0 or getattr(get_a, "__self__", None) is A
-                cm = self._cm_cache.get(k) if raw else None
-                if cm is None:
-                    cm = colormatch.ColorMatch(colormatch.sample(_Sampler(get_a, A.n)), colormatch.sample(B))
-                    if raw:
-                        self._cm_cache[k] = cm
-                p.grade = _CMGrade(cm)
+                cm = self._hardcut_cm(k, get_a)
                 p.info["grade"] = cm.info
+                if cm.info["method"] in HARDCUT_COLOR_METHODS:
+                    p.grade = _CMGrade(cm)
+                else:
+                    p.info["grade_skipped"] = "같은 물체를 찾지 못해 색감을 바꾸지 않음"
             return p
         L = self.morph_len(c, o)
         if kind == "overlap":

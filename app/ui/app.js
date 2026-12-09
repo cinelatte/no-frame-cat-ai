@@ -133,7 +133,7 @@
       body = `앞뒤 영상을 자르지 않고<br>멈춘 구간끼리 겹쳐 보간 (최대 ${c.lmax_sec}초)`;
     } else if (c.kind === "hardcut") {
       tag = `<span class="grade g1">하드컷</span>`;
-      body = `자르지 않고 바로 붙임<br>색감만 앞 영상에 맞춤`;
+      body = c.color_ok === false ? `자르지 않고 바로 붙임<br>같은 물체가 없어 색감은 그대로` : `자르지 않고 바로 붙임<br>색감만 앞 영상에 맞춤`;
     } else {
       const cut = c.cut_a_sec === 0 ? "앞 영상은 자르지 않음" : `앞 영상 끝 ${c.cut_a_sec}초 잘라냄`;
       body = `${cut}<br>뒤 영상 앞 ${c.cut_b_sec}초 잘라냄`;
@@ -162,7 +162,7 @@
       const alignOff = lock || k !== "cut", morphOff = lock || k !== "cut";
       const alignOn = k === "cut" ? s.align : false, morphOn = k === "cut" ? s.morph : k === "overlap";
       const alignTip = k === "overlap" ? "멈춘 구간 겹치기에서는 보간이 위치까지 서서히 맞춰 줘요" : k === "hardcut" ? "하드컷에서는 위치를 맞추지 않아요" : "뒤 영상의 화면을 살짝 밀고 확대해서 앞 영상 위치에 맞춰요 (최대 5% 확대)";
-      const colorTip = k === "hardcut" ? "두 숏에서 같은 물체를 찾아 뒤 영상 전체의 색감을 앞 영상에 맞춰요" : "뒤 영상 전체의 색감을 앞 영상에 맞춰요 (밝기·대비·색 기울기·색별 차이)";
+      const colorTip = k === "hardcut" ? (c.color_ok === false ? "두 숏에서 같은 물체를 찾지 못해 색감은 바꾸지 않아요 (밝기·색 차이가 연출일 수 있어서)" : "두 숏에서 같은 물체를 찾아 뒤 영상 전체의 색감을 앞 영상에 맞춰요") : "뒤 영상 전체의 색감을 앞 영상에 맞춰요 (밝기·대비·색 기울기·색별 차이)";
       return `<div class="seam" data-seam="${s.index}"><div class="seam-head"><h3>이음매 ${s.index + 1}</h3>` +
         `<span class="from">${esc(s.from)} → ${esc(s.to)}</span>` +
         (s.hardcut ? `<span class="hc-tag" title="두 영상이 이어지는 장면이 아니라 서로 다른 숏으로 보여요. 다른 후보를 골라 이어 붙일 수도 있어요.">하드컷으로 보여요</span>` : "") + `</div>` +
@@ -334,7 +334,7 @@
     $("preview").classList.add("loading");
     $("pvTitle").textContent = `이음매 ${seam + 1} · ${candName(s, idx)} 미리보기`;
     const k = c.kind, len = k === "overlap" ? Math.min(s.morph_len, c.lmax_sec) : s.morph_len;
-    const on = [s.color && "색감 맞춤", k === "cut" && s.align && "위치 맞춤", (k === "overlap" || (k === "cut" && s.morph)) && `보간 ${len}초`].filter(Boolean);
+    const on = [s.color && (k === "hardcut" && c.color_ok === false ? "색감 그대로(같은 물체 없음)" : "색감 맞춤"), k === "cut" && s.align && "위치 맞춤", (k === "overlap" || (k === "cut" && s.morph)) && `보간 ${len}초`].filter(Boolean);
     $("pvSub").textContent = `${s.from} → ${s.to}` + (on.length ? ` · ${on.join("·")}` : k === "hardcut" ? " · 그대로 잇기" : " · 자르기만");
     pv.pause();
     // 아래쪽 이음매를 고른 경우에도 미리보기가 보이도록 화면을 옮긴다
