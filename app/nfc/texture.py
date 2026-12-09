@@ -21,8 +21,8 @@ SHARP_FADE = 2.0       # 원래 선명도로 돌아가는 시간(초)
 MIN_DIFF = 0.06        # 선명도 차이가 6% 안쪽이면 손대지 않음
 MAX_SHARPEN = 1.0      # 언샤프 강도 상한
 MAX_SOFTEN = 0.6       # 부드럽게 하는 강도 상한
-SHAPE_PX = 6.0         # 남는 모양 차이(화면 폭 1920 기준 픽셀, 90% 지점)가 이보다 크고
-SHAPE_REL = 3.0        # 평소 프레임 사이 움직임의 이 배수보다도 크면 모핑 추천
+GHOST_PX = 4.0         # 같은 순간의 앞·뒤 영상 모양 차이(화면 폭 1920 기준 픽셀)가 이보다 크면 모핑 추천
+                       # — 디졸브는 두 영상을 반투명하게 겹치므로, 모양이 어긋나 있으면 인물이 두 겹으로 비친다
 MOVE_PX = 2.0          # 이음매 앞뒤 움직임이 이보다 크면 디졸브 4프레임, 작으면 6프레임
 
 
@@ -96,8 +96,9 @@ def motion_px(f0, f1):
     return _coherent(f0, f1)
 
 
-def recommend(shape_px, move_px=0.0):
-    return "morph" if shape_px > max(SHAPE_PX, SHAPE_REL * move_px) else "dissolve"
+def recommend(ghost_px):
+    """ghost_px: 색·위치를 맞춘 뒤 같은 순간의 앞 영상 프레임과 뒤 영상 프레임 사이에 남는 모양 차이."""
+    return "morph" if ghost_px > GHOST_PX else "dissolve"
 
 
 def dissolve_len(move_px):

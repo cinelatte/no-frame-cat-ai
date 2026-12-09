@@ -260,9 +260,11 @@ class Job:
             shape = texture.shape_diff(fa, fb)
             move = max(texture.motion_px(get_a(max(0, p.a - 1)), fa),
                        texture.motion_px(fb, p.correct_b(get_b(min(B.last, p.b + 2)), min(B.last, p.b + 2))))
-            rec = texture.recommend(shape, move)
+            # 디졸브로 겹쳐질 같은 순간의 두 프레임 (앞 영상 a, 뒤 영상 b) — 이 둘이 어긋난 만큼 두 겹으로 비친다
+            ghost = texture.shape_diff(fa, p.correct_b(get_b(p.b), p.b)) if p.b >= 0 else shape
+            rec = texture.recommend(ghost)
             blend = o.get("blend") or "auto"
-            p.info.update(shape_px=round(shape, 2), move_px=round(move, 2), blend_rec=rec,
+            p.info.update(shape_px=round(shape, 2), ghost_px=round(ghost, 2), move_px=round(move, 2), blend_rec=rec,
                           dissolve_frames=texture.dissolve_len(move))
             self._apply_blend(p, rec if blend == "auto" else blend)
         if o.get("speed", True):
