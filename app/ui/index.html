@@ -39,9 +39,17 @@
         </div>
 
         <div class="preview" id="preview" hidden>
-          <div class="pv-screen">
-            <img id="pvImg" alt="">
-            <div class="pv-wait" id="pvWait">미리보기 만드는 중…</div>
+          <div class="pv-screens">
+            <div class="pv-screen" id="pvScrA" data-blend="morph">
+              <img id="pvImg" alt="">
+              <div class="pv-tag" id="pvTagA"></div>
+              <div class="pv-wait" id="pvWait">미리보기 만드는 중…</div>
+            </div>
+            <div class="pv-screen" id="pvScrB" data-blend="dissolve" hidden>
+              <img id="pvImg2" alt="">
+              <div class="pv-tag" id="pvTagB"></div>
+              <div class="pv-wait">미리보기 만드는 중…</div>
+            </div>
           </div>
           <div class="pv-side">
             <div class="pv-title" id="pvTitle">미리보기</div>

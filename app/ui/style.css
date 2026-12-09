@@ -273,3 +273,20 @@ input[type=range]:disabled::-webkit-slider-thumb { background: var(--red-dim); }
 .od-path.def { color: var(--sub); }
 .outdir .btn-sm { flex: none; }
 .outdir[hidden] { display: none; }
+
+/* 모핑 / 디졸브 나란히 보기 */
+.pv-screens { flex: none; display: flex; gap: 12px; }
+.pv-screen[hidden] { display: none; }
+.pv-tag { position: absolute; left: 6px; top: 6px; display: none; gap: 4px; pointer-events: none; }
+.pv-tag span { font-size: 12px; font-weight: 600; padding: 3px 7px; background: rgba(0,0,0,.6); color: #fff; }
+.pv-tag span.rec { background: var(--red); }
+.preview.dual { flex-direction: column; gap: 12px; }
+.preview.dual .pv-screens { width: 100%; }
+.preview.dual .pv-screen { flex: 1; width: auto; height: auto; aspect-ratio: 16 / 9; cursor: pointer; outline: 3px solid transparent; outline-offset: -3px; }
+.preview.dual .pv-screen.sel { outline-color: var(--red); }
+.preview.dual .pv-tag { display: flex; }
+.preview.dual .pv-side { display: grid; grid-template-columns: 1fr auto; column-gap: 18px; align-items: start; }
+.preview.dual .pv-title, .preview.dual .pv-sub { grid-column: 1; }
+.preview.dual .pv-time { grid-column: 1; }
+.preview.dual .pv-ctrl { grid-column: 2; grid-row: 1 / span 3; margin-top: 0; }
+.preview.dual .pv-note { grid-column: 1 / span 2; }

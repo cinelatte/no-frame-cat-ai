@@ -119,7 +119,8 @@ class Session:
             a, b = self.videos[k], self.videos[k + 1]
             out.append({"index": k, "from": a["name"], "to": b["name"], "chosen": s["chosen"],
                         "color": s["color"], "align": s["align"], "morph": s["morph"],
-                        "morph_len": s["morph_len"], "hardcut": s.get("hardcut", False), "cands": s["cands"]})
+                        "morph_len": s["morph_len"], "sharp": s["sharp"], "blend": s["blend"],
+                        "blend_rec": s.get("blend_rec"), "hardcut": s.get("hardcut", False), "cands": s["cands"]})
         return out
 
     def _emit(self, kind, **extra):
@@ -233,6 +234,7 @@ class Session:
             with self._lock:
                 self.job = job
                 self.seams = [{"cands": c, "chosen": 0, "color": True, "align": True, "morph": True,
+                               "sharp": True, "blend": "auto", "blend_rec": None,
                                "morph_len": self._default_len(c[0]) if c else CUT_MORPH,
                                "hardcut": bool((job.kinds[k] or {}).get("hardcut"))}
                               for k, c in enumerate(seams)]
@@ -265,6 +267,7 @@ class Session:
                 return False
             s["chosen"] = idx
             s["morph_len"] = self._default_len(s["cands"][idx])
+            s["blend"], s["blend_rec"] = "auto", None
         self._emit("seams")
         return True
 
@@ -274,12 +277,17 @@ class Session:
 
     def set_option(self, seam, key, value):
         with self._lock:
-            if self.seams is None or key not in ("color", "align", "morph", "morph_len") or self.busy == "render":
+            if self.seams is None or key not in ("color", "align", "morph", "morph_len", "sharp", "blend") \
+                    or self.busy == "render":
                 return False
             if key == "morph_len":
                 if float(value) not in MORPH_LENS:
                     return False
                 self.seams[seam][key] = float(value)
+            elif key == "blend":
+                if value not in ("auto", "morph", "dissolve"):
+                    return False
+                self.seams[seam][key] = value
             else:
                 self.seams[seam][key] = bool(value)
         self._emit("seams")
@@ -292,25 +300,45 @@ class Session:
                 return None
             s = self.seams[seam]
             cand = s["cands"][idx]
-            opt = {"color": s["color"], "align": s["align"], "morph": s["morph"], "morph_len": s["morph_len"]}
+            opt = self._opt(s)
             job = self.job
+        pair = cand.get("kind", "cut") == "cut" and opt["morph"]
         with self._preview_lock:
             try:
-                frames, seam_at, info, ranges = job.preview_frames(seam, cand, config.PREVIEW_SECONDS, opt,
-                                                              method="opencv", size=config.PREVIEW_SIZE)
+                if pair:     # 보통 후보: 모핑과 디졸브를 나란히 보여 준다
+                    both, seam_at, info, ranges = job.preview_pair(seam, cand, config.PREVIEW_SECONDS, opt,
+                                                                   method="opencv", size=config.PREVIEW_SIZE)
+                    frames, frames2 = both["morph"], both["dissolve"]
+                else:
+                    frames, seam_at, info, ranges = job.preview_frames(seam, cand, config.PREVIEW_SECONDS, opt,
+                                                                       method="opencv", size=config.PREVIEW_SIZE)
+                    frames2 = None
             except Exception:
                 log.error("preview failed\n%s", traceback.format_exc())
                 return None
         q = [cv2.IMWRITE_JPEG_QUALITY, config.PREVIEW_JPEG_QUALITY]
-        data = [base64.b64encode(cv2.imencode(".jpg", f, q)[1].tobytes()).decode("ascii") for f in frames]
+        enc = lambda fs: [base64.b64encode(cv2.imencode(".jpg", f, q)[1].tobytes()).decode("ascii") for f in fs]
+        data, data2 = enc(frames), (enc(frames2) if frames2 else None)
+        rec = info.get("blend_rec")
+        if pair:
+            with self._lock:
+                if self.seams is not None and self.seams[seam]["chosen"] == idx:
+                    self.seams[seam]["blend_rec"] = rec
+            self._emit("seams")
         audio = None
         try:
             raw = job.preview_audio(seam, ranges)
             audio = base64.b64encode(raw).decode("ascii") if raw else None
         except Exception:
             log.error("preview audio failed\n%s", traceback.format_exc())
-        return {"seam": seam, "idx": idx, "frames": data, "seam_at": seam_at, "fps": float(job.fps),
-                "color": opt["color"], "align": opt["align"], "morph": opt["morph"], "audio": audio}
+        return {"seam": seam, "idx": idx, "frames": data, "frames2": data2, "seam_at": seam_at, "fps": float(job.fps),
+                "color": opt["color"], "align": opt["align"], "morph": opt["morph"], "audio": audio,
+                "rec": rec, "dissolve_frames": info.get("dissolve_frames"), "sharp": info.get("sharp")}
+
+    @staticmethod
+    def _opt(s):
+        return {"color": s["color"], "align": s["align"], "morph": s["morph"], "morph_len": s["morph_len"],
+                "sharp": s["sharp"], "blend": s["blend"]}
 
     # ------------------------------------------------------------ 이어 붙이기
     # ------------------------------------------------------------ 저장 폴더
@@ -345,8 +373,7 @@ class Session:
             self.busy, self.progress, self.message = "render", 0.0, "준비 중"
             self._cancel.clear()
             choices = [s["cands"][s["chosen"]] for s in self.seams]
-            options = [{"color": s["color"], "align": s["align"], "morph": s["morph"], "morph_len": s["morph_len"]}
-                       for s in self.seams]
+            options = [self._opt(s) for s in self.seams]
             job = self.job
         threading.Thread(target=self._render, args=(job, choices, options), daemon=True, name="render").start()
         self._emit("busy")

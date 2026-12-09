@@ -99,7 +99,13 @@ class Api:
 
     def set_option(self, seam, key, value):
         key = str(key)
-        return self._s.set_option(int(seam), key, float(value) if key == "morph_len" else bool(value))
+        if key == "morph_len":
+            value = float(value)
+        elif key == "blend":
+            value = str(value)
+        else:
+            value = bool(value)
+        return self._s.set_option(int(seam), key, value)
 
     def preview(self, seam, idx):
         return self._s.preview(int(seam), int(idx))
@@ -158,6 +164,7 @@ class Api:
                          ["프로그램 폴더", str(config.app_dir())],
                          ["색감 맞춤", "3D 색 지도 (이음매에서 만들어 뒤 영상 전체에 적용)"],
                          ["결과 저장", "고른 저장 폴더 (고르지 않으면 첫 번째 영상과 같은 폴더) · 첫영상이름_NoFrameCat"],
+                         ["질감 맞춤", "선명도를 이음매에서 앞 영상에 맞추고 2초에 걸쳐 원래대로 · 모핑/디졸브(4~6프레임) 추천"],
                          ["이음매 종류", "멈춘 구간 겹치기(보간 최대 1초) · 하드컷은 그대로 잇기 + 색감만 맞춤"],
                          ["자르기", "1프레임 단위 · 앞·끝과 중간 여러 구간 (원본은 그대로)"],
                          ["색감만 맞추기", "원본과 같은 폴더 · 원본이름_ColorMatch (기준 컷은 저장하지 않음)"],

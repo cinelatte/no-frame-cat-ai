@@ -170,7 +170,8 @@
         `<div class="opts">` +
         `<label class="chk" title="${colorTip}"><input type="checkbox" data-opt="color" ${s.color ? "checked" : ""} ${lock ? "disabled" : ""}><span class="box" aria-hidden="true"></span><span>색감 맞춤</span></label>` +
         `<label class="chk" title="${alignTip}"><input type="checkbox" data-opt="align" ${alignOn ? "checked" : ""} ${alignOff ? "disabled" : ""}><span class="box" aria-hidden="true"></span><span>위치 맞춤</span></label>` +
-        `<label class="chk" title="이음매 앞뒤를 중간 모습으로 만들어 부드럽게 넘겨요"><input type="checkbox" data-opt="morph" ${morphOn ? "checked" : ""} ${morphOff ? "disabled" : ""}><span class="box" aria-hidden="true"></span><span>보간</span></label>` +
+        `<label class="chk" title="이음매 앞뒤를 중간 모습으로 만들어 부드럽게 넘겨요 (보통 후보는 모핑·디졸브 중 고름)"><input type="checkbox" data-opt="morph" ${morphOn ? "checked" : ""} ${morphOff ? "disabled" : ""}><span class="box" aria-hidden="true"></span><span>보간</span></label>` +
+        `<label class="chk" title="${k === "cut" ? "이음매에서 뒤 영상의 선명도를 앞 영상에 맞추고 2초에 걸쳐 원래대로 돌려요" : k === "overlap" ? "멈춘 구간 겹치기는 긴 보간이 질감까지 넘겨 줘요" : "하드컷에서는 선명도를 맞추지 않아요"}"><input type="checkbox" data-opt="sharp" ${k === "cut" && s.sharp ? "checked" : ""} ${lock || k !== "cut" ? "disabled" : ""}><span class="box" aria-hidden="true"></span><span>선명도 맞춤</span></label>` +
         lenHtml(s, c, lock) + `</div></div>`;
     }).join("");
   }
@@ -239,6 +240,7 @@
     renderList();
     $("work").hidden = !(st.busy === "analyze" || st.busy === "render" || st.seams);
     renderSeams();
+    renderDual();
     renderOutDir();
     renderResult();
     renderCm();
@@ -271,12 +273,13 @@
   /* ------------------------------------------------------------ 미리보기 (이어 붙이기) */
   // 미리보기 재생: 시계 기준으로 프레임을 고르고, 소리를 켜면 1배속에서만 같은 위치의 소리를 함께 재생한다
   const pv = {
-    frames: [], seamAt: 0, fps: 30, speed: 1, i: 0, timer: null, playing: false, key: null, req: 0,
+    frames: [], frames2: null, seamAt: 0, fps: 30, speed: 1, i: 0, timer: null, playing: false, key: null, req: 0,
     sound: false, hasAudio: false, t0: 0,
     audio: $("pvAudio"),
     show() {
       if (!this.frames.length) return;
       $("pvImg").src = "data:image/jpeg;base64," + this.frames[this.i];
+      if (this.frames2) $("pvImg2").src = "data:image/jpeg;base64," + this.frames2[this.i];
       $("pvPos").style.width = (100 * this.i / Math.max(1, this.frames.length - 1)) + "%";
     },
     frameMs() { return 1000 / (this.fps * this.speed); },
@@ -315,6 +318,22 @@
     stop() { clearTimeout(this.timer); this.timer = null; },
   };
 
+  // 보통 후보: 왼쪽 모핑, 오른쪽 디졸브. 추천과 저장에 쓸 쪽(선택)을 표시한다
+  function renderDual() {
+    const dual = !!pv.frames2 && pv.key != null;
+    $("preview").classList.toggle("dual", dual);
+    $("pvScrB").hidden = !dual;
+    if (!dual) { $("pvScrA").classList.remove("sel"); return; }
+    const seam = Number(pv.key.split(":")[0]), s = st.seams && st.seams[seam];
+    const sel = s ? (s.blend === "auto" ? (pv.rec || "morph") : s.blend) : (pv.rec || "morph");
+    const tag = (name, b) => `<span>${name}</span>` + (pv.rec === b ? `<span class="rec">추천</span>` : "") + (sel === b ? `<span class="rec">저장에 사용</span>` : "");
+    $("pvTagA").innerHTML = tag("모핑", "morph");
+    $("pvTagB").innerHTML = tag(`디졸브 ${pv.dfr || ""}프레임`, "dissolve");
+    $("pvScrA").classList.toggle("sel", sel === "morph");
+    $("pvScrB").classList.toggle("sel", sel === "dissolve");
+    $("pvScrA").title = $("pvScrB").title = "눌러서 저장에 쓸 방식 고르기";
+  }
+
   function renderSound() {
     const b = $("pvSound");
     b.disabled = !pv.hasAudio;
@@ -324,7 +343,7 @@
     b.title = !pv.hasAudio ? "이 구간에는 소리가 없어요" : pv.speed !== 1 ? "느린 재생에서는 소리가 나지 않아요" : pv.sound ? "소리 끄기" : "소리 켜기";
   }
 
-  function hidePreview() { pv.pause(); pv.frames = []; pv.key = null; pv.hasAudio = false; pv.audio.removeAttribute("src"); $("preview").hidden = true; }
+  function hidePreview() { pv.pause(); pv.frames = []; pv.frames2 = null; pv.key = null; pv.hasAudio = false; pv.audio.removeAttribute("src"); $("preview").hidden = true; }
 
   async function loadPreview(seam, idx) {
     if (!st.seams || st.busy) return;
@@ -334,7 +353,8 @@
     $("preview").classList.add("loading");
     $("pvTitle").textContent = `이음매 ${seam + 1} · ${candName(s, idx)} 미리보기`;
     const k = c.kind, len = k === "overlap" ? Math.min(s.morph_len, c.lmax_sec) : s.morph_len;
-    const on = [s.color && (k === "hardcut" && c.color_ok === false ? "색감 그대로(같은 물체 없음)" : "색감 맞춤"), k === "cut" && s.align && "위치 맞춤", (k === "overlap" || (k === "cut" && s.morph)) && `보간 ${len}초`].filter(Boolean);
+    const on = [s.color && (k === "hardcut" && c.color_ok === false ? "색감 그대로(같은 물체 없음)" : "색감 맞춤"), k === "cut" && s.align && "위치 맞춤",
+      k === "cut" && s.sharp && "선명도 맞춤", k === "overlap" && `보간 ${len}초`, k === "cut" && s.morph && `모핑 ${len}초 / 디졸브`].filter(Boolean);
     $("pvSub").textContent = `${s.from} → ${s.to}` + (on.length ? ` · ${on.join("·")}` : k === "hardcut" ? " · 그대로 잇기" : " · 자르기만");
     pv.pause();
     // 아래쪽 이음매를 고른 경우에도 미리보기가 보이도록 화면을 옮긴다
@@ -344,7 +364,9 @@
     if (req !== pv.req) return;               // 그사이 다른 후보를 눌렀으면 버린다
     $("preview").classList.remove("loading");
     if (!r) { showToast("미리보기를 만들지 못했어요.", true); return; }
-    pv.frames = r.frames; pv.seamAt = r.seam_at; pv.fps = r.fps; pv.i = 0; pv.key = seam + ":" + idx;
+    pv.frames = r.frames; pv.frames2 = r.frames2 || null; pv.seamAt = r.seam_at; pv.fps = r.fps; pv.i = 0; pv.key = seam + ":" + idx;
+    pv.rec = r.rec; pv.dfr = r.dissolve_frames;
+    renderDual();
     pv.hasAudio = !!r.audio;
     if (r.audio) pv.audio.src = "data:audio/wav;base64," + r.audio; else pv.audio.removeAttribute("src");
     renderSound();
@@ -628,6 +650,12 @@
   $("btnLogs").onclick = () => api.open_logs();
   $("infoModal").addEventListener("click", (e) => { if (e.target.id === "infoModal") $("infoModal").hidden = true; });
   $("pvPlay").onclick = () => (pv.playing ? pv.pause() : pv.play());
+  ["pvScrA", "pvScrB"].forEach((id) => $(id).addEventListener("click", async () => {
+    if (!pv.frames2 || pv.key == null || st.busy === "render") return;
+    const seam = Number(pv.key.split(":")[0]);
+    await api.set_option(seam, "blend", $(id).dataset.blend);
+    renderDual();
+  }));
   $("pvSound").onclick = () => { pv.sound = !pv.sound; renderSound(); pv.syncAudio(); };
   $("btnOutDir").onclick = () => { if (st.busy !== "render") api.pick_out_dir(); };
   $("pvSpeed").addEventListener("click", (e) => {

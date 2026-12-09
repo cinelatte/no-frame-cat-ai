@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import texture
 from . import align, color, morph
 from .grade import Grade
 
@@ -29,6 +30,9 @@ class SeamPlan:
     window: tuple = None           # 보간 구간 (d0, d1)
     method: str = "rife"
     ease: bool = False             # 보간 비율을 부드러운 곡선으로 (긴 보간)
+    blend: str = "morph"           # 보간 구간을 넘기는 방식: "morph"(모양을 옮김) | "dissolve"(겹침)
+    sharp: float = 0.0             # 뒤 영상 선명도 보정량 (texture.sharp_amount), 이음매 뒤 서서히 0 으로
+    fps: float = 30.0
     info: dict = field(default_factory=dict)
 
     def correct_b(self, frame, m):
@@ -44,6 +48,10 @@ class SeamPlan:
             else:
                 a = 0.0
             frame, _ = align.apply(frame, self.T, float(a))
+        if self.sharp:
+            w = texture.fade_weight(k, self.fps)
+            if w > 0:
+                frame = texture.apply_sharp(frame, self.sharp * w)
         return frame
 
     def mix_at(self, d):

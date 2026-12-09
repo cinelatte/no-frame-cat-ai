@@ -15,7 +15,8 @@
   "hardcut" : 그대로 잇기. 서로 다른 숏이면 자르기·위치 맞춤·보간 없이 붙이고, 색감만 앞 영상에 맞춘다.
               단 두 숏에서 같은 물체를 충분히 찾지 못하면 색감은 바꾸지 않는다 (밝기·색 차이가 연출 의도일 수
               있고, 공통 물체 없이 화면 전체 분포를 맞추면 색이 틀어지기 때문).
-options 에는 "morph_len"(보간 길이 초: 0.25 / 0.5 / 1.0)도 줄 수 있다.
+options 에는 "morph_len"(보간 길이 초: 0.25 / 0.5 / 1.0), "sharp"(선명도 맞춤, 기본 켬),
+"blend"(보통 후보의 넘기는 방식: "auto" 추천대로 / "morph" / "dissolve")도 줄 수 있다.
 
 자르기: Job(paths, trims=[None, {"start": 0.5, "end": 9.0, "cuts": [[3.0, 3.5]]}, ...]) 처럼 영상마다
 쓸 부분을 주면, 자른 결과를 하나의 영상처럼 다룬다 (이음매도 자른 결과에서 찾는다).
@@ -23,11 +24,15 @@ options 에는 "morph_len"(보간 길이 초: 0.25 / 0.5 / 1.0)도 줄 수 있�
 import os
 import uuid
 
-from . import candidates, cutkind, morph
+import copy
+
+import cv2
+
+from . import candidates, cutkind, morph, texture
 from . import colormatch
 from .io import Cancelled, FrameSource, VideoError, Writer, output_path, run
 from . import io as _io
-from .seam import SeamPlan, make_plan
+from .seam import SeamPlan, make_plan, window
 from .trim import Trimmed
 
 SEARCH_SEC = 2.0      # 이음매 후보를 찾는 범위 (앞 영상 끝 / 뒤 영상 앞)
@@ -234,7 +239,33 @@ class Job:
         p = make_plan(get_a, get_b, c["a"], c["b"], A.last, B.last, do_color=o["color"], do_align=o["align"],
                       do_morph=o["morph"], fade=self.fade, half=max(1, L // 2), method=method)
         p.info["kind"] = "cut"
+        p.fps = float(self.fps)
+        if o.get("sharp", True):
+            a_fr = [get_a(i) for i in range(max(0, p.a - 2), p.a + 1)]
+            b_fr = [p.correct_b(get_b(i), i) for i in range(p.b + 1, min(B.last, p.b + 3) + 1)]
+            amt, ea, eb = texture.sharp_amount(a_fr, b_fr)
+            p.sharp = amt
+            p.info["sharp"] = {"amount": round(amt, 3), "a": round(ea, 2), "b": round(eb, 2)}
+        if o["morph"]:
+            fa, fb = get_a(p.a), p.correct_b(get_b(p.b + 1), p.b + 1)
+            shape = texture.shape_diff(fa, fb)
+            move = max(texture.motion_px(get_a(max(0, p.a - 1)), fa),
+                       texture.motion_px(fb, p.correct_b(get_b(min(B.last, p.b + 2)), min(B.last, p.b + 2))))
+            rec = texture.recommend(shape, move)
+            blend = o.get("blend") or "auto"
+            p.info.update(shape_px=round(shape, 2), move_px=round(move, 2), blend_rec=rec,
+                          dissolve_frames=texture.dissolve_len(move))
+            self._apply_blend(p, rec if blend == "auto" else blend)
         return p
+
+    def _apply_blend(self, p, blend):
+        """보통 후보의 보간 구간을 모핑 또는 디졸브로 정한다 (디졸브 길이는 움직임으로 4 또는 6프레임)."""
+        p.blend = blend
+        p.info["blend"] = blend
+        if blend == "dissolve":
+            L = p.info.get("dissolve_frames", 4)
+            p.window = window(p.a, p.b, p.last_a, p.last_b, half=L // 2)
+            p.info["morph_window"] = list(p.window) if p.window else None
 
     # ---------- 2. 계획 ----------
     def _plans(self, choices, options, method):
@@ -266,14 +297,20 @@ class Job:
             mix = p.mix_at(n - p.a)
             if mix is not None:
                 d = n - p.a
-                return morph.between(proc(k, n), proc(k + 1, p.b + d), mix, p.method)
+                return Job._blend(p, proc(k, n), proc(k + 1, p.b + d), mix)
         if k > 0:                               # 앞 이음매의 보간 구간 (뒤쪽)
             p = plans[k - 1]
             d = n - p.b
             mix = p.mix_at(d)
             if mix is not None and d > 0:
-                return morph.between(proc(k - 1, p.a + d), proc(k, n), mix, p.method)
+                return Job._blend(p, proc(k - 1, p.a + d), proc(k, n), mix)
         return proc(k, n)
+
+    @staticmethod
+    def _blend(p, fa, fb, mix):
+        if p.blend == "dissolve":
+            return cv2.addWeighted(fa, 1.0 - mix, fb, mix, 0)
+        return morph.between(fa, fb, mix, p.method)
 
     # ---------- 3. 저장 ----------
     def render(self, choices, options=None, out_path=None, progress=None, method="rife", cancel=None):
@@ -347,6 +384,40 @@ class Job:
                     f = cv2.resize(f, size, interpolation=cv2.INTER_AREA)
                 out.append(f)
         return out, f1 - f0 + 1, plan.info, (f0, f1, g0, g1)
+
+    def preview_pair(self, k, cand, seconds=1.0, option=None, method="opencv", size=None):
+        """보통 후보에서 모핑과 디졸브 미리보기를 함께 만든다 (보간 구간 밖 프레임은 한 번만 만든다).
+        돌려주는 값: ({"morph": 프레임들, "dissolve": 프레임들}, 이음매 순번, 정보, 구간)"""
+        A, B = self.sources[k], self.sources[k + 1]
+        o = {"color": True, "align": True, "morph": True}
+        o.update(option or {})
+        o["blend"] = "morph"
+        pm = self._make(k, cand, o, A.get, B.get, method)
+        pd = copy.copy(pm)
+        pd.info = dict(pm.info)
+        self._apply_blend(pd, "dissolve")
+        s = max(1, round(float(self.fps) * seconds))
+        f0, f1 = max(0, pm.a - s + 1), pm.a
+        g0, g1 = pm.b + 1, min(B.last, pm.b + s)
+        cache = {}
+
+        def proc(kk, n):
+            key = (kk, n)
+            if key not in cache:
+                cache[key] = A.get(n) if kk == 0 else pm.correct_b(B.get(n), n)
+            return cache[key]
+
+        out = {"morph": [], "dissolve": []}
+        for kk, lo, hi in ((0, f0, f1), (1, g0, g1)):
+            for n in range(lo, hi + 1):
+                for name, p in (("morph", pm), ("dissolve", pd)):
+                    f = self._frame([p], proc, kk, n)
+                    if size:
+                        f = cv2.resize(f, size, interpolation=cv2.INTER_AREA)
+                    out[name].append(f)
+        info = dict(pm.info)
+        info["dissolve_window"] = list(pd.window) if pd.window else None
+        return out, f1 - f0 + 1, info, (f0, f1, g0, g1)
 
     def preview(self, k, cand, out_path, seconds=1.0, option=None, method="opencv"):
         """이음매 k 를 후보 cand 로 이었을 때 앞뒤 seconds 초를 짧은 영상 파일로 만든다 (소리 포함)."""
