@@ -52,6 +52,7 @@
             </div>
             <div class="pv-ctrl">
               <button class="btn-sm" id="pvPlay" type="button">멈춤</button>
+              <button class="snd" id="pvSound" type="button" aria-pressed="false" title="소리 켜기"></button>
               <div class="speed" id="pvSpeed" role="group" aria-label="재생 속도">
                 <button type="button" data-speed="1" class="on">1배</button><button type="button" data-speed="0.5">0.5배</button><button type="button" data-speed="0.25">0.25배</button>
               </div>
@@ -61,7 +62,9 @@
         </div>
 
         <div id="seams"></div>
+        <div class="outdir" id="outDir"><span class="od-label">저장 폴더</span><span class="od-path" id="odPath"></span><button class="btn-sm" id="btnOutDir" type="button">바꾸기</button></div>
         <div class="result" id="result" hidden></div>
+        <audio id="pvAudio" preload="auto"></audio>
       </section>
 
       <div class="drop-over" aria-hidden="true"><span>놓으면 목록에 올라가요</span></div>

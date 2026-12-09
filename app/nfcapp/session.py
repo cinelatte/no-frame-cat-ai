@@ -36,7 +36,7 @@ from nfc import trim as ntrim
 from nfc.engine import CUT_MORPH, MORPH_LENS, OVERLAP_MAX, Job
 from nfc.io import Cancelled, VideoError
 
-from . import config
+from . import config, settings
 from .log import get_logger
 
 log = get_logger()
@@ -70,6 +70,7 @@ class Session:
         self.progress = 0.0
         self.message = ""
         self.result = None         # 마지막 결과 파일 경로
+        self.settings = settings.load()
         self.mode = "join"         # "join" 이어 붙이기 | "color" 색감만 맞추기
         self.cm_videos = []        # 색감만 맞추기 목록 (이어 붙이기 목록과 따로)
         self.cm_ref = None         # 기준 컷 id
@@ -95,6 +96,7 @@ class Session:
             cm_ready = [v for v in self.cm_videos if v["status"] == "ready"]
             return {
                 "mode": self.mode,
+                "out_dir": self.settings.get("out_dir"),
                 "cm": {"videos": [_video_dict(v) for v in self.cm_videos], "ref": self.cm_ref,
                        "strength": {str(k): v for k, v in self.cm_strength.items()},
                        "info": None if self.cm_info is None else {str(k): v for k, v in self.cm_info.items()},
@@ -294,21 +296,52 @@ class Session:
             job = self.job
         with self._preview_lock:
             try:
-                frames, seam_at, info, _ = job.preview_frames(seam, cand, config.PREVIEW_SECONDS, opt,
+                frames, seam_at, info, ranges = job.preview_frames(seam, cand, config.PREVIEW_SECONDS, opt,
                                                               method="opencv", size=config.PREVIEW_SIZE)
             except Exception:
                 log.error("preview failed\n%s", traceback.format_exc())
                 return None
         q = [cv2.IMWRITE_JPEG_QUALITY, config.PREVIEW_JPEG_QUALITY]
         data = [base64.b64encode(cv2.imencode(".jpg", f, q)[1].tobytes()).decode("ascii") for f in frames]
+        audio = None
+        try:
+            raw = job.preview_audio(seam, ranges)
+            audio = base64.b64encode(raw).decode("ascii") if raw else None
+        except Exception:
+            log.error("preview audio failed\n%s", traceback.format_exc())
         return {"seam": seam, "idx": idx, "frames": data, "seam_at": seam_at, "fps": float(job.fps),
-                "color": opt["color"], "align": opt["align"], "morph": opt["morph"]}
+                "color": opt["color"], "align": opt["align"], "morph": opt["morph"], "audio": audio}
 
     # ------------------------------------------------------------ 이어 붙이기
+    # ------------------------------------------------------------ 저장 폴더
+    def set_out_dir(self, path):
+        """이어 붙이기 결과를 저장할 폴더를 정하고 기억한다."""
+        if not path or not os.path.isdir(path):
+            return False
+        with self._lock:
+            self.settings["out_dir"] = os.path.abspath(path)
+            settings.save(self.settings)
+        self._emit("list")
+        return True
+
+    def _out_path(self, job):
+        """저장할 파일 경로. 폴더를 고르지 않았으면 첫 영상과 같은 폴더."""
+        d = self.settings.get("out_dir")
+        if not d:
+            return None
+        stem = os.path.splitext(os.path.basename(job.paths[0]))[0]
+        return nio.unique_path(os.path.join(d, f"{stem}_NoFrameCat.mp4"))
+
     def render(self):
+        """저장 폴더가 없어졌으면 "need_dir" 을 돌려준다 (창에서 폴더를 다시 고르게 함)."""
         with self._lock:
             if not self.state()["can_render"]:
                 return False
+            d = self.settings.get("out_dir")
+            if d and not os.path.isdir(d):
+                self._emit("notice", message=f"저장 폴더를 찾을 수 없어요 ({d}). 저장할 폴더를 다시 골라 주세요.",
+                           error=True)
+                return "need_dir"
             self.busy, self.progress, self.message = "render", 0.0, "준비 중"
             self._cancel.clear()
             choices = [s["cands"][s["chosen"]] for s in self.seams]
@@ -323,7 +356,8 @@ class Session:
         t = time.time()
         try:
             method = "rife" if self.rife else "opencv"
-            out, info = job.render(choices, options, progress=self._progress, method=method, cancel=self._cancel)
+            out, info = job.render(choices, options, out_path=self._out_path(job), progress=self._progress,
+                                   method=method, cancel=self._cancel)
             log.info("render %.1fs %s %s", time.time() - t, out, info)
             with self._lock:
                 self.result = out

@@ -9,6 +9,8 @@
 
   const X_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13"/></svg>';
   const UP_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10l5-5 5 5"/></svg>';
+  const SND_ON = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h3l4-3v10l-4-3H3z" fill="currentColor"/><path d="M13 7.5a3.5 3.5 0 010 5M15.5 5a7 7 0 010 10"/></svg>';
+  const SND_OFF = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h3l4-3v10l-4-3H3z" fill="currentColor"/><path d="M13 8l4 4M17 8l-4 4"/></svg>';
   const DOWN_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6l5 5 5-5"/></svg>';
 
   /* ------------------------------------------------------------ 연결 */
@@ -23,7 +25,7 @@
     const call = (name) => (...args) => fetch("/api/" + name, { method: "POST", body: JSON.stringify(args) }).then((r) => r.json());
     const names = ["state", "pick_files", "add_paths", "remove", "move", "analyze", "choose", "set_option", "preview",
       "render", "stop", "save_last_frame", "save_tail", "reveal", "open_logs", "info", "set_trim", "trim_frames",
-      "set_mode", "cm_remove", "cm_set_ref", "cm_set_strength", "cm_analyze", "cm_preview", "cm_render"];
+      "set_mode", "pick_out_dir", "set_out_dir", "cm_remove", "cm_set_ref", "cm_set_strength", "cm_analyze", "cm_preview", "cm_render"];
     const b = {};
     names.forEach((n) => (b[n] = call(n)));
     const es = new EventSource("/events");
@@ -31,7 +33,7 @@
     return b;
   }
 
-  async function boot() { st = await api.state(); render(); }
+  async function boot() { st = await api.state(); render(); renderSound(); }
 
   /* ------------------------------------------------------------ 알림 */
   window.nfc = {
@@ -205,6 +207,14 @@
     if (b === "cm_render") progressBar($("cmResult"), "저장 중");
   }
 
+  function renderOutDir() {
+    const p = $("odPath");
+    if (st.out_dir) { p.textContent = st.out_dir; p.title = st.out_dir; p.classList.remove("def"); }
+    else { p.textContent = "첫 영상과 같은 폴더"; p.title = "폴더를 고르지 않으면 첫 번째 영상과 같은 폴더에 저장해요"; p.classList.add("def"); }
+    $("outDir").hidden = !st.seams;
+    $("btnOutDir").disabled = st.busy === "render";
+  }
+
   function renderResult() {
     const r = $("result");
     if (st.busy === "render") { renderBusy(); return; }
@@ -229,6 +239,7 @@
     renderList();
     $("work").hidden = !(st.busy === "analyze" || st.busy === "render" || st.seams);
     renderSeams();
+    renderOutDir();
     renderResult();
     renderCm();
     renderBusy();
@@ -258,27 +269,62 @@
   }
 
   /* ------------------------------------------------------------ 미리보기 (이어 붙이기) */
+  // 미리보기 재생: 시계 기준으로 프레임을 고르고, 소리를 켜면 1배속에서만 같은 위치의 소리를 함께 재생한다
   const pv = {
     frames: [], seamAt: 0, fps: 30, speed: 1, i: 0, timer: null, playing: false, key: null, req: 0,
+    sound: false, hasAudio: false, t0: 0,
+    audio: $("pvAudio"),
     show() {
       if (!this.frames.length) return;
       $("pvImg").src = "data:image/jpeg;base64," + this.frames[this.i];
       $("pvPos").style.width = (100 * this.i / Math.max(1, this.frames.length - 1)) + "%";
     },
-    tick() {
-      this.i = (this.i + 1) % this.frames.length;
-      // 한 바퀴 돌 때마다 맨 앞에서 잠깐 멈춘다
-      const delay = this.i === 0 ? 500 : 1000 / (this.fps * this.speed);
-      this.show();
-      this.timer = setTimeout(() => this.tick(), delay);
+    frameMs() { return 1000 / (this.fps * this.speed); },
+    audible() { return this.sound && this.hasAudio && this.speed === 1 && this.playing; },
+    syncAudio() {
+      const a = this.audio;
+      if (!this.audible()) { if (!a.paused) a.pause(); return; }
+      const t = this.i / this.fps;
+      if (a.paused) { try { a.currentTime = t; } catch (e) {} a.play().catch(() => {}); }
+      else if (Math.abs(a.currentTime - t) > 0.12) { try { a.currentTime = t; } catch (e) {} }
     },
-    play() { this.stop(); this.playing = true; $("pvPlay").textContent = "멈춤"; this.timer = setTimeout(() => this.tick(), 1000 / (this.fps * this.speed)); },
-    pause() { this.stop(); this.playing = false; $("pvPlay").textContent = "재생"; },
+    tick() {
+      const n = this.frames.length, now = performance.now();
+      // 소리가 나는 동안은 소리 위치를 기준으로 프레임을 골라 화면과 소리를 딱 맞춘다
+      const byAudio = this.audible() && !this.audio.paused && this.audio.currentTime > 0;
+      const next = byAudio ? Math.floor(this.audio.currentTime * this.fps) : Math.floor((now - this.t0) / this.frameMs());
+      if (byAudio) this.t0 = now - next * this.frameMs();
+      if (next >= n) {
+        // 한 바퀴 돌면 맨 앞에서 잠깐 멈춘다 (소리도 함께 멈췄다가 다시 시작)
+        this.i = 0; this.show(); this.audio.pause();
+        this.timer = setTimeout(() => { this.t0 = performance.now(); this.show(); this.syncAudio(); this.loop(); }, 500);
+        return;
+      }
+      if (next !== this.i) { this.i = next; this.show(); }
+      if (!byAudio) this.syncAudio();
+      this.loop();
+    },
+    loop() { this.timer = setTimeout(() => this.tick(), Math.max(4, this.frameMs() / 2)); },
+    play() {
+      this.stop(); this.playing = true; $("pvPlay").textContent = "멈춤";
+      this.t0 = performance.now() - this.i * this.frameMs();
+      this.syncAudio(); this.loop();
+    },
+    pause() { this.stop(); this.playing = false; $("pvPlay").textContent = "재생"; this.audio.pause(); },
     rewind() { this.pause(); this.i = 0; this.show(); },
     stop() { clearTimeout(this.timer); this.timer = null; },
   };
 
-  function hidePreview() { pv.pause(); pv.frames = []; pv.key = null; $("preview").hidden = true; }
+  function renderSound() {
+    const b = $("pvSound");
+    b.disabled = !pv.hasAudio;
+    b.setAttribute("aria-pressed", pv.sound && pv.hasAudio ? "true" : "false");
+    b.innerHTML = pv.sound && pv.hasAudio ? SND_ON : SND_OFF;
+    b.classList.toggle("dim", pv.speed !== 1);
+    b.title = !pv.hasAudio ? "이 구간에는 소리가 없어요" : pv.speed !== 1 ? "느린 재생에서는 소리가 나지 않아요" : pv.sound ? "소리 끄기" : "소리 켜기";
+  }
+
+  function hidePreview() { pv.pause(); pv.frames = []; pv.key = null; pv.hasAudio = false; pv.audio.removeAttribute("src"); $("preview").hidden = true; }
 
   async function loadPreview(seam, idx) {
     if (!st.seams || st.busy) return;
@@ -299,6 +345,9 @@
     $("preview").classList.remove("loading");
     if (!r) { showToast("미리보기를 만들지 못했어요.", true); return; }
     pv.frames = r.frames; pv.seamAt = r.seam_at; pv.fps = r.fps; pv.i = 0; pv.key = seam + ":" + idx;
+    pv.hasAudio = !!r.audio;
+    if (r.audio) pv.audio.src = "data:audio/wav;base64," + r.audio; else pv.audio.removeAttribute("src");
+    renderSound();
     $("pvSeam").style.left = (100 * (r.seam_at - 0.5) / Math.max(1, r.frames.length - 1)) + "%";
     pv.show();
     pv.play();
@@ -566,7 +615,9 @@
   };
   $("btnRender").onclick = () => {
     if ($("btnRender").dataset.mode === "stop") { api.stop(); return; }
-    isColor() ? api.cm_render() : api.render();
+    if (isColor()) { api.cm_render(); return; }
+    // 기억해 둔 저장 폴더가 없어졌으면 폴더를 다시 고르고, 고르면 바로 이어 붙인다
+    api.render().then(async (r) => { if (r === "need_dir" && await api.pick_out_dir()) api.render(); });
   };
   $("btnFolder").onclick = () => {
     if (isColor()) { if (st.cm.results && st.cm.results.length) api.reveal(st.cm.results[0]); }
@@ -577,10 +628,13 @@
   $("btnLogs").onclick = () => api.open_logs();
   $("infoModal").addEventListener("click", (e) => { if (e.target.id === "infoModal") $("infoModal").hidden = true; });
   $("pvPlay").onclick = () => (pv.playing ? pv.pause() : pv.play());
+  $("pvSound").onclick = () => { pv.sound = !pv.sound; renderSound(); pv.syncAudio(); };
+  $("btnOutDir").onclick = () => { if (st.busy !== "render") api.pick_out_dir(); };
   $("pvSpeed").addEventListener("click", (e) => {
     const b = e.target.closest("button[data-speed]"); if (!b) return;
     pv.speed = Number(b.dataset.speed);
     $("pvSpeed").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+    renderSound();
     if (pv.playing) pv.play();
   });
   $("pvTrack").addEventListener("click", (e) => {

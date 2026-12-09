@@ -42,6 +42,12 @@ OVERLAP_MIN = 0.25    # 두 영상 모두 이만큼은 멈춰 있어야 겹치�
 OVERLAP_SPILL = 0.25  # 멈춘 구간 뒤 움직임이 막 시작되는 부분도 이만큼은 겹치기에 넣을 수 있다
 
 
+def _shift_inputs(part):
+    """필터 문자열 맨 앞의 '[n:a]' 입력 번호를 1 올린다 (앞에 영상 파일 입력이 하나 더 붙을 때)."""
+    import re
+    return re.sub(r"^\[(\d+):a\]", lambda m: f"[{int(m.group(1)) + 1}:a]", part)
+
+
 class _Sampler:
     """colormatch.sample 에 넘길 수 있게 get 함수를 영상처럼 감싼 것."""
 
@@ -347,9 +353,10 @@ class Job:
         return out_path, info
 
     # ---------- 소리 ----------
-    def _mux(self, video, segs, out_path, total_frames):
-        """영상에 소리를 붙인다. 구간마다 원본 소리를 잘라 이어 붙이고, 이음매에서는 AUDIO_FADE 초,
-        중간을 잘라낸 자리에서는 CUT_FADE 초 겹친다. segs 의 번호는 자른 결과 기준이다."""
+    def _audio_graph(self, segs, total_frames):
+        """segs 의 소리를 잘라 이어 붙이는 ffmpeg 입력과 필터. 이음매에서는 AUDIO_FADE 초,
+        중간을 잘라낸 자리에서는 CUT_FADE 초 겹친다. segs 의 번호는 자른 결과 기준. 소리가 하나도 없으면 None.
+        필터의 입력 번호는 0 부터 (영상 파일을 앞에 붙일 때는 _shift_inputs 로 1씩 민다)."""
         fps = float(self.fps)
         pieces = []                                  # (영상 k, 원본 시작 초, 원본 끝 초, 앞과 겹치는 길이)
         for idx, (k, f0, f1) in enumerate(segs):
@@ -360,9 +367,7 @@ class Job:
                 pieces.append((k, r0 / fps, (r1 + 1) / fps, d))
         auds = [self.sources[k].info["audio"] for k, _, _, _ in pieces]
         if not any(auds):
-            run([_io.FFMPEG, "-v", "error", "-y", "-i", video, "-c", "copy", "-movflags", "+faststart",
-                 out_path], check=True)
-            return
+            return None
         sr = next(a["sample_rate"] for a in auds if a)
         inputs, parts = [], []
         for idx, (k, t0, t1, d_in) in enumerate(pieces):
@@ -375,7 +380,7 @@ class Job:
             s, e = t0 - lead, t1 + tail
             if auds[idx]:
                 inputs += ["-i", self.sources[k].path]
-                parts.append(f"[{len(inputs) // 2}:a]atrim=start={s:.6f}:end={e:.6f},asetpts=PTS-STARTPTS,"
+                parts.append(f"[{len(inputs) // 2 - 1}:a]atrim=start={s:.6f}:end={e:.6f},asetpts=PTS-STARTPTS,"
                              f"aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo,"
                              f"apad=whole_dur={e - s:.6f}[s{idx}]")
             else:
@@ -384,8 +389,38 @@ class Job:
         for idx in range(1, len(pieces)):
             parts.append(f"[{cur}][s{idx}]acrossfade=d={pieces[idx][3]}:c1=tri:c2=tri[x{idx}]")
             cur = f"x{idx}"
-        dur = total_frames / fps
-        parts.append(f"[{cur}]apad,atrim=duration={dur:.6f}[aout]")
+        parts.append(f"[{cur}]apad,atrim=duration={total_frames / fps:.6f}[aout]")
+        return inputs, parts
+
+    def _mux(self, video, segs, out_path, total_frames):
+        """영상에 소리를 붙인다 (_audio_graph 참고)."""
+        g = self._audio_graph(segs, total_frames)
+        if g is None:
+            run([_io.FFMPEG, "-v", "error", "-y", "-i", video, "-c", "copy", "-movflags", "+faststart",
+                 out_path], check=True)
+            return
+        inputs, parts = g
+        parts = [_shift_inputs(x) for x in parts]
         run([_io.FFMPEG, "-v", "error", "-y", "-i", video] + inputs +
             ["-filter_complex", ";".join(parts), "-map", "0:v", "-map", "[aout]", "-c:v", "copy",
              "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", out_path], check=True)
+
+    def preview_audio(self, k, ranges):
+        """미리보기 구간 (f0, f1, g0, g1) 의 소리를 저장할 때와 같은 방식으로 이어 붙인 WAV 바이트.
+        (창의 웹 표시 엔진이 어떤 것이든 재생할 수 있게 압축하지 않은 WAV.) 소리가 없으면 None."""
+        import tempfile
+        f0, f1, g0, g1 = ranges
+        g = self._audio_graph([(k, f0, f1), (k + 1, g0, g1)], (f1 - f0 + 1) + (g1 - g0 + 1))
+        if g is None:
+            return None
+        inputs, parts = g
+        fd, out = tempfile.mkstemp(suffix=".wav", prefix="nfc_pv_")
+        os.close(fd)
+        try:
+            run([_io.FFMPEG, "-v", "error", "-y"] + inputs + ["-filter_complex", ";".join(parts), "-map", "[aout]",
+                 "-c:a", "pcm_s16le", out], check=True)
+            with open(out, "rb") as fh:
+                return fh.read()
+        finally:
+            if os.path.exists(out):
+                os.remove(out)

@@ -3,6 +3,7 @@
 화면은 ui/index.html (NO BGM CAT 과 같은 HTML·CSS 구조), 창은 운영체제 내장 웹 표시 엔진
 (Windows: Edge WebView2, Mac: WKWebView)으로 띄운다.
 """
+import os
 import json
 import subprocess
 import sys
@@ -64,6 +65,22 @@ class Api:
         paths = self._window.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=True,
                                                 file_types=(f"영상 파일 ({exts})", "모든 파일 (*.*)"))
         return self._s.add(list(paths)) if paths else []
+
+    def pick_out_dir(self):
+        """저장 폴더 고르기. 기억해 둔 폴더(없으면 첫 영상 폴더)에서 창을 연다."""
+        import webview
+        st = self._s.state()
+        start = st.get("out_dir")
+        if not start or not os.path.isdir(start):
+            start = os.path.dirname(st["videos"][0]["path"]) if st["videos"] else ""
+        res = self._window.create_file_dialog(webview.FileDialog.FOLDER, directory=start or "")
+        if not res:
+            return False
+        path = res[0] if isinstance(res, (list, tuple)) else res
+        return self._s.set_out_dir(path)
+
+    def set_out_dir(self, path):
+        return self._s.set_out_dir(str(path))
 
     def add_paths(self, paths):
         return self._s.add([p for p in paths if p])
@@ -140,7 +157,7 @@ class Api:
                          ["보간", "RIFE v4.6" if self._s.rife else "대체 방식 (RIFE 를 찾지 못함)"],
                          ["프로그램 폴더", str(config.app_dir())],
                          ["색감 맞춤", "3D 색 지도 (이음매에서 만들어 뒤 영상 전체에 적용)"],
-                         ["결과 저장", "첫 번째 영상과 같은 폴더 · 첫영상이름_NoFrameCat"],
+                         ["결과 저장", "고른 저장 폴더 (고르지 않으면 첫 번째 영상과 같은 폴더) · 첫영상이름_NoFrameCat"],
                          ["이음매 종류", "멈춘 구간 겹치기(보간 최대 1초) · 하드컷은 그대로 잇기 + 색감만 맞춤"],
                          ["자르기", "1프레임 단위 · 앞·끝과 중간 여러 구간 (원본은 그대로)"],
                          ["색감만 맞추기", "원본과 같은 폴더 · 원본이름_ColorMatch (기준 컷은 저장하지 않음)"],

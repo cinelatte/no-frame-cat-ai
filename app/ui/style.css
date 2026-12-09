@@ -258,3 +258,18 @@ input[type=range]:disabled::-webkit-slider-thumb { background: var(--red-dim); }
 .lens button:disabled { border-color: var(--red-dim); color: var(--red-dim); }
 .lens button.on:disabled { background: var(--red-dim); color: #fff; }
 .len-note { margin-left: 8px; font-size: 12px; color: var(--sub); white-space: nowrap; }
+
+/* 미리보기 소리 버튼 */
+.snd { flex: none; width: 40px; height: 40px; border: 1.5px solid var(--red); background: #fff; color: var(--red); display: flex; align-items: center; justify-content: center; padding: 0; }
+.snd svg { width: 20px; height: 20px; }
+.snd[aria-pressed="true"] { background: var(--red); color: #fff; }
+.snd.dim[aria-pressed="true"] { background: var(--red-dim); border-color: var(--red-dim); }
+.snd:disabled { border-color: var(--red-dim); color: var(--red-dim); background: #fff; }
+
+/* 저장 폴더 */
+.outdir { margin-top: 18px; display: flex; align-items: center; gap: 12px; border-top: 1.5px solid var(--red); padding-top: 12px; font-size: 14px; }
+.od-label { font-weight: 600; white-space: nowrap; }
+.od-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.od-path.def { color: var(--sub); }
+.outdir .btn-sm { flex: none; }
+.outdir[hidden] { display: none; }
