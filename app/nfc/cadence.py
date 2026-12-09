@@ -10,6 +10,7 @@ Seedance 는 24fps 로 만드는데, 내려받은 파일이 30fps 인 경우가 
 그 밖에
   "24"     : 이미 24fps — 그대로.
   "drop"   : 변환 흔적이 없는 30fps — 다섯 장 중 한 장을 빼서 24fps 로 (새로 그리는 프레임 없음).
+             뺄 자리는 프레임마다 움직임을 재서, 뺀 뒤 움직임이 가장 고르게 되는 곳으로 고른다.
   "other"  : 그 밖의 초당 프레임 수 — 24fps 시간 위치에 가장 가까운 프레임을 쓴다.
 
 plan["map"] 은 결과(24fps) 프레임마다 (원본 앞 프레임, 원본 뒤 프레임, 비율) — 비율 0 이면 앞 프레임 그대로.
@@ -138,13 +139,53 @@ def analyze(path, info=None):
                 if abs(len(mp) - n * OUT_FPS / fps) > 2:      # 길이가 맞지 않으면 쓰지 않음 (소리와 어긋남)
                     plan = {"fps_in": fps, "n_in": n, "type": "drop", "map": [(j, j, 0.0) for j in _nearest(n, fps)]}
             else:
-                mp = [(j, j, 0.0) for j in _nearest(n, fps)]
-                plan.update(type="drop", map=mp)
+                keep = _smart_keep(_motion(frames[:n]), n, len(_nearest(n, fps)))
+                plan.update(type="drop", map=[(j, j, 0.0) for j in keep])
     else:
         plan.update(type="other", map=[(j, j, 0.0) for j in _nearest(n, fps)])
     plan["n_out"] = len(plan["map"])
     plan["label"] = LABELS.get(plan["type"]) or f"{fps:g}fps → 24fps로 맞춤"
     return plan
+
+
+DRIFT = 0.75       # 뺀 장 수가 고르게 뺐을 때보다 이만큼 넘게 앞서거나 뒤처지지 않게 (소리와 어긋나지 않도록)
+MIN_STEP = 0.5     # 거의 멈춘 장면에서 작은 흔들림이 판단을 좌우하지 않도록 (픽셀)
+
+
+def _smart_keep(m, n, n_out):
+    """다섯 장 중 한 장을 빼되, 뺀 뒤 움직임이 가장 고르게 되는 자리를 고른다 (두 장 잇달아 빼지 않음).
+
+    m[j] 는 j → j+1 움직임. 남길 프레임 번호 목록(n_out 장)을 돌려준다."""
+    D = n - n_out
+    if D <= 0 or len(m) < n - 1:
+        return _nearest(n, OUT_FPS * n / max(n_out, 1))
+    loc = np.array([np.median(m[max(0, j - 7):j + 8]) for j in range(n - 1)])
+    loc = np.maximum(loc, MIN_STEP) * n / n_out          # 빼고 난 뒤 한 걸음의 기대 크기
+    rate = D / (n - 1)
+    INF = 1e18
+    best = {(0, 0): (0.0, None)}                         # (프레임, 뺀 수) → (비용, 이전 상태)
+    for i in range(n):
+        for d in range(max(0, int(i * rate - DRIFT) - 1), min(D, int(i * rate + DRIFT) + 1) + 1):
+            cur = best.get((i, d))
+            if cur is None:
+                continue
+            for g in (1, 2):
+                k, nd = i + g, d + g - 1
+                if k >= n or nd > D or abs(nd - k * rate) > DRIFT + 0.5:
+                    continue
+                s = float(m[i:k].sum())
+                t = (loc[i] + loc[k - 1]) / 2
+                c = cur[0] + ((s - t) / t) ** 2
+                if c < best.get((k, nd), (INF,))[0]:
+                    best[(k, nd)] = (c, (i, d))
+    end = (n - 1, D) if (n - 1, D) in best else (n - 2, D - 1)
+    if end not in best:
+        return _nearest(n, OUT_FPS * n / max(n_out, 1))
+    keep, st = [], end
+    while st is not None:
+        keep.append(st[0])
+        st = best[st][1]
+    return keep[::-1]
 
 
 def _nearest(n, fps):
