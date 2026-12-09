@@ -135,7 +135,7 @@
       body = `앞뒤 영상을 자르지 않고<br>멈춘 구간끼리 겹쳐 보간 (최대 ${c.lmax_sec}초)`;
     } else if (c.kind === "hardcut") {
       tag = `<span class="grade g1">하드컷</span>`;
-      body = c.color_ok === false ? `자르지 않고 바로 붙임<br>같은 물체가 없어 색감은 그대로` : `자르지 않고 바로 붙임<br>색감만 앞 영상에 맞춤`;
+      body = c.color_ok === false ? `자르지 않고 바로 붙임<br>같은 물체가 없어 색감은 그대로` : (c.color_info && c.color_info.method === "scene" ? `자르지 않고 바로 붙임<br>장면이 달라 밝기·재질별로 앞 영상 색감에 맞춤` : `자르지 않고 바로 붙임<br>색감만 앞 영상에 맞춤`);
     } else {
       const cut = c.cut_a_sec === 0 ? "앞 영상은 자르지 않음" : `앞 영상 끝 ${c.cut_a_sec}초 잘라냄`;
       body = `${cut}<br>뒤 영상 앞 ${c.cut_b_sec}초 잘라냄`;
@@ -164,7 +164,7 @@
       const alignOff = lock || k !== "cut", morphOff = lock || k !== "cut";
       const alignOn = k === "cut" ? s.align : false, morphOn = k === "cut" ? s.morph : k === "overlap";
       const alignTip = k === "overlap" ? "멈춘 구간 겹치기에서는 보간이 위치까지 서서히 맞춰 줘요" : k === "hardcut" ? "하드컷에서는 위치를 맞추지 않아요" : "뒤 영상의 화면을 살짝 밀고 확대해서 앞 영상 위치에 맞춰요 (최대 5% 확대)";
-      const colorTip = k === "hardcut" ? (c.color_ok === false ? "두 숏에서 같은 물체를 찾지 못해 색감은 바꾸지 않아요 (밝기·색 차이가 연출일 수 있어서)" : "두 숏에서 같은 물체를 찾아 뒤 영상 전체의 색감을 앞 영상에 맞춰요") : "뒤 영상 전체의 색감을 앞 영상에 맞춰요 (밝기·대비·색 기울기·색별 차이)";
+      const colorTip = k === "hardcut" ? (c.color_ok === false ? "두 숏에서 같은 물체를 찾지 못해 색감은 바꾸지 않아요 (밝기·색 차이가 연출일 수 있어서)" : (c.color_info && c.color_info.method === "scene" ? "두 숏이 서로 다른 장면이라, 같은 밝기의 곳끼리 비교해 뒤 영상 전체의 색감을 앞 영상 쪽으로 맞춰요 (얼굴은 덜 바꿔요)" : "두 숏에서 같은 물체를 찾아 뒤 영상 전체의 색감을 앞 영상에 맞춰요")) : "뒤 영상 전체의 색감을 앞 영상에 맞춰요 (밝기·대비·색 기울기·색별 차이)";
       return `<div class="seam" data-seam="${s.index}"><div class="seam-head"><h3>이음매 ${s.index + 1}</h3>` +
         `<span class="from">${esc(s.from)} → ${esc(s.to)}</span>` +
         (s.hardcut ? `<span class="hc-tag" title="두 영상이 이어지는 장면이 아니라 서로 다른 숏으로 보여요. 다른 후보를 골라 이어 붙일 수도 있어요.">하드컷으로 보여요</span>` : "") + `</div>` +
@@ -402,7 +402,8 @@
       if (info.de_before != null) t += ` 그 지점들의 색 차이 ${info.de_before} → ${info.de_after} (ΔE, 2 이하면 거의 구분 안 됨)`;
       return t;
     }
-    return `두 컷에서 같은 물체를 충분히 찾지 못해(${info.pairs}곳), 컷 전체의 밝기·색 분포를 맞추는 방식으로 맞췄어요. 장면 구성이 많이 다르면 덜 정확할 수 있어요.`;
+    if (info.method === "linear") return `두 컷에서 같은 물체의 같은 지점 ${info.pairs.toLocaleString()}곳을 찾아, 채널별 밝기·대비를 맞췄어요.`;
+    return `두 컷이 서로 다른 장면이라(같은 지점 ${info.pairs}곳), 같은 밝기의 곳끼리 색 기울기를 비교해 맞췄어요. 얼굴은 잿빛이 되지 않게 덜 바꾸고, 어두운 연출은 크게 바꾸지 않아요.`;
   }
 
   function renderCm() {

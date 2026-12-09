@@ -66,7 +66,7 @@ class _Sampler:
         self.get, self.n, self.last = get, n, n - 1
 
 
-HARDCUT_COLOR_METHODS = ("pairs", "linear")   # 하드컷에서 색감을 바꾸는 경우 (같은 물체로 맞춘 경우만)
+HARDCUT_COLOR_METHODS = ("pairs", "linear", "scene")   # 하드컷에서 색감을 바꾸는 경우 (scene: 장면이 달라 밝기·재질별로 맞춤)
 
 
 class _CMGrade:

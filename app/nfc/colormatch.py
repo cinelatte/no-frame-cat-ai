@@ -8,7 +8,8 @@
    색 곡선 + 색별 보정, 자료가 성긴 만큼 더 조심스럽게).
    짝이 조금뿐이면(구도가 많이 다른 숏끼리 등) 채널별 밝기·대비만 맞추고, 그것도 실제로 색 차이를 줄이지 못하면
    (짝지은 점의 절반으로 만든 변환을 나머지 절반으로 검사) 바꾸지 않는다.
-3. 짝지은 점이 거의 없으면 (공통 물체가 안 보이면) 두 컷 전체의 밝기·색 분포를 맞추는 방식으로 바꾼다.
+3. 짝지은 점이 거의 없거나 채널별 변환도 색 차이를 줄이지 못하면 (장면이 다른 영상), 같은 밝기의 곳끼리
+   색 기울기를 비교하는 방식(scenetone)으로 맞춘다. 옮기는 양에 한도가 있고 피부는 덜 옮긴다.
 
 강도(0~1)는 원본과 맞춘 결과를 섞는 비율이다.
 """
@@ -21,6 +22,7 @@ import numpy as np
 from . import grade as G
 from . import io as _io
 from .io import Cancelled, FrameSource, VideoError, Writer, output_path, run
+from .scenetone import SceneTone
 
 SAMPLES = 8            # 컷마다 뽑는 장면 수
 WIDTH = 640            # 짝짓기용 축소 폭
@@ -163,16 +165,23 @@ class ColorMatch:
             self.info["method"] = "pairs"
             self.luts = G._fit_curves(tv, rv, bins=16, min_n=12)
             self.grid = G._fit_grid(tv, rv, self.luts, lam=60.0)
-        elif len(tv) >= MIN_LINEAR:
-            luts, gain = _linear_checked(tv, rv)
-            self.info.update(method="linear" if luts is not None else "none", check_gain=gain)
-            self.luts = luts if luts is not None else ident
-            self.grid = np.zeros((G.N3, G.N3, G.N3, 3), np.float32)
         else:
-            self.info["method"] = "distribution"
-            self.luts = _dist_curves(tgt_frames, ref_frames)
+            luts, gain = _linear_checked(tv, rv) if len(tv) >= MIN_LINEAR else (None, None)
+            if luts is not None:
+                self.info.update(method="linear", check_gain=gain)
+                self.luts = luts
+            else:
+                # 같은 물체로는 맞출 근거가 부족 -> 같은 밝기·재질끼리 비교하는 방식 (장면이 다른 영상)
+                st = SceneTone(ref_frames, tgt_frames)
+                self.info.update(method="scene", **st.info)
+                if gain is not None:
+                    self.info["check_gain"] = gain
+                self.luts = ident
+                self._scene_table = st.table(G.Q)
             self.grid = np.zeros((G.N3, G.N3, G.N3, 3), np.float32)
-        self.table = G._grid_table(self.grid)
+        self.table = getattr(self, "_scene_table", None)
+        if self.table is None:
+            self.table = G._grid_table(self.grid)
         self.lut8 = np.clip(np.round(self.luts), 0, 255).astype(np.uint8)
         if len(tv):
             sel = np.random.default_rng(0).choice(len(tv), min(len(tv), 20000), replace=False)

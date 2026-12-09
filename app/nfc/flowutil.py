@@ -1,8 +1,17 @@
 """광학 흐름(두 프레임 사이에서 각 점이 어디로 움직였는지) 계산 도우미."""
+import threading
+
 import cv2
 import numpy as np
 
-_dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
+_local = threading.local()   # 계산기는 스레드마다 따로 (여러 영상을 동시에 검사할 때 하나를 같이 쓰면 프로그램이 꺼진다)
+
+
+def _dis():
+    d = getattr(_local, "dis", None)
+    if d is None:
+        d = _local.dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
+    return d
 
 
 def gray_norm(f):
@@ -14,7 +23,7 @@ def gray_norm(f):
 
 def flow(a_gray, b_gray):
     """a 의 각 점 p 에 대해, b 에서 같은 내용이 있는 위치가 p + flow(p) 이다."""
-    return _dis.calc(a_gray, b_gray, None)
+    return _dis().calc(a_gray, b_gray, None)
 
 
 def grid(h, w):
