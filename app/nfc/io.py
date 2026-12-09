@@ -91,6 +91,7 @@ class FrameSource:
         self.path = path
         i = self.info
         W, H, fps = spec if spec else (i["w"], i["h"], i["fps"])
+        fps = fps or i["fps"]                     # spec 의 fps 가 None 이면 원래 초당 프레임 수 그대로
         self.W, self.H, self.fps = W, H, Fraction(fps)
         self.converted = (i["w"], i["h"], i["fps"]) != (W, H, self.fps)
         if self.converted and abs(i["w"] / i["h"] - W / H) > 0.01:
@@ -102,7 +103,7 @@ class FrameSource:
         if i["fps"] != self.fps:
             f.append(f"fps={self.fps.numerator}/{self.fps.denominator}")
         self._base = f
-        self.n = self._count() if self.converted else i["n"]
+        self.n = self._count() if i["fps"] != self.fps else i["n"]
         self.last = self.n - 1
         self._cap = cache
         self._cache = OrderedDict()

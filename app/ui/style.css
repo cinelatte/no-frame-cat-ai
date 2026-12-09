@@ -162,7 +162,7 @@ button:disabled { cursor: default; }
 .grade.g1 { background: var(--red); color: #fff; }
 .grade.g2 { background: var(--red-soft); color: var(--red); }
 .grade.g3 { background: #eee; color: var(--sub); }
-.opts { margin-top: 10px; display: flex; align-items: center; gap: 22px; }
+.opts { margin-top: 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
 .chk { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink); cursor: pointer; white-space: nowrap; }
 .chk input { position: absolute; opacity: 0; width: 0; height: 0; }
 .chk .box { width: 18px; height: 18px; border: 1.5px solid var(--red); background: #fff; flex: none; position: relative; }

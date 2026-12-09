@@ -33,6 +33,7 @@ class SeamPlan:
     blend: str = "morph"           # 보간 구간을 넘기는 방식: "morph"(모양을 옮김) | "dissolve"(겹침)
     sharp: float = 0.0             # 뒤 영상 선명도 보정량 (texture.sharp_amount), 이음매 뒤 서서히 0 으로
     fps: float = 30.0
+    ramp: dict = None              # 속도 맞춤 (ramp.decide), 없으면 None
     info: dict = field(default_factory=dict)
 
     def correct_b(self, frame, m):

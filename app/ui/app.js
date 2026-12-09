@@ -67,16 +67,18 @@
   const isColor = () => st.mode === "color";
   const cmBusy = () => st.busy === "cm_analyze" || st.busy === "cm_render";
 
+  // 이어 붙이기는 모두 24fps 로 다룬다: 다른 초당 프레임 수면 "30→24fps" 로 표시
+  const fpsText = (v) => (v.cad_type && v.cad_type !== "24" ? `${fmtFps(v.fps).replace("fps", "")}→24fps` : fmtFps(v.fps));
   function videoSub(v) {
-    if (v.status === "loading") return "영상 정보 읽는 중…";
+    if (v.status === "loading") return v.message || "영상 정보 읽는 중…";
     if (v.status !== "ready") return "";
-    return `${fmtDur(v.duration)} · ${v.w}×${v.h} · ${fmtFps(v.fps)} · ${fmtSize(v.size)}`;
+    return `${fmtDur(v.duration)} · ${v.w}×${v.h} · ${fpsText(v)} · ${fmtSize(v.size)}`;
   }
 
   function rowHtml(v, i, n) {
     const busy = !!st.busy;
     let sub = esc(videoSub(v));
-    if (v.status === "ready" && v.trim) sub = `<span class="trim-tag">자름 · ${v.kept.toFixed(2)}초 남김</span> · 원본 ${esc(fmtDur(v.duration))} · ${v.w}×${v.h} · ${esc(fmtFps(v.fps))}`;
+    if (v.status === "ready" && v.trim) sub = `<span class="trim-tag">자름 · ${v.kept.toFixed(2)}초 남김</span> · 원본 ${esc(fmtDur(v.duration))} · ${v.w}×${v.h} · ${esc(fpsText(v))}`;
     const errLine = v.status === "error" ? `<div class="err-line">${esc(v.message)}</div>` : "";
     const ready = v.status === "ready";
     const saving = v.busy === "lastframe" ? "마지막 프레임 저장 중…" : v.busy === "tail" ? "끝부분 저장 중…" : "";
@@ -89,7 +91,7 @@
       `<button class="btn-sm" data-act="tail" ${ready && !v.busy ? "" : "disabled"} title="원본의 마지막 2초를 영상으로 저장 (원본이름_tail.mp4)">끝부분 2초</button>` +
       `<button class="x" data-act="remove" ${busy ? "disabled" : ""} aria-label="목록에서 빼기" title="목록에서 빼기">${X_ICON}</button>`;
     return `<span class="ord">${i + 1}</span><div class="meta"><div class="name" title="${esc(v.path)}">${esc(v.name)}</div>` +
-      `<div class="sub" title="${esc(videoSub(v))}">${sub}</div></div><div class="acts">${acts}</div>${errLine}`;
+      `<div class="sub" title="${esc(videoSub(v) + (v.cad_label ? "\n" + v.cad_label : ""))}">${sub}</div></div><div class="acts">${acts}</div>${errLine}`;
   }
 
   function fillList(ol, videos, htmlFn) {
@@ -171,6 +173,7 @@
         `<label class="chk" title="${colorTip}"><input type="checkbox" data-opt="color" ${s.color ? "checked" : ""} ${lock ? "disabled" : ""}><span class="box" aria-hidden="true"></span><span>색감 맞춤</span></label>` +
         `<label class="chk" title="${alignTip}"><input type="checkbox" data-opt="align" ${alignOn ? "checked" : ""} ${alignOff ? "disabled" : ""}><span class="box" aria-hidden="true"></span><span>위치 맞춤</span></label>` +
         `<label class="chk" title="이음매 앞뒤를 중간 모습으로 만들어 부드럽게 넘겨요 (보통 후보는 모핑·디졸브 중 고름)"><input type="checkbox" data-opt="morph" ${morphOn ? "checked" : ""} ${morphOff ? "disabled" : ""}><span class="box" aria-hidden="true"></span><span>보간</span></label>` +
+        `<label class="chk" title="${k === "cut" ? "이음매 앞뒤 움직임 속도가 크게 다르면 0.5~1초에 걸쳐 서서히 빨라지거나 느려지게 해요" : "이 후보에서는 속도를 맞추지 않아요"}"><input type="checkbox" data-opt="speed" ${k === "cut" && s.speed ? "checked" : ""} ${lock || k !== "cut" ? "disabled" : ""}><span class="box" aria-hidden="true"></span><span>속도 맞춤</span></label>` +
         `<label class="chk" title="${k === "cut" ? "이음매에서 뒤 영상의 선명도를 앞 영상에 맞추고 2초에 걸쳐 원래대로 돌려요" : k === "overlap" ? "멈춘 구간 겹치기는 긴 보간이 질감까지 넘겨 줘요" : "하드컷에서는 선명도를 맞추지 않아요"}"><input type="checkbox" data-opt="sharp" ${k === "cut" && s.sharp ? "checked" : ""} ${lock || k !== "cut" ? "disabled" : ""}><span class="box" aria-hidden="true"></span><span>선명도 맞춤</span></label>` +
         lenHtml(s, c, lock) + `</div></div>`;
     }).join("");
@@ -366,6 +369,7 @@
     if (!r) { showToast("미리보기를 만들지 못했어요.", true); return; }
     pv.frames = r.frames; pv.frames2 = r.frames2 || null; pv.seamAt = r.seam_at; pv.fps = r.fps; pv.i = 0; pv.key = seam + ":" + idx;
     pv.rec = r.rec; pv.dfr = r.dissolve_frames;
+    if (r.ramp) $("pvSub").textContent += ` · 속도 맞춤 ${r.ramp.sec}초(${r.ramp.side === "in" ? "뒤 영상 출발을 서서히" : "앞 영상 끝을 서서히"})`;
     renderDual();
     pv.hasAudio = !!r.audio;
     if (r.audio) pv.audio.src = "data:audio/wav;base64," + r.audio; else pv.audio.removeAttribute("src");

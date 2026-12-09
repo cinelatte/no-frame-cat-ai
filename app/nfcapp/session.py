@@ -30,7 +30,7 @@ import cv2
 
 import numpy as np
 
-from nfc import colormatch, extras, morph
+from nfc import cadence, colormatch, extras, morph
 from nfc import io as nio
 from nfc import trim as ntrim
 from nfc.engine import CUT_MORPH, MORPH_LENS, OVERLAP_MAX, Job
@@ -45,7 +45,7 @@ _ids = itertools.count(1)
 
 def _video_dict(v):
     return {k: v.get(k) for k in ("id", "path", "name", "status", "message", "w", "h", "fps", "n",
-                                  "duration", "size", "busy", "trim", "kept")}
+                                  "duration", "size", "busy", "trim", "kept", "cad_type", "cad_label", "n24")}
 
 
 def _jpeg(f, q):
@@ -56,8 +56,14 @@ def _kept_sec(v):
     """자르고 남는 길이(초). 자르지 않았으면 None."""
     if not v.get("trim") or v.get("status") != "ready":
         return None
-    r = ntrim.kept_frames(v["trim"], v["n"], v["fps"])
-    return round(sum(b - a + 1 for a, b in r) / v["fps"], 3)
+    n, fps = _n24(v), cadence.OUT_FPS
+    r = ntrim.kept_frames(v["trim"], n, fps)
+    return round(sum(b - a + 1 for a, b in r) / fps, 3)
+
+
+def _n24(v):
+    """24fps 로 되돌린 뒤의 프레임 수 (이어 붙이기는 모두 24fps 로 다룬다)."""
+    return v.get("n24") or max(1, round(v["n"] * cadence.OUT_FPS / v["fps"]))
 
 
 class Session:
@@ -119,7 +125,7 @@ class Session:
             a, b = self.videos[k], self.videos[k + 1]
             out.append({"index": k, "from": a["name"], "to": b["name"], "chosen": s["chosen"],
                         "color": s["color"], "align": s["align"], "morph": s["morph"],
-                        "morph_len": s["morph_len"], "sharp": s["sharp"], "blend": s["blend"],
+                        "morph_len": s["morph_len"], "sharp": s["sharp"], "speed": s["speed"], "blend": s["blend"],
                         "blend_rec": s.get("blend_rec"), "hardcut": s.get("hardcut", False), "cands": s["cands"]})
         return out
 
@@ -160,7 +166,7 @@ class Session:
             self._emit("notice", message=f"영상은 {config.MAX_VIDEOS}개까지 올릴 수 있어요. {skipped}개는 올리지 않았어요.",
                        error=True)
         for v in added:
-            threading.Thread(target=self._probe, args=(v,), daemon=True, name=f"probe-{v['id']}").start()
+            threading.Thread(target=self._probe, args=(v, True), daemon=True, name=f"probe-{v['id']}").start()
         self._emit("list")
         return [v["id"] for v in added]
 
@@ -169,13 +175,21 @@ class Session:
         return {"id": next(_ids), "path": p, "name": os.path.basename(p), "status": "loading", "message": "",
                 "size": os.path.getsize(p) if os.path.exists(p) else 0, "busy": None, "trim": None, "kept": None}
 
-    def _probe(self, v):
+    def _probe(self, v, cad=False):
+        """영상 정보 읽기. cad=True(이어 붙이기 목록)면 프레임 흐름도 검사해 24fps 로 되돌리는 방법을 정한다."""
         try:
             if os.path.splitext(v["path"])[1].lower() not in config.SUPPORTED_EXTENSIONS:
                 raise VideoError("지원하지 않는 파일 형식이에요 (mp4, mov, m4v, mkv, webm).")
             i = nio.probe(v["path"])
-            v.update(w=i["w"], h=i["h"], fps=float(i["fps"]), n=i["n"], duration=i["n"] / float(i["fps"]),
-                     status="ready")
+            v.update(w=i["w"], h=i["h"], fps=float(i["fps"]), n=i["n"], duration=i["n"] / float(i["fps"]))
+            if cad:
+                v["message"] = "프레임 흐름 검사 중…"
+                self._emit("list")
+                plan = cadence.analyze(v["path"], i)
+                v.update(_cad=plan, cad_type=plan["type"], cad_label=plan["label"], n24=plan["n_out"], message="")
+                log.info("cadence %s: %s %d -> %d (interp %s)", v["name"], plan["type"], plan["n_in"],
+                         plan["n_out"], plan.get("interpolated"))
+            v["status"] = "ready"
         except VideoError as e:
             v.update(status="error", message=str(e))
         except Exception:
@@ -215,7 +229,8 @@ class Session:
             self._cancel.clear()
             paths = [v["path"] for v in self.videos]
             trims = [v.get("trim") for v in self.videos]
-        threading.Thread(target=self._analyze, args=(paths, trims), daemon=True, name="analyze").start()
+            cads = [v.get("_cad") for v in self.videos]
+        threading.Thread(target=self._analyze, args=(paths, trims, cads), daemon=True, name="analyze").start()
         self._emit("busy")
         return True
 
@@ -226,15 +241,15 @@ class Session:
             self._last_push = now
             self._emit("progress")
 
-    def _analyze(self, paths, trims):
+    def _analyze(self, paths, trims, cads=None):
         t = time.time()
         try:
-            job = Job(paths, trims)
+            job = Job(paths, trims, cads)
             seams = job.analyze(progress=self._progress, cancel=self._cancel)
             with self._lock:
                 self.job = job
                 self.seams = [{"cands": c, "chosen": 0, "color": True, "align": True, "morph": True,
-                               "sharp": True, "blend": "auto", "blend_rec": None,
+                               "sharp": True, "speed": True, "blend": "auto", "blend_rec": None,
                                "morph_len": self._default_len(c[0]) if c else CUT_MORPH,
                                "hardcut": bool((job.kinds[k] or {}).get("hardcut"))}
                               for k, c in enumerate(seams)]
@@ -277,7 +292,7 @@ class Session:
 
     def set_option(self, seam, key, value):
         with self._lock:
-            if self.seams is None or key not in ("color", "align", "morph", "morph_len", "sharp", "blend") \
+            if self.seams is None or key not in ("color", "align", "morph", "morph_len", "sharp", "speed", "blend") \
                     or self.busy == "render":
                 return False
             if key == "morph_len":
@@ -333,12 +348,13 @@ class Session:
             log.error("preview audio failed\n%s", traceback.format_exc())
         return {"seam": seam, "idx": idx, "frames": data, "frames2": data2, "seam_at": seam_at, "fps": float(job.fps),
                 "color": opt["color"], "align": opt["align"], "morph": opt["morph"], "audio": audio,
-                "rec": rec, "dissolve_frames": info.get("dissolve_frames"), "sharp": info.get("sharp")}
+                "rec": rec, "dissolve_frames": info.get("dissolve_frames"), "sharp": info.get("sharp"),
+                "ramp": info.get("ramp")}
 
     @staticmethod
     def _opt(s):
         return {"color": s["color"], "align": s["align"], "morph": s["morph"], "morph_len": s["morph_len"],
-                "sharp": s["sharp"], "blend": s["blend"]}
+                "sharp": s["sharp"], "speed": s["speed"], "blend": s["blend"]}
 
     # ------------------------------------------------------------ 이어 붙이기
     # ------------------------------------------------------------ 저장 폴더
@@ -441,12 +457,13 @@ class Session:
             if v is None or v["status"] != "ready":
                 return False
             t = ntrim.normalize(trim)
-            if t is not None and t["end"] is not None and t["end"] >= v["duration"] - 0.5 / v["fps"]:
+            n24, f24 = _n24(v), cadence.OUT_FPS
+            if t is not None and t["end"] is not None and t["end"] >= n24 / f24 - 0.5 / f24:
                 t["end"] = None
                 t = ntrim.normalize(t)
             if t is not None:
-                kept = ntrim.kept_frames(t, v["n"], v["fps"])
-                if sum(b - a + 1 for a, b in kept) < max(2, round(v["fps"] * 0.5)):
+                kept = ntrim.kept_frames(t, n24, f24)
+                if sum(b - a + 1 for a, b in kept) < max(2, round(f24 * 0.5)):
                     self._emit("notice", message="남는 부분이 너무 짧아요. 0.5초 이상 남겨 주세요.", error=True)
                     return False
             v["trim"] = t
@@ -469,12 +486,20 @@ class Session:
                          "-f", "rawvideo", "-"], capture_output=True)
             raw = p.stdout
             k = len(raw) // size
-            frames = [_jpeg(np.frombuffer(raw[i * size:(i + 1) * size], np.uint8).reshape(h, w, 3),
-                            config.TRIM_JPEG_QUALITY) for i in range(k)]
+            # 이어 붙이기와 같은 24fps 시간축으로 (사이 프레임은 가까운 원래 프레임으로 보여 줌)
+            plan = v.get("_cad")
+            idx = [min(a if f < 0.5 else b, k - 1) for a, b, f in plan["map"]] if plan else list(range(k))
+            jp = {}
+            frames = []
+            for i in idx:
+                if i not in jp:
+                    jp[i] = _jpeg(np.frombuffer(raw[i * size:(i + 1) * size], np.uint8).reshape(h, w, 3),
+                                  config.TRIM_JPEG_QUALITY)
+                frames.append(jp[i])
         except Exception:
             log.error("trim frames failed\n%s", traceback.format_exc())
             return None
-        return {"id": vid, "name": v["name"], "fps": v["fps"], "n": len(frames), "w": w, "h": h,
+        return {"id": vid, "name": v["name"], "fps": cadence.OUT_FPS, "n": len(frames), "w": w, "h": h,
                 "frames": frames, "trim": v.get("trim")}
 
     # ------------------------------------------------------------ 화면 전환

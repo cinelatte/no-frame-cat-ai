@@ -16,7 +16,9 @@
               단 두 숏에서 같은 물체를 충분히 찾지 못하면 색감은 바꾸지 않는다 (밝기·색 차이가 연출 의도일 수
               있고, 공통 물체 없이 화면 전체 분포를 맞추면 색이 틀어지기 때문).
 options 에는 "morph_len"(보간 길이 초: 0.25 / 0.5 / 1.0), "sharp"(선명도 맞춤, 기본 켬),
-"blend"(보통 후보의 넘기는 방식: "auto" 추천대로 / "morph" / "dissolve")도 줄 수 있다.
+"blend"(보통 후보의 넘기는 방식: "auto" 추천대로 / "morph" / "dissolve"), "speed"(속도 맞춤, 기본 켬)도 줄 수 있다.
+
+모든 영상은 24fps 로 되돌려 다룬다 (cadence: 30fps 로 바뀐 영상의 복사 프레임 빼기·간격 맞추기).
 
 자르기: Job(paths, trims=[None, {"start": 0.5, "end": 9.0, "cuts": [[3.0, 3.5]]}, ...]) 처럼 영상마다
 쓸 부분을 주면, 자른 결과를 하나의 영상처럼 다룬다 (이음매도 자른 결과에서 찾는다).
@@ -27,13 +29,15 @@ import uuid
 import copy
 
 import cv2
+import numpy as np
 
-from . import candidates, cutkind, morph, texture
+from . import candidates, cutkind, morph, ramp, texture
 from . import colormatch
 from .io import Cancelled, FrameSource, VideoError, Writer, output_path, run
 from . import io as _io
 from .seam import SeamPlan, make_plan, window
 from .trim import Trimmed
+from . import cadence
 
 SEARCH_SEC = 2.0      # 이음매 후보를 찾는 범위 (앞 영상 끝 / 뒤 영상 앞)
 MIN_KEEP_SEC = 0.5    # 가운데 영상에서 최소로 남겨야 하는 길이
@@ -82,19 +86,23 @@ def _sub(progress, lo, hi, label):
 
 
 class Job:
-    def __init__(self, paths, trims=None):
+    def __init__(self, paths, trims=None, cadences=None):
+        """cadences: 영상마다 cadence.analyze 결과 (없으면 여기서 검사). 모든 영상을 24fps 로 되돌려 다룬다."""
         if not 2 <= len(paths) <= 4:
             raise VideoError("영상은 2개에서 4개까지 이어 붙일 수 있습니다.")
         first = FrameSource(paths[0])
-        spec = (first.W, first.H, first.fps)
+        spec = (first.W, first.H, None)
         raw = [first] + [FrameSource(p, spec) for p in paths[1:]]
+        cads = list(cadences or []) + [None] * len(paths)
+        self.cadences = [cads[k] or cadence.analyze(p, raw[k].info) for k, p in enumerate(paths)]
+        self.retimed = [cadence.Retimed(s, self.cadences[k]) for k, s in enumerate(raw)]
         trims = list(trims or []) + [None] * len(paths)
-        self.sources = [Trimmed(s, trims[k]) for k, s in enumerate(raw)]
+        self.sources = [Trimmed(s, trims[k]) for k, s in enumerate(self.retimed)]
         for k, S in enumerate(self.sources):
             if S.n < 2:
                 raise VideoError(f"자르고 남은 부분이 너무 짧습니다: {os.path.basename(paths[k])}")
         self.paths = list(paths)
-        self.fps = first.fps
+        self.fps = self.retimed[0].fps            # 24fps
         f = float(self.fps)
         self.fade = max(1, round(f * FADE_SEC))
         self.half = max(1, round(f * HALF_SEC))
@@ -131,6 +139,7 @@ class Job:
     def analyze(self, progress=None, cancel=None):
         """이음매마다 후보 목록을 찾는다. 각 후보에는 a, b, score, grade 와
         잘라내는 길이(cut_a_sec: 앞 영상 끝에서, cut_b_sec: 뒤 영상 앞에서)가 들어 있다."""
+        self._set_method("opencv")
         m = len(self._ranges)
         for k, (a_lo, a_hi, b_hi) in enumerate(self._ranges):
             cb = _sub(progress, k / m, (k + 1) / m, f"이음매 {k + 1} 후보 찾는 중")
@@ -256,6 +265,17 @@ class Job:
             p.info.update(shape_px=round(shape, 2), move_px=round(move, 2), blend_rec=rec,
                           dissolve_frames=texture.dissolve_len(move))
             self._apply_blend(p, rec if blend == "auto" else blend)
+        if o.get("speed", True):
+            va = ramp.speed(get_a, range(max(0, p.a - 5), p.a + 1))
+            vb = ramp.speed(B.get, range(p.b + 1, min(B.last, p.b + 7) + 1))
+            r = ramp.decide(va, vb, self.fps)
+            p.info["speed"] = {"a": round(va, 2), "b": round(vb, 2)}
+            if r is not None:
+                room_ok = (r["side"] == "in" and p.b + 1 + r["m"] <= B.last) or \
+                          (r["side"] == "out" and p.a - r["m"] >= 1)
+                if room_ok:
+                    p.ramp = r
+                    p.info["ramp"] = {k: r[k] for k in ("side", "sec", "r0", "va", "vb")}
         return p
 
     def _apply_blend(self, p, blend):
@@ -312,6 +332,45 @@ class Job:
             return cv2.addWeighted(fa, 1.0 - mix, fb, mix, 0)
         return morph.between(fa, fb, mix, p.method)
 
+    def _set_method(self, method):
+        """24fps 로 되돌릴 때 사이 프레임을 만드는 방식 (저장: RIFE, 분석·미리보기: OpenCV)."""
+        for R in self.retimed:
+            R.method = method if (method != "rife" or morph.rife_ready()) else "opencv"
+
+    def _tracks(self, plans):
+        """영상마다 결과에 나가는 구간과 읽을 위치들 [(k, 원본 시작, 원본 끝, 위치들)].
+        속도 맞춤 구간은 위치가 소수(사이 프레임)이고, 그 구간 소리는 위치 수에 맞춰 늘린다."""
+        out = []
+        for k, S in enumerate(self.sources):
+            start = plans[k - 1].b + 1 if k > 0 else 0
+            end = plans[k].a if k < len(plans) else S.last
+            head = plans[k - 1].ramp if k > 0 and getattr(plans[k - 1], "ramp", None) and \
+                plans[k - 1].ramp["side"] == "in" else None
+            tail = plans[k].ramp if k < len(plans) and getattr(plans[k], "ramp", None) and \
+                plans[k].ramp["side"] == "out" else None
+            mid0 = start + head["m"] if head else start
+            mid1 = end - tail["m"] if tail else end
+            if mid1 < mid0 - 1:                      # 앞뒤 속도 맞춤이 겹치면 뒤쪽은 쓰지 않음
+                tail, mid1 = None, end
+                plans[k].ramp = None
+            if head:
+                out.append((k, start, start + head["m"] - 1, ramp.positions(head, start)))
+            if mid1 >= mid0:
+                out.append((k, mid0, mid1, list(range(mid0, mid1 + 1))))
+            if tail:
+                out.append((k, end - tail["m"] + 1, end, ramp.positions(tail, end)))
+        return out
+
+    def _frame_at(self, plans, proc, k, x, method):
+        """소수 위치 x 의 프레임 (정수면 그대로, 아니면 앞뒤 프레임 사이를 보간)."""
+        n = int(np.floor(x + 1e-6))
+        f = x - n
+        a = self._frame(plans, proc, k, n)
+        if f < 1e-3:
+            return a
+        b = self._frame(plans, proc, k, min(n + 1, self.sources[k].last))
+        return morph.between(a, b, f, method)
+
     # ---------- 3. 저장 ----------
     def render(self, choices, options=None, out_path=None, progress=None, method="rife", cancel=None):
         """고른 후보로 이어 붙여 저장한다.
@@ -324,25 +383,23 @@ class Job:
             raise VideoError("이음매마다 지점을 하나씩 골라야 합니다.")
         if progress:
             progress("준비 중", 0.0)
+        self._set_method(method)
         plans, proc = self._plans(choices, options, method)
         out_path = out_path or output_path(self.paths[0], SUFFIX, ".mp4")
-        segs = []
-        for k, S in enumerate(self.sources):
-            f0 = plans[k - 1].b + 1 if k > 0 else 0
-            f1 = plans[k].a if k < len(plans) else S.last
-            segs.append((k, f0, f1))
-        total = sum(f1 - f0 + 1 for _, f0, f1 in segs)
+        tracks = self._tracks(plans)
+        segs = [(k, f0, f1, len(pos)) for k, f0, f1, pos in tracks]
+        total = sum(len(pos) for *_, pos in tracks)
         tmp = os.path.join(os.path.dirname(os.path.abspath(out_path)), f".nfc_{uuid.uuid4().hex[:8]}.mp4")
         first = self.sources[0].info
         w = Writer(tmp, self.sources[0].W, self.sources[0].H, self.fps, first["vbitrate"], first["color"])
         try:
             done = 0
-            for k, f0, f1 in segs:
-                for n in range(f0, f1 + 1):
+            for k, f0, f1, pos in tracks:
+                for x in pos:
                     if cancel is not None and cancel.is_set():
                         w.close_quietly()
                         raise Cancelled()
-                    w.write(self._frame(plans, proc, k, n))
+                    w.write(self._frame_at(plans, proc, k, x, method))
                     done += 1
                     if progress and done % 10 == 0:
                         progress("이어 붙이는 중", 0.95 * done / total)
@@ -370,20 +427,45 @@ class Job:
         s = max(1, round(float(self.fps) * seconds))
         o = {"color": True, "align": True, "morph": True}
         o.update(option or {})
+        self._set_method(method)
         plan = self._make(k, cand, o, A.get, B.get, method)
         proc = lambda kk, n: A.get(n) if kk == 0 else plan.correct_b(B.get(n), n)
         if plan.window:                       # 보간이 길면 미리보기도 그만큼 길게
             s = max(s, plan.window[1] - plan.window[0] + 1 + round(float(self.fps) * 0.5))
-        f0, f1 = max(0, plan.a - s + 1), plan.a
-        g0, g1 = plan.b + 1, min(B.last, plan.b + s)
+        tracks, seam_at = self._preview_tracks(plan, k, s)
         out = []
-        for kk, lo, hi in ((0, f0, f1), (1, g0, g1)):
-            for n in range(lo, hi + 1):
-                f = self._frame([plan], proc, kk, n)
+        for kk, _, _, pos in tracks:
+            for x in pos:
+                f = self._frame_at([plan], proc, kk, x, method)
                 if size:
                     f = cv2.resize(f, size, interpolation=cv2.INTER_AREA)
                 out.append(f)
-        return out, f1 - f0 + 1, plan.info, (f0, f1, g0, g1)
+        return out, seam_at, plan.info, [(k + kk, f0, f1, len(pos)) for kk, f0, f1, pos in tracks]
+
+    def _preview_tracks(self, plan, k, s):
+        """미리보기 구간 (이음매 앞뒤 s 프레임, 속도 맞춤 포함). kk 는 0(앞 영상) / 1(뒤 영상)."""
+        B = self.sources[k + 1]
+        f0, f1 = max(0, plan.a - s + 1), plan.a
+        g0, g1 = plan.b + 1, min(B.last, plan.b + s)
+        r = plan.ramp
+        tracks = []
+        if r and r["side"] == "out":
+            f0 = max(0, min(f0, plan.a - r["m"] - 3))
+            if plan.a - r["m"] >= f0:
+                tracks.append((0, f0, plan.a - r["m"], list(range(f0, plan.a - r["m"] + 1))))
+            tracks.append((0, plan.a - r["m"] + 1, plan.a, ramp.positions(r, plan.a)))
+        else:
+            tracks.append((0, f0, f1, list(range(f0, f1 + 1))))
+        seam_at = sum(len(t[3]) for t in tracks)
+        if r and r["side"] == "in":
+            s0 = plan.b + 1
+            tracks.append((1, s0, s0 + r["m"] - 1, ramp.positions(r, s0)))
+            g1 = max(g1, min(B.last, s0 + r["m"] + 6))
+            if g1 >= s0 + r["m"]:
+                tracks.append((1, s0 + r["m"], g1, list(range(s0 + r["m"], g1 + 1))))
+        else:
+            tracks.append((1, g0, g1, list(range(g0, g1 + 1))))
+        return tracks, seam_at
 
     def preview_pair(self, k, cand, seconds=1.0, option=None, method="opencv", size=None):
         """보통 후보에서 모핑과 디졸브 미리보기를 함께 만든다 (보간 구간 밖 프레임은 한 번만 만든다).
@@ -392,13 +474,13 @@ class Job:
         o = {"color": True, "align": True, "morph": True}
         o.update(option or {})
         o["blend"] = "morph"
+        self._set_method(method)
         pm = self._make(k, cand, o, A.get, B.get, method)
         pd = copy.copy(pm)
         pd.info = dict(pm.info)
         self._apply_blend(pd, "dissolve")
         s = max(1, round(float(self.fps) * seconds))
-        f0, f1 = max(0, pm.a - s + 1), pm.a
-        g0, g1 = pm.b + 1, min(B.last, pm.b + s)
+        tracks, seam_at = self._preview_tracks(pm, k, s)
         cache = {}
 
         def proc(kk, n):
@@ -408,33 +490,29 @@ class Job:
             return cache[key]
 
         out = {"morph": [], "dissolve": []}
-        for kk, lo, hi in ((0, f0, f1), (1, g0, g1)):
-            for n in range(lo, hi + 1):
+        for kk, _, _, pos in tracks:
+            for x in pos:
                 for name, p in (("morph", pm), ("dissolve", pd)):
-                    f = self._frame([p], proc, kk, n)
+                    f = self._frame_at([p], proc, kk, x, method)
                     if size:
                         f = cv2.resize(f, size, interpolation=cv2.INTER_AREA)
                     out[name].append(f)
         info = dict(pm.info)
         info["dissolve_window"] = list(pd.window) if pd.window else None
-        return out, f1 - f0 + 1, info, (f0, f1, g0, g1)
+        return out, seam_at, info, [(k + kk, f0, f1, len(pos)) for kk, f0, f1, pos in tracks]
 
     def preview(self, k, cand, out_path, seconds=1.0, option=None, method="opencv"):
         """이음매 k 를 후보 cand 로 이었을 때 앞뒤 seconds 초를 짧은 영상 파일로 만든다 (소리 포함)."""
         A = self.sources[k]
-        frames, _, info, (f0, f1, g0, g1) = self.preview_frames(k, cand, seconds, option, method)
+        frames, _, info, segs = self.preview_frames(k, cand, seconds, option, method)
         tmp = out_path + ".tmp.mp4"
         w = Writer(tmp, A.W, A.H, self.fps, A.info["vbitrate"], A.info["color"])
         for f in frames:
             w.write(f)
         w.close()
-        B = self.sources[k + 1]
-        saved = self.sources
-        self.sources = [A, B]
         try:
-            self._mux(tmp, [(0, f0, f1), (1, g0, g1)], out_path, (f1 - f0 + 1) + (g1 - g0 + 1))
+            self._mux(tmp, segs, out_path, sum(s[3] for s in segs))
         finally:
-            self.sources = saved
             if os.path.exists(tmp):
                 os.remove(tmp)
         return out_path, info
@@ -446,18 +524,30 @@ class Job:
         필터의 입력 번호는 0 부터 (영상 파일을 앞에 붙일 때는 _shift_inputs 로 1씩 민다)."""
         fps = float(self.fps)
         pieces = []                                  # (영상 k, 원본 시작 초, 원본 끝 초, 앞과 겹치는 길이)
-        for idx, (k, f0, f1) in enumerate(segs):
+        for idx, sg in enumerate(segs):
+            k, f0, f1 = sg[:3]
+            nout = sg[3] if len(sg) > 3 else f1 - f0 + 1
             S = self.sources[k]
+            if nout != f1 - f0 + 1:                  # 속도 맞춤 구간: 한 조각으로 읽어 늘림
+                r0, r1 = S.real(f0) if hasattr(S, "real") else f0, S.real(f1) if hasattr(S, "real") else f1
+                d = 0.0 if idx == 0 else (CUT_FADE if segs[idx - 1][0] == k else AUDIO_FADE)
+                pieces.append((k, r0 / fps, (r1 + 1) / fps, d, nout / fps))
+                continue
             parts_k = S.pieces(f0, f1) if hasattr(S, "pieces") else [(f0, f1)]
             for j, (r0, r1) in enumerate(parts_k):
-                d = 0.0 if (idx == 0 and j == 0) else (CUT_FADE if j > 0 else AUDIO_FADE)
-                pieces.append((k, r0 / fps, (r1 + 1) / fps, d))
-        auds = [self.sources[k].info["audio"] for k, _, _, _ in pieces]
+                if idx == 0 and j == 0:
+                    d = 0.0
+                elif j > 0 or (segs[idx - 1][0] == k):
+                    d = CUT_FADE
+                else:
+                    d = AUDIO_FADE
+                pieces.append((k, r0 / fps, (r1 + 1) / fps, d, (r1 + 1 - r0) / fps))
+        auds = [self.sources[k].info["audio"] for k, *_ in pieces]
         if not any(auds):
             return None
         sr = next(a["sample_rate"] for a in auds if a)
         inputs, parts = [], []
-        for idx, (k, t0, t1, d_in) in enumerate(pieces):
+        for idx, (k, t0, t1, d_in, odur) in enumerate(pieces):
             lead = min(d_in / 2, t0) if d_in else 0.0
             if idx < len(pieces) - 1:
                 d_out, nt0 = pieces[idx + 1][3], pieces[idx + 1][1]
@@ -465,13 +555,22 @@ class Job:
             else:
                 tail = 0.0
             s, e = t0 - lead, t1 + tail
+            tempo = (t1 - t0) / odur if odur > 0 else 1.0
+            want = odur + lead + tail
             if auds[idx]:
                 inputs += ["-i", self.sources[k].path]
+                stretch = ""
+                if abs(tempo - 1) > 1e-3:          # 속도 맞춤 구간: 음 높이는 그대로 두고 늘림
+                    tt = tempo
+                    while tt < 0.5:
+                        stretch += "atempo=0.5,"
+                        tt /= 0.5
+                    stretch += f"atempo={tt:.5f},"
                 parts.append(f"[{len(inputs) // 2 - 1}:a]atrim=start={s:.6f}:end={e:.6f},asetpts=PTS-STARTPTS,"
-                             f"aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo,"
-                             f"apad=whole_dur={e - s:.6f}[s{idx}]")
+                             f"aresample={sr},aformat=sample_fmts=fltp:channel_layouts=stereo,{stretch}"
+                             f"apad=whole_dur={want:.6f},atrim=duration={want:.6f}[s{idx}]")
             else:
-                parts.append(f"anullsrc=r={sr}:cl=stereo,atrim=duration={e - s:.6f}[s{idx}]")
+                parts.append(f"anullsrc=r={sr}:cl=stereo,atrim=duration={want:.6f}[s{idx}]")
         cur = "s0"
         for idx in range(1, len(pieces)):
             parts.append(f"[{cur}][s{idx}]acrossfade=d={pieces[idx][3]}:c1=tri:c2=tri[x{idx}]")
@@ -492,12 +591,11 @@ class Job:
             ["-filter_complex", ";".join(parts), "-map", "0:v", "-map", "[aout]", "-c:v", "copy",
              "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", out_path], check=True)
 
-    def preview_audio(self, k, ranges):
-        """미리보기 구간 (f0, f1, g0, g1) 의 소리를 저장할 때와 같은 방식으로 이어 붙인 WAV 바이트.
+    def preview_audio(self, k, segs):
+        """미리보기 구간(preview_frames 가 돌려준 segs)의 소리를 저장할 때와 같은 방식으로 이어 붙인 WAV 바이트.
         (창의 웹 표시 엔진이 어떤 것이든 재생할 수 있게 압축하지 않은 WAV.) 소리가 없으면 None."""
         import tempfile
-        f0, f1, g0, g1 = ranges
-        g = self._audio_graph([(k, f0, f1), (k + 1, g0, g1)], (f1 - f0 + 1) + (g1 - g0 + 1))
+        g = self._audio_graph(segs, sum(s[3] for s in segs))
         if g is None:
             return None
         inputs, parts = g
