@@ -1,0 +1,7 @@
+* text=auto
+*.ico binary
+*.png binary
+*.bmp binary
+*.woff2 binary
+*.nsi text eol=crlf
+*.nsh text eol=crlf

@@ -1,0 +1,243 @@
+{
+ "app": "NO BGM CAT",
+ "version": "0.4.1",
+ "python": "3.14",
+ "items": [
+  {
+   "id": "python",
+   "label": "Python 실행 환경",
+   "url": "https://www.python.org/ftp/python/3.14.10/python-3.14.10-embed-amd64.zip",
+   "sha256": "90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159",
+   "size": 12619664,
+   "dest": "downloads/python-3.14.10-embed-amd64.zip"
+  },
+  {
+   "id": "wheel:pip",
+   "label": "부품 pip",
+   "url": "https://files.pythonhosted.org/packages/07/25/ee8c38ae72d66b844ce8eb9711ba905dba21ca1a8a0c960057c41cd23337/pip-26.3-py3-none-any.whl",
+   "sha256": "f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13",
+   "size": 1950951,
+   "dest": "downloads/wheels/pip-26.3-py3-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:numpy",
+   "label": "부품 numpy",
+   "url": "https://files.pythonhosted.org/packages/74/e2/494516771374b43060c1b778b371cba53d576abd3aee1275eecd73896e3b/numpy-2.5.5-cp314-cp314-win_amd64.whl",
+   "sha256": "20145b11776d2f7570cd61351b156a51d3a341822282095baa819d87272bc710",
+   "size": 12710543,
+   "dest": "downloads/wheels/numpy-2.5.5-cp314-cp314-win_amd64.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:safetensors",
+   "label": "부품 safetensors",
+   "url": "https://files.pythonhosted.org/packages/1b/6d/3fba214c1e5e0f69991677ec3bc17023f0421776975e1de0c682dca475e2/safetensors-0.8.0-cp310-abi3-win_amd64.whl",
+   "sha256": "096ec1a98435df7beb08853bb5aa9081a84f23d0adc67ed1a0a10550f608373f",
+   "size": 355540,
+   "dest": "downloads/wheels/safetensors-0.8.0-cp310-abi3-win_amd64.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:filelock",
+   "label": "부품 filelock",
+   "url": "https://files.pythonhosted.org/packages/53/7b/678c8fbd372ff96375ac0bbdd20b78f20ef8ba6ca5966c49548fa5886557/filelock-4.3.1-py3-none-any.whl",
+   "sha256": "79e43df8e9fe509cd83a3899a7c186c8077cbbe4d200a1ed3705c2f3bb6bc487",
+   "size": 244559,
+   "dest": "downloads/wheels/filelock-4.3.1-py3-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:typing_extensions",
+   "label": "부품 typing_extensions",
+   "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+   "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+   "size": 45571,
+   "dest": "downloads/wheels/typing_extensions-4.16.0-py3-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:setuptools",
+   "label": "부품 setuptools",
+   "url": "https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl",
+   "sha256": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2",
+   "size": 876263,
+   "dest": "downloads/wheels/setuptools-84.2.1-py3-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:sympy",
+   "label": "부품 sympy",
+   "url": "https://files.pythonhosted.org/packages/a2/09/77d55d46fd61b4a135c444fc97158ef34a095e5681d0a6c10b75bf356191/sympy-1.14.0-py3-none-any.whl",
+   "sha256": "e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5",
+   "size": 6299353,
+   "dest": "downloads/wheels/sympy-1.14.0-py3-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:mpmath",
+   "label": "부품 mpmath",
+   "url": "https://files.pythonhosted.org/packages/13/f2/abeec3db71d221ccd3cd89d206be1fabf5a3ee7178862f5fba23a59607e0/mpmath-1.4.1-py3-none-any.whl",
+   "sha256": "dc4f0ea2304480d4a9a48a94c1020571558ade522b44a6912efac63a586e140f",
+   "size": 567787,
+   "dest": "downloads/wheels/mpmath-1.4.1-py3-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:networkx",
+   "label": "부품 networkx",
+   "url": "https://files.pythonhosted.org/packages/7e/cd/fe58041e9011f307c490e3e17dd48cc516448f7c698a3f2d9d9d65d7e6a8/networkx-3.7-py3-none-any.whl",
+   "sha256": "e3fd2c13a7814cee3746340d8d7f8598a67f16a58bf47fb7f8793fab6efca1b0",
+   "size": 2142205,
+   "dest": "downloads/wheels/networkx-3.7-py3-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:jinja2",
+   "label": "부품 jinja2",
+   "url": "https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl",
+   "sha256": "85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67",
+   "size": 134899,
+   "dest": "downloads/wheels/jinja2-3.1.6-py3-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:markupsafe",
+   "label": "부품 markupsafe",
+   "url": "https://files.pythonhosted.org/packages/80/f0/5792ff768a410f93ee3f84fc19345295ffc352d2c936b424cb37e514714c/markupsafe-3.0.4-cp314-cp314-win_amd64.whl",
+   "sha256": "c1bc67752d5f21013cfe430df4062441714eab79f65a6a05e01505957e9c35fe",
+   "size": 14501,
+   "dest": "downloads/wheels/markupsafe-3.0.4-cp314-cp314-win_amd64.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:fsspec",
+   "label": "부품 fsspec",
+   "url": "https://files.pythonhosted.org/packages/6c/c0/a98505f18594f1bce828bb159cec0fcf9860562f1a2c85913409fc8f3d9e/fsspec-2026.9.0-py3-none-any.whl",
+   "sha256": "8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f",
+   "size": 221738,
+   "dest": "downloads/wheels/fsspec-2026.9.0-py3-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:pywebview",
+   "label": "부품 pywebview",
+   "url": "https://files.pythonhosted.org/packages/3d/25/9491695c22c4842c5b3903b4dc172e0eecf67a27c0af34a71512c9b76a0a/pywebview-6.2.1-py3-none-any.whl",
+   "sha256": "9d07275f53894ab4d5e2e0e996227193e7187dec276d9b624dccbce029216b46",
+   "size": 525463,
+   "dest": "downloads/wheels/pywebview-6.2.1-py3-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:bottle",
+   "label": "부품 bottle",
+   "url": "https://files.pythonhosted.org/packages/83/f6/b55ec74cfe68c6584163faa311503c20b0da4c09883a41e8e00d6726c954/bottle-0.13.4-py2.py3-none-any.whl",
+   "sha256": "045684fbd2764eac9cdeb824861d1551d113e8b683d8d26e296898d3dd99a12e",
+   "size": 103807,
+   "dest": "downloads/wheels/bottle-0.13.4-py2.py3-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:pythonnet",
+   "label": "부품 pythonnet",
+   "url": "https://files.pythonhosted.org/packages/d8/dc/c96a542079a69d3d091e91808fc8aaf9a0d5e2f8e73a63560e4379134bb6/pythonnet-3.2.1-cp311.cp312.cp313.cp314.cp315-none-any.whl",
+   "sha256": "dd5668b74b0c903d9a24e1ba86f728fc490f8e919d56b3c24bf06739b9ee2b7f",
+   "size": 222572,
+   "dest": "downloads/wheels/pythonnet-3.2.1-cp311.cp312.cp313.cp314.cp315-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:clr_loader",
+   "label": "부품 clr_loader",
+   "url": "https://files.pythonhosted.org/packages/5e/da/ec1a6e36624000b6df0dd61183c42342ee5814c073315e802cadaad04d2f/clr_loader-0.3.1-py3-none-any.whl",
+   "sha256": "cbad189de20d202a7d621956b0fc38049e13c9bf7ca2923441eff725cd121aa1",
+   "size": 55730,
+   "dest": "downloads/wheels/clr_loader-0.3.1-py3-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:cffi",
+   "label": "부품 cffi",
+   "url": "https://files.pythonhosted.org/packages/a7/06/1c3e01e3ba14c39f6d10bfbac52753b7e22259e38088e5cfe1d704918690/cffi-2.1.1-cp314-cp314-win_amd64.whl",
+   "sha256": "3222ba5d678f80a030e6afbcc33dc1ae5cb45facabb61cee2c7016b8432fde48",
+   "size": 187949,
+   "dest": "downloads/wheels/cffi-2.1.1-cp314-cp314-win_amd64.whl",
+   "wheel": true
+  },
+  {
+   "id": "wheel:pycparser",
+   "label": "부품 pycparser",
+   "url": "https://files.pythonhosted.org/packages/b6/ae/315bbeee126a769cbde43cf4908acb4b40408d8bf8bbf334dd7368d8dadf/pycparser-3.12-py3-none-any.whl",
+   "sha256": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e",
+   "size": 62600,
+   "dest": "downloads/wheels/pycparser-3.12-py3-none-any.whl",
+   "wheel": true
+  },
+  {
+   "id": "ffmpeg",
+   "label": "FFmpeg",
+   "url": "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip",
+   "sha256": "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
+   "size": 119467219,
+   "dest": "downloads/ffmpeg-9.1-essentials_build.zip"
+  },
+  {
+   "id": "dfnet3",
+   "label": "잡음 제거 모델 DeepFilterNet3",
+   "url": "https://raw.githubusercontent.com/Rikorose/DeepFilterNet/7b14b895fe7fc42cab72b4a4c1e49c982bd6404b/models/DeepFilterNet3.zip",
+   "sha256": "49c52edc8947ae1f9bf50d81530beaf3a2c3245aeaf34b6f31ff535cd22284d2",
+   "size": 7986207,
+   "dest": "downloads/DeepFilterNet3.zip",
+   "unpack": {
+    "to": "models/DeepFilterNet3",
+    "members": {
+     "DeepFilterNet3/config.ini": "config.ini",
+     "DeepFilterNet3/checkpoints/model_120.ckpt.best": "checkpoints/model_120.ckpt.best"
+    }
+   }
+  },
+  {
+   "id": "tiger-config",
+   "label": "TIGER 모델 설정",
+   "url": "https://huggingface.co/JusperLee/TIGER-DnR/resolve/b7a59560bbca10febbcd46fb01600f868e587f57/config.json",
+   "sha256": "ba9d2f833bf2f3a5855a35d0ccd11c786f6b92f1a482d84404bc4673edb29b54",
+   "size": 250,
+   "dest": "models/tiger-dnr-config.json"
+  },
+  {
+   "id": "tiger",
+   "label": "TIGER 분리 모델",
+   "url": "https://huggingface.co/JusperLee/TIGER-DnR/resolve/b7a59560bbca10febbcd46fb01600f868e587f57/model.safetensors",
+   "sha256": "dd1c696e72f6adea0085ef1af640882a8260519ad666422835e387a5b4abdd2a",
+   "size": 17130568,
+   "dest": "models/tiger-dnr.safetensors"
+  },
+  {
+   "id": "bandit",
+   "label": "BandIt 분리 모델",
+   "url": "https://zenodo.org/records/12701995/files/checkpoint-multi.ckpt?download=1",
+   "sha256": "abcfccf65446752a057f4a302c941479a54b7560ebf8d7bca039d2ea98e64cfc",
+   "size": 446680129,
+   "dest": "models/bandit-v2-multi.ckpt"
+  },
+  {
+   "id": "torch",
+   "label": "PyTorch (NVIDIA용)",
+   "url": "https://download-r2.pytorch.org/whl/cu130/torch-2.14.1%2Bcu130-cp314-cp314-win_amd64.whl",
+   "sha256": "e25757e423be3c107a36d7495fa5aeb021b9ab506457cd7c7e068505f0283ae0",
+   "size": 1998854405,
+   "dest": "downloads/wheels/torch-2.14.1+cu130-cp314-cp314-win_amd64.whl",
+   "wheel": true
+  }
+ ],
+ "variants": {
+  "cu130": {
+   "min_driver": 580.0,
+   "min_cc": 7.5,
+   "installed_gb": 3.9,
+   "peak_gb": 6.0,
+   "download_gb": 2.7
+  }
+ },
+ "torch_variant": "cu130"
+}
