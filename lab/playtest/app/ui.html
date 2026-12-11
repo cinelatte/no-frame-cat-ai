@@ -38,6 +38,7 @@
 <div class="bar">
   <button id="pick">영상 고르기 (1~4개)</button>
   <button id="start" class="main" disabled>시험 시작</button>
+  <button id="start45" disabled>4·5번만 다시 시험</button>
   <span id="files">아직 고른 영상이 없습니다</span>
 </div>
 
@@ -98,6 +99,7 @@ async function poll() {
     $("log").scrollTop = 1e9;
     $("files").textContent = s.files.length ? s.files.join(" · ") : "아직 고른 영상이 없습니다";
     $("start").disabled = !s.files.length || s.busy;
+    $("start45").disabled = !s.files.length || s.busy;
     $("pick").disabled = s.busy;
     renderAsk(s.ask);
     $("done").style.display = s.done ? "block" : "none";
@@ -108,7 +110,8 @@ async function poll() {
 window.addEventListener("pywebviewready", () => {
   api = window.pywebview.api;
   $("pick").onclick = () => api.pick();
-  $("start").onclick = () => { $("start").disabled = true; api.start(); };
+  $("start").onclick = () => { $("start").disabled = true; api.start(null); };
+  $("start45").onclick = () => { $("start45").disabled = true; api.start("45"); };
   $("reveal").onclick = () => api.reveal();
   sendLayout();
   poll();

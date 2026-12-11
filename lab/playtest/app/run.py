@@ -217,7 +217,10 @@ class Tester:
     def log(self, text):
         line = time.strftime("%H:%M:%S ") + text
         self.log_lines.append(line)
-        print(line, flush=True)
+        try:
+            print(line, flush=True)
+        except Exception:       # noqa: BLE001  창 프로그램(pythonw)은 콘솔이 없거나 글자표가 달라 실패할 수 있다
+            pass
 
     def question(self, qid, text, options=("예", "아니오"), timeout=180):
         if self.lab:
@@ -274,7 +277,7 @@ class Tester:
         return p.container_fps or p.estimated_vf_fps or 24.0
 
     # 시험 순서
-    def run_all(self):
+    def run_all(self, only=None):
         self.busy = True
         try:
             self.say("재생 엔진 준비 중…")
@@ -293,6 +296,8 @@ class Tester:
                              ("3 정확한 위치로 이동", self.t_seek), ("4 이어 붙인 재생 목록", self.t_edl),
                              ("5 두 화면 동시 재생", self.t_dual), ("6 창 크기 바꾸기", self.t_resize),
                              ("7 키보드", self.t_keys)):
+                if only and name[0] not in only:
+                    continue
                 self.say(f"시험 {name}")
                 t0 = time.perf_counter()
                 try:
@@ -460,34 +465,55 @@ class Tester:
         for p in (a, b):
             self.open(p, path)
             self.seek_exact(p, 0)
-        d0 = [(p.frame_drop_count or 0, p.decoder_frame_drop_count or 0) for p in (a, b)]
+        time.sleep(0.3)
+        props = ("frame_drop_count", "decoder_frame_drop_count", "vo_delayed_frame_count")
+        d0 = [{k: getattr(p, k, 0) or 0 for k in props} for p in (a, b)]
         try:
             import psutil
             psutil.cpu_percent(None)
         except Exception:       # noqa: BLE001
             psutil = None
+        stalls = {"왼쪽": [], "오른쪽": []}
+        last = {"왼쪽": [None, 0.0], "오른쪽": [None, 0.0]}
         a.pause = b.pause = False
-        time.sleep(secs)
+        t0 = time.perf_counter()
+        while time.perf_counter() - t0 < secs:
+            now = time.perf_counter()
+            for side, p in (("왼쪽", a), ("오른쪽", b)):
+                tp = p.time_pos
+                if tp is not None and tp != last[side][0]:
+                    if last[side][0] is not None and now - last[side][1] > 0.12:
+                        stalls[side].append([round(last[side][0], 2), round((now - last[side][1]) * 1000)])
+                    last[side] = [tp, now]
+            time.sleep(0.005)
         a.pause = b.pause = True
-        out = {"파일": os.path.basename(path), "크기": f"{a.width}x{a.height}"}
+        out = {"파일": os.path.basename(path), "크기": f"{a.width}x{a.height}",
+               "화면주사율": a.display_fps}
         if psutil:
             out["CPU사용률%"] = psutil.cpu_percent(None)
-        for name, p, d in (("왼쪽", a, d0[0]), ("오른쪽", b, d0[1])):
-            out[name] = {"버린프레임": (p.frame_drop_count or 0) - d[0],
-                         "디코더가버린프레임": (p.decoder_frame_drop_count or 0) - d[1],
-                         "하드웨어 디코딩": p.hwdec_current, "실제초당프레임": p.estimated_display_fps}
+        for side, p, d in (("왼쪽", a, d0[0]), ("오른쪽", b, d0[1])):
+            out[side] = {"버린프레임": (p.frame_drop_count or 0) - d["frame_drop_count"],
+                         "디코더가버린프레임": (p.decoder_frame_drop_count or 0) - d["decoder_frame_drop_count"],
+                         "늦게그린프레임": (getattr(p, "vo_delayed_frame_count", 0) or 0) - d["vo_delayed_frame_count"],
+                         "멈춤수": len(stalls[side]), "멈춤[위치초,ms]": stalls[side][:10],
+                         "하드웨어 디코딩": p.hwdec_current}
         return out
 
     def t_dual(self):
+        name = "5 두 화면 동시 재생"
         if not self.lab:
             self.ask_ui("compare_on")
             time.sleep(0.8)
-        self.item("5 두 화면 동시 재생", 기본=self._play_pair(self.files[0]))
+        self.item(name, 기본=self._play_pair(self.files[0]))
+        self.item(name, 사용자확인_기본=self.question(
+            "dual1", f"두 칸에서 '{os.path.basename(self.files[0])}' 영상이 함께 부드럽게 재생됐나요?",
+            options=("부드러웠다", "왼쪽이 끊겼다", "오른쪽이 끊겼다", "둘 다 끊겼다")))
         big = [f for f in self.files if self._height(f) >= 2000]
         if big:
-            self.item("5 두 화면 동시 재생", 큰영상=self._play_pair(big[0]))
-        self.item("5 두 화면 동시 재생", 사용자확인=self.question(
-            "dual", "두 칸에서 영상이 함께 부드럽게 재생됐나요?", options=("부드러웠다", "가끔 끊겼다", "많이 끊겼다")))
+            self.item(name, 큰영상=self._play_pair(big[0]))
+            self.item(name, 사용자확인_큰영상=self.question(
+                "dual2", f"이번에는 4K 영상('{os.path.basename(big[0])}')이었습니다. 부드럽게 재생됐나요?",
+                options=("부드러웠다", "왼쪽이 끊겼다", "오른쪽이 끊겼다", "둘 다 끊겼다")))
 
     def _height(self, path):
         p = self.player("left")
@@ -552,9 +578,10 @@ class Api:
             self.t.files = list(r)[:4]
         return self.state()
 
-    def start(self):
+    def start(self, only=None):
         if self.t.files and not self.t.busy:
-            threading.Thread(target=self.t.run_all, daemon=True).start()
+            self.t.finished = False
+            threading.Thread(target=self.t.run_all, args=(only,), daemon=True).start()
         return True
 
     def layout(self, rects, dpr):
