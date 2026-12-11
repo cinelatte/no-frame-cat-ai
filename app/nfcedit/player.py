@@ -84,8 +84,10 @@ class _Base:
 
 
 class MpvViewer(_Base):
-    def __init__(self, mpv, host, name, notify, cache_dir, frame):
+    def __init__(self, mpv, host, name, notify, cache_dir, frame, log=None):
         super().__init__(notify, frame)
+        import logging
+        self.log = log or logging.getLogger("nfcedit")
         self.host, self.name, self.cache_dir = host, name, cache_dir
         wid = host.make(name) if host else None
         opts = dict(keep_open="yes", pause=True, idle="yes", hwdec="auto-safe", hr_seek="yes",
@@ -95,7 +97,9 @@ class MpvViewer(_Base):
             opts["wid"] = wid
         else:
             opts.update(vo="null", ao="null")
-        self.p = mpv.MPV(**opts)
+        self.p = mpv.MPV(log_handler=lambda lv, comp, msg: self.log.warning("mpv %s %s: %s", lv, comp, msg.strip()),
+                         loglevel="warn", **opts)
+        self.log.info("재생 엔진 만듦 wid=%s", wid)
         self.lock = threading.RLock()
         self._n = 0
         self._last_push = 0.0
@@ -133,9 +137,12 @@ class MpvViewer(_Base):
                 f.write(text)
             playing = self._loaded and not self.p.pause
             self.p.pause = True
+            t0 = time.perf_counter()
             with self.p.prepare_and_wait_for_event("file_loaded", timeout=10):
                 self.p.loadfile(path)
             self._loaded = True
+            self.log.info("재생 목록 넣음 조각 %d개, %.2f초 걸림, 영상 %sx%s, 디코딩 %s", len(segs), time.perf_counter() - t0,
+                          self.p.width, self.p.height, self.p.hwdec_current)
             self.seek(keep or 0)
             if playing:
                 self.p.pause = False

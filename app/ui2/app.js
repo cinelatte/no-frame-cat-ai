@@ -58,6 +58,7 @@ function apply(r, opts = {}) {
   if (r.settings) S.settings = r.settings;
   if (r.keys) S.keys = r.keys;
   if (r.recover) S.recover = r.recover;
+  if (r.engine) S.engine = r.engine;
   if (r.view) {
     S.v = r.view;
     const ids = new Set(allClips().map(([, c]) => c.id));
@@ -252,7 +253,9 @@ function renderInspector() {
   body.innerHTML = `<div class="prop"><span class="k">초당 프레임</span><span class="v">${base()}fps</span>
     <span class="k">화면 크기</span><span class="v">${v.size.join("×")}</span>
     <span class="k">길이</span><span class="v">${tc(v.end)}</span><span class="k">클립</span><span class="v">${n}개</span>
-    <span class="k">저장 위치</span><span class="v">${esc(v.path || "아직 저장하지 않음")}</span></div>
+    <span class="k">저장 위치</span><span class="v">${esc(v.path || "아직 저장하지 않음")}</span>
+    <span class="k">재생 엔진</span><span class="v">${esc((S.engine || {}).state || "")}${S.engine && S.engine.detail ? ` <span class="mute">${esc(S.engine.detail)}</span>` : ""}</span></div>
+    <button class="small" data-act="log" title="문제가 생겼을 때 editor.log 파일을 보내 주시면 원인을 찾을 수 있습니다">기록 폴더 열기</button>
     <h4>자주 쓰는 단축키</h4>
     <div class="keys"><kbd>S</kbd><span>재생 위치에서 나누기</span><kbd>Del</kbd><span>지우기</span>
     <kbd>Ctrl+Del</kbd><span>지우고 당겨 붙이기</span><kbd>Shift+S</kbd><span>구간 무음</span>
@@ -310,7 +313,7 @@ function toast(text, o = {}) {
     el.appendChild(b);
   }
   $("toasts").appendChild(el);
-  setTimeout(() => el.remove(), o.undo ? 7000 : 4000);
+  setTimeout(() => el.remove(), o.undo ? 7000 : o.err ? 9000 : 4000);
 }
 let statusTimer = 0;
 function status(text) {
@@ -382,6 +385,7 @@ window.nfc = {
     else if (e.type === "refresh") api.state().then(apply);
     else if (e.type === "layout") sendLayout();
     else if (e.type === "status") status(e.text);
+    else if (e.type === "engine") { S.engine = { state: e.state, detail: e.detail }; if (!S.sel.size && !S.range) renderInspector(); }
   },
 };
 
@@ -725,6 +729,7 @@ document.addEventListener("click", e => {
     if (act === "import") importMedia();
     else if (act === "open") openProject();
     else if (act === "toggleMute") { const [, c] = findClip([...S.sel][0]); doOp("set_clip", { clip_id: c.id, mute: !c.mute }); }
+    else if (act === "log") api.reveal_log();
     else if (act === "unlink") doOp("unlink", { clip_ids: [...partners(S.sel)] });
     return;
   }

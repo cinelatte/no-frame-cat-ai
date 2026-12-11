@@ -92,16 +92,21 @@ def main():
             window.events.shown.wait(15)
         except Exception:       # noqa: BLE001
             pass
+        log = api._log
         try:
             folder = os.path.join(data, "libmpv")
+            log.info("재생 엔진 준비 시작")
             mpvload.ensure(folder, say=lambda t: push({"type": "status", "text": t}))
             mpv = mpvload.load(folder, say=lambda t: push({"type": "status", "text": t}))
             host = WinHost(window)
             viewer = MpvViewer(mpv, host, "view", api._on_view_event, os.path.join(data, "cache"),
-                               api._ed.timeline.frame)
+                               api._ed.timeline.frame, log=log)
             api._attach_viewer(viewer)
+            api._set_engine("준비됨", viewer.p.mpv_version)
             push({"type": "layout"})
         except Exception as e:      # noqa: BLE001
+            log.exception("재생 엔진 준비 실패")
+            api._set_engine("오류", str(e))
             push({"type": "error", "text": f"재생 화면을 준비하지 못했습니다 (편집은 할 수 있습니다): {e}"})
 
     def bind(w):

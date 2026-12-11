@@ -19,6 +19,7 @@ from nfcore.editor import Editor
 from nfcore.model import new_project, to_dict
 from nfcore.time import TPS, parse_tc
 
+from . import log as logmod
 from . import media as mediamod
 from .player import NullViewer
 
@@ -47,6 +48,9 @@ class Api:
         self._auto = os.path.join(data_dir, "autosave")
         self._notify = notify or (lambda e: None)
         self._dialogs = dialogs                      # 파일 고르기 창 (창 프로그램이 넣어 준다)
+        self._log = logmod.get(data_dir)
+        self._engine = {"state": "준비 중", "detail": ""}
+        self._layout_seen = None
         self._settings = self._load_settings()
         self._ed = Editor(new_project("새 프로젝트", fps=tuple(self._settings["fps"])))
         self._viewer = NullViewer(self._on_view_event, self._ed.timeline.frame)
@@ -124,7 +128,20 @@ class Api:
     @safe
     def state(self):
         return {"view": self._view(), "settings": self._public_settings(),
-                "keys": keymap.build(overrides=self._settings.get("keys")), "recover": self._recoverable()}
+                "keys": keymap.build(overrides=self._settings.get("keys")), "recover": self._recoverable(),
+                "engine": self._engine}
+
+    def _set_engine(self, state, detail=""):
+        self._engine = {"state": state, "detail": detail}
+        self._log.info("재생 엔진: %s %s", state, detail)
+        self._notify({"type": "engine", **self._engine})
+
+    @safe
+    def reveal_log(self):
+        """기록 파일이 있는 폴더를 연다."""
+        if os.name == "nt":
+            os.startfile(self._data)
+        return {"path": os.path.join(self._data, "editor.log")}
 
     @safe
     def thumbs(self):
@@ -428,11 +445,14 @@ class Api:
             self._viewer.load(p.timeline, p.media_by_id(), {m.id: m.sig for m in p.media}, self._gap,
                              keep=min(self.pos, p.timeline.end))
         except Exception as e:      # noqa: BLE001  재생 문제로 편집이 막히지 않게
+            self._log.exception("재생 목록 다시 넣기 실패")
             self._notify({"type": "error", "text": f"재생 화면을 새로 고치지 못했습니다: {e}"})
 
     @safe
     def play(self, on=None):
-        return {"playing": self._viewer.play(on)}
+        r = self._viewer.play(on)
+        self._log.info("재생 %s → %s (목록 들어감: %s)", on, r, getattr(self._viewer, "_loaded", None))
+        return {"playing": r}
 
     @safe
     def seek(self, t):
@@ -448,6 +468,11 @@ class Api:
     @safe
     def layout(self, rect, dpr=1.0):
         host = getattr(self._viewer, "host", None)
+        key = (round(rect.get("w", 0)), round(rect.get("h", 0)), bool(rect.get("show")), dpr)
+        if key != self._layout_seen:
+            self._layout_seen = key
+            self._log.info("재생 칸 배치 %s dpr=%s 엔진=%s", {k: round(v) if isinstance(v, float) else v for k, v in rect.items()},
+                           dpr, type(self._viewer).__name__)
         if host:
             host.dpr = dpr or 1.0
             host.place(self._viewer.name, rect)
