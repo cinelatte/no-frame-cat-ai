@@ -1,0 +1,520 @@
+"""편집 동작.
+
+모든 동작은 (타임라인, …) → 새 타임라인. 원래 타임라인은 건드리지 않는다.
+할 수 없는 동작은 EditError를 낸다. 끌어서 다듬기(trim)처럼 '갈 수 있는 데까지'가
+자연스러운 동작은 오류 대신 한계에서 멈춘다.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+
+from .model import Clip, Fx, Media, Seam, Track, new_id
+
+INF = float("inf")
+
+
+class EditError(Exception):
+    pass
+
+
+# ── 내부 도구 ─────────────────────────────────────────────
+
+def _tracks(tl, track_ids=None, kinds=None):
+    """손댈 수 있는 트랙 (잠긴 트랙 제외)."""
+    return [t for t in tl.tracks if not t.lock
+            and (track_ids is None or t.id in track_ids)
+            and (kinds is None or t.kind in kinds)]
+
+
+def _prune(tl):
+    """더는 맞닿지 않는 이음매 처리를 지운다."""
+    pos = {c.id: (t.id, c) for t, c in tl.clips()}
+
+    def ok(s):
+        a, b = pos.get(s.left), pos.get(s.right)
+        return a and b and a[0] == b[0] and a[1].end == b[1].start
+    keep = tuple(s for s in tl.seams if ok(s))
+    return tl if len(keep) == len(tl.seams) else replace(tl, seams=keep)
+
+
+def _links(tl, clip_ids):
+    """연결된 짝까지 포함한 id 모음."""
+    ids = set(clip_ids)
+    links = {c.link for _, c in tl.clips() if c.id in ids and c.link}
+    return ids | {c.id for _, c in tl.clips() if c.link in links}
+
+
+def _set_tracks(tl, tracks):
+    return _prune(replace(tl, tracks=tuple(tracks)))
+
+
+def problems(tl, media_dur=None):
+    """지켜야 할 규칙을 어긴 곳을 모두 찾아 문장으로 돌려준다. 없으면 빈 목록."""
+    out, seen, u = [], set(), tl.frame
+    for tr in tl.tracks:
+        prev = 0
+        for c in tr.clips:
+            if c.id in seen:
+                out.append(f"클립 id 중복: {c.id}")
+            seen.add(c.id)
+            if c.dur <= 0:
+                out.append(f"길이가 0 이하: {c.id}")
+            if c.start < prev:
+                out.append(f"겹치거나 순서가 틀림: {tr.id}/{c.id}")
+            prev = max(prev, c.end)
+            if tr.kind != "audio" and (c.start % u or c.dur % u or c.src_in % u):
+                out.append(f"프레임 경계가 아님: {tr.id}/{c.id}")
+            if c.kind == "media":
+                if c.src_in < 0:
+                    out.append(f"소재 시작 전을 가리킴: {c.id}")
+                if media_dur and c.media in media_dur and c.src_in + c.dur > media_dur[c.media]:
+                    out.append(f"소재 끝을 넘어감: {c.id}")
+    if _prune(tl) is not tl:
+        out.append("맞닿지 않은 이음매 처리가 남아 있음")
+    return out
+
+
+def check(tl, media_dur=None):
+    bad = problems(tl, media_dur)
+    if bad:
+        raise EditError("; ".join(bad))
+    return tl
+
+
+def _no_overlap(tl):
+    for tr in tl.tracks:
+        prev = 0
+        for c in tr.clips:
+            if c.start < prev:
+                raise EditError("다른 클립과 겹칩니다")
+            prev = c.end
+    return tl
+
+
+# ── 트랙 ──────────────────────────────────────────────────
+
+def add_track(tl, kind, name="", track_id=None):
+    n = sum(t.kind == kind for t in tl.tracks) + 1
+    label = {"video": "영상", "audio": "소리", "text": "글자"}[kind]
+    tr = Track(id=track_id or new_id("t"), kind=kind, name=name or f"{label} {n}")
+    return replace(tl, tracks=tl.tracks + (tr,))
+
+
+def set_track(tl, track_id, **flags):
+    """mute, lock, hide, name 바꾸기."""
+    return replace(tl, tracks=tuple(replace(t, **flags) if t.id == track_id else t for t in tl.tracks))
+
+
+# ── 놓기 ──────────────────────────────────────────────────
+
+def place(tl, track_id, clip):
+    """빈자리에 클립을 놓는다. 겹치면 오류."""
+    tr = tl.track(track_id)
+    if tr.lock:
+        raise EditError("잠긴 트랙입니다")
+    if clip.start < 0:
+        raise EditError("타임라인 시작보다 앞입니다")
+    clips = tuple(sorted(tr.clips + (clip,), key=lambda c: c.start))
+    return _no_overlap(_set_tracks(tl, [replace(t, clips=clips) if t.id == track_id else t for t in tl.tracks]))
+
+
+def append_media(tl, media: Media, v=None, a=None, at=None):
+    """소재를 트랙 끝에 붙인다. 영상과 그 소리는 연결된 한 쌍으로 들어간다."""
+    vt = tl.track(v) if v else (tl.first("video") if media.kind != "audio" else None)
+    at_track = tl.track(a) if a else (tl.first("audio") if media.audio or media.kind == "audio" else None)
+    used = [t for t in (vt, at_track) if t]
+    start = at if at is not None else max((t.clips[-1].end for t in used if t.clips), default=0)
+    link = new_id("l") if len(used) == 2 else None
+    for t in used:
+        tl = place(tl, t.id, Clip(id=new_id("c"), start=start, dur=media.dur, media=media.id, link=link))
+    return tl
+
+
+def insert(tl, t, items):
+    """t 자리에 끼워 넣고 뒤를 민다. items: [(트랙 id, 클립), …] 클립의 start는 무시한다."""
+    span = max(c.dur for _, c in items)
+    tl = split(tl, t)
+    tl = _shift_after(tl, t, span)
+    for tid, c in items:
+        tl = place(tl, tid, replace(c, start=t))
+    return tl
+
+
+def _shift_after(tl, t, d, track_ids=None):
+    """t 이후에 시작하는 클립을 d만큼 민다 (잠기지 않은 트랙)."""
+    if not d:
+        return tl
+    ids = {tr.id for tr in _tracks(tl, track_ids)}
+    out = [replace(tr, clips=tuple(replace(c, start=c.start + d) if c.start >= t else c for c in tr.clips))
+           if tr.id in ids else tr for tr in tl.tracks]
+    return _no_overlap(_set_tracks(tl, out))
+
+
+# ── 자르기 ────────────────────────────────────────────────
+
+def split(tl, t, track_ids=None, clip_ids=None, linked=True):
+    """t에서 자른다.
+
+    clip_ids를 주면 그 클립(과 연결된 짝)만, 안 주면 대상 트랙에서 t에 걸친 클립 전부.
+    왼쪽 조각이 원래 id를 갖는다.
+    """
+    only = None
+    if clip_ids is not None:
+        only = _links(tl, clip_ids) if linked else set(clip_ids)
+    target = {tr.id for tr in _tracks(tl, track_ids)}
+    cut = {c.id for tr, c in tl.clips()
+           if tr.id in target and c.start < t < c.end and (only is None or c.id in only)}
+    if not cut:
+        return tl
+    # 묶음에서 t에 걸친 것이 전부 잘리면, t 뒤쪽은 새 묶음으로 떨어져 나간다
+    crossing = {}
+    for _, c in tl.clips():
+        if c.link and c.start < t < c.end:
+            crossing.setdefault(c.link, set()).add(c.id)
+    relink = {l: new_id("l") for l, ids in crossing.items() if ids <= cut}
+    moved, out = {}, []
+    for tr in tl.tracks:
+        clips = []
+        for c in tr.clips:
+            if c.id in cut:
+                rid = new_id("c")
+                moved[c.id] = rid
+                clips.append(replace(c, dur=t - c.start))
+                clips.append(replace(c, id=rid, start=t, dur=c.end - t, src_in=c.src_in + t - c.start,
+                                     link=relink.get(c.link, c.link)))
+            elif c.start >= t and c.link in relink:
+                clips.append(replace(c, link=relink[c.link]))
+            else:
+                clips.append(c)
+        out.append(replace(tr, clips=tuple(clips)))
+    # 잘린 클립의 끝에 있던 이음매 처리는 오른쪽 조각으로 넘어간다
+    seams = tuple(replace(s, left=moved.get(s.left, s.left)) for s in tl.seams)
+    return _prune(replace(tl, tracks=tuple(out), seams=seams))
+
+
+# ── 지우기 ────────────────────────────────────────────────
+
+def delete_range(tl, t0, t1, track_ids=None, ripple=False):
+    """구간을 지운다. ripple이면 뒤를 당겨 붙인다 (대상 트랙 전부 함께)."""
+    if t1 <= t0:
+        return tl
+    tl = split(split(tl, t0, track_ids), t1, track_ids)
+    ids, span = {tr.id for tr in _tracks(tl, track_ids)}, t1 - t0
+    out = []
+    for tr in tl.tracks:
+        if tr.id in ids:
+            tr = replace(tr, clips=tuple(
+                replace(c, start=c.start - span) if ripple and c.start >= t1 else c
+                for c in tr.clips if not (t0 <= c.start and c.end <= t1)))
+        out.append(tr)
+    return _no_overlap(_set_tracks(tl, out))
+
+
+def delete_clips(tl, clip_ids, ripple=False, linked=True):
+    """클립을 지운다 (Delete: 고른 클립과 그 소리만, 빈자리를 남김).
+    ripple이면 같은 트랙의 뒤 클립만 당긴다. 화면의 Ctrl+Delete는 ripple_delete_clips를 쓴다."""
+    ids = _links(tl, clip_ids) if linked else set(clip_ids)
+    out = []
+    for tr in tl.tracks:
+        if tr.lock or not any(c.id in ids for c in tr.clips):
+            out.append(tr)
+            continue
+        clips, shift = [], 0
+        for c in tr.clips:
+            if c.id in ids:
+                shift += c.dur if ripple else 0
+            else:
+                clips.append(replace(c, start=c.start - shift) if shift else c)
+        out.append(replace(tr, clips=tuple(clips)))
+    return _set_tracks(tl, out)
+
+
+XFADE = 7_056_000        # 소리를 잘라 이은 자리에서 겹쳐 잇는 길이 (10ms). 툭 끊기는 소리를 막는다
+
+
+def _spans(tl, clip_ids):
+    """고른 클립(과 연결된 짝)이 차지한 시간 구간들을 합친 것."""
+    ids = _links(tl, clip_ids)
+    return _merge([[c.start, c.end] for _, c in tl.clips() if c.id in ids])
+
+
+def span_report(tl, clip_ids):
+    """Ctrl+Delete로 고른 클립과 함께 지워지거나 잘리는 다른 것들 (지운 뒤 알림에 쓴다).
+
+    [{"track", "kind", "clip", "action": removed | cut | shortened}]
+    """
+    own = _links(tl, clip_ids)
+    spans = _spans(tl, clip_ids)
+    aligned = all(a % tl.frame == 0 and b % tl.frame == 0 for a, b in spans)
+    out = []
+    for tr in _tracks(tl):
+        if not aligned and tr.kind != "audio":
+            continue
+        for c in tr.clips:
+            if c.id in own:
+                continue
+            cover = sum(max(0, min(c.end, b) - max(c.start, a)) for a, b in spans)
+            if cover:
+                action = "removed" if cover >= c.dur else ("shortened" if tr.kind == "text" else "cut")
+                out.append({"track": tr.id, "kind": tr.kind, "clip": c.id, "action": action})
+    return out
+
+
+def ripple_delete_clips(tl, clip_ids):
+    """고른 클립을 지우고 그 시간을 모든 트랙에서 잘라 내어 뒤를 당겨 붙인다 (Ctrl+Delete).
+
+    - 연결된 짝(영상의 소리)도 함께 지운다.
+    - 다른 영상·소리 트랙: 그 구간만 잘라 내고 앞뒤를 잇는다. 소리는 이은 자리를 XFADE만큼 겹쳐 잇는다.
+    - 글자 트랙: 구간 안에 있던 자막은 지우고, 걸친 자막은 길이만 줄여 한 덩어리로 둔다.
+    - 잠긴 트랙은 건드리지 않는다.
+    - 고른 것이 프레임 경계에 있지 않은 소리 클립이면, 영상·글자 트랙은 건드리지 않고 소리 트랙끼리만 당긴다.
+    """
+    own = _links(tl, clip_ids)
+    for tr, c in tl.clips():
+        if c.id in own and tr.lock:
+            raise EditError("잠긴 트랙입니다")
+    spans = _spans(tl, clip_ids)
+    if not spans:
+        return tl
+    aligned = all(a % tl.frame == 0 and b % tl.frame == 0 for a, b in spans)
+    cut_ids = {tr.id for tr in _tracks(tl, kinds=("video", "audio") if aligned else ("audio",))}
+    text_ids = {tr.id for tr in _tracks(tl, kinds=("text",))} if aligned else set()
+    for t0, t1 in reversed(spans):                     # 뒤쪽 구간부터 (앞이 밀리지 않게)
+        before = {c.id: (tr.id, c) for tr, c in tl.clips()}
+        tl = delete_range(tl, t0, t1, track_ids=cut_ids, ripple=True)
+        tl = _shorten_text(tl, t0, t1, text_ids)
+        tl = _join_audio(tl, before, t0, t1)
+    return tl
+
+
+def _shorten_text(tl, t0, t1, track_ids):
+    span = t1 - t0
+    out = []
+    for tr in tl.tracks:
+        if tr.id not in track_ids:
+            out.append(tr)
+            continue
+        clips = []
+        for c in tr.clips:
+            if c.end <= t0:
+                clips.append(c)
+            elif c.start >= t1:
+                clips.append(replace(c, start=c.start - span))
+            else:
+                cover = min(c.end, t1) - max(c.start, t0)
+                if cover < c.dur:
+                    clips.append(replace(c, start=min(c.start, t0), dur=c.dur - cover))
+        out.append(replace(tr, clips=tuple(clips)))
+    return _no_overlap(_set_tracks(tl, out))
+
+
+def _join_audio(tl, before, t0, t1):
+    """구간을 잘라 낸 자리에서, 같은 소리 클립의 앞뒤 조각이 맞닿았으면 겹쳐 잇기를 건다."""
+    for tr in tl.tracks:
+        if tr.kind != "audio" or tr.lock:
+            continue
+        for a, b in zip(tr.clips, tr.clips[1:]):
+            if a.end != t0 or b.start != t0 or a.id not in before or before[a.id][1].end <= t0:
+                continue
+            if a.media == b.media and b.src_in == a.src_in + a.dur + (t1 - t0):     # 한 클립이 잘린 두 조각
+                x = min(XFADE // 2, a.dur, b.dur)
+                if x > 0:
+                    tl = set_seam(tl, a.id, b.id, "xfade", pre=x, post=x)
+    return tl
+
+
+# ── 다듬기·옮기기 ─────────────────────────────────────────
+
+def trim(tl, clip_id, edge, t, linked=True, ripple=False, media_dur=None):
+    """클립의 앞(edge='in')이나 뒤('out')를 t까지 늘이거나 줄인다.
+
+    갈 수 없는 곳이면 갈 수 있는 데까지만 간다 (소재 끝, 옆 클립, 최소 1프레임).
+    linked: 같은 자리에 가장자리가 있는 연결 짝도 함께.
+    ripple: 옆 클립에 막히지 않고, 바뀐 길이만큼 뒤 전체(모든 트랙)를 민다.
+    """
+    _, c0 = tl.find(clip_id)
+    unit = tl.frame
+    at = c0.start if edge == "in" else c0.end
+    group = {clip_id}
+    if linked and c0.link:
+        group |= {c.id for _, c in tl.clips()
+                  if c.link == c0.link and (c.start if edge == "in" else c.end) == at}
+    lo, hi = -INF, INF
+    for tr, c in tl.clips():
+        if c.id not in group:
+            continue
+        if tr.lock:
+            raise EditError("잠긴 트랙입니다")
+        i = tr.clips.index(c)
+        if edge == "in":
+            hi = min(hi, c.dur - unit)
+            if c.kind == "media":
+                lo = max(lo, -c.src_in)
+            if not ripple:
+                lo = max(lo, (tr.clips[i - 1].end if i else 0) - c.start)
+        else:
+            lo = max(lo, unit - c.dur)
+            if media_dur and c.media in media_dur:
+                hi = min(hi, media_dur[c.media] - c.src_in - c.dur)
+            if not ripple and i + 1 < len(tr.clips):
+                hi = min(hi, tr.clips[i + 1].start - c.end)
+    d = int(max(lo, min(hi, t - at)))
+    if d == 0:
+        return tl
+    old_end = c0.end
+    out = []
+    for tr in tl.tracks:
+        clips = []
+        for c in tr.clips:
+            if c.id in group:
+                if edge == "out":
+                    c = replace(c, dur=c.dur + d)
+                elif ripple:
+                    c = replace(c, src_in=c.src_in + d, dur=c.dur - d)
+                else:
+                    c = replace(c, start=c.start + d, src_in=c.src_in + d, dur=c.dur - d)
+            elif ripple and not tr.lock and c.start >= old_end:
+                c = replace(c, start=c.start + (d if edge == "out" else -d))
+            clips.append(c)
+        out.append(replace(tr, clips=tuple(clips)))
+    return _no_overlap(_set_tracks(tl, out))
+
+
+def move(tl, clip_ids, dt, to_track=None, linked=True):
+    """클립을 dt만큼 옮긴다. to_track: {클립 id: 옮겨 갈 트랙 id} (같은 종류 트랙만)."""
+    ids = _links(tl, clip_ids) if linked else set(clip_ids)
+    to_track = to_track or {}
+    moving, rest = [], {}
+    for tr in tl.tracks:
+        keep = []
+        for c in tr.clips:
+            if c.id in ids:
+                if tr.lock:
+                    raise EditError("잠긴 트랙입니다")
+                dst = tl.track(to_track.get(c.id, tr.id))
+                if dst.kind != tr.kind or dst.lock:
+                    raise EditError("그 트랙으로는 옮길 수 없습니다")
+                moving.append((dst.id, replace(c, start=c.start + dt)))
+            else:
+                keep.append(c)
+        rest[tr.id] = keep
+    if any(c.start < 0 for _, c in moving):
+        raise EditError("타임라인 시작보다 앞입니다")
+    for tid, c in moving:
+        rest[tid].append(c)
+    out = [replace(tr, clips=tuple(sorted(rest[tr.id], key=lambda c: c.start))) for tr in tl.tracks]
+    return _no_overlap(_set_tracks(tl, out))
+
+
+# ── 클립 속성 ─────────────────────────────────────────────
+
+def _map_clip(tl, clip_id, fn):
+    tl.find(clip_id)
+    return replace(tl, tracks=tuple(
+        replace(tr, clips=tuple(fn(c) if c.id == clip_id else c for c in tr.clips)) for tr in tl.tracks))
+
+
+def set_clip(tl, clip_id, **fields):
+    """mute, data 같은 속성 바꾸기. 위치·길이는 trim/move로만 바꾼다."""
+    if set(fields) - {"mute", "data", "link"}:
+        raise EditError("이 동작으로 바꿀 수 없는 속성입니다")
+    return _map_clip(tl, clip_id, lambda c: replace(c, **fields))
+
+
+def set_fx(tl, clip_id, fx: Fx):
+    """효과를 붙이거나(같은 id면) 바꾼다."""
+    fx = fx if fx.id else replace(fx, id=new_id("f"))
+
+    def fn(c):
+        if any(x.id == fx.id for x in c.fx):
+            return replace(c, fx=tuple(fx if x.id == fx.id else x for x in c.fx))
+        return replace(c, fx=c.fx + (fx,))
+    return _map_clip(tl, clip_id, fn)
+
+
+def del_fx(tl, clip_id, fx_id):
+    return _map_clip(tl, clip_id, lambda c: replace(c, fx=tuple(x for x in c.fx if x.id != fx_id)))
+
+
+def unlink(tl, clip_ids):
+    ids = set(clip_ids)
+    return replace(tl, tracks=tuple(
+        replace(tr, clips=tuple(replace(c, link=None) if c.id in ids else c for c in tr.clips))
+        for tr in tl.tracks))
+
+
+def silence(tl, t0, t1, track_ids=None):
+    """소리 구간을 무음으로. 클립을 자르지 않고 '무음 구간'을 소재 시간으로 적어 둔다."""
+    if t1 <= t0:
+        return tl
+    ids = {tr.id for tr in _tracks(tl, track_ids, kinds=("audio",))}
+    out = []
+    for tr in tl.tracks:
+        if tr.id not in ids:
+            out.append(tr)
+            continue
+        clips = []
+        for c in tr.clips:
+            a, b = max(t0, c.start), min(t1, c.end)
+            if a < b:
+                rng = [a - c.start + c.src_in, b - c.start + c.src_in]
+                old = next((x for x in c.fx if x.kind == "mute"), None)
+                merged = _merge((old.p.get("ranges", []) if old else []) + [rng])
+                fx = replace(old, p={"ranges": merged}) if old else Fx("mute", new_id("f"), p={"ranges": merged})
+                c = replace(c, fx=tuple(x for x in c.fx if x.kind != "mute") + (fx,))
+            clips.append(c)
+        out.append(replace(tr, clips=tuple(clips)))
+    return replace(tl, tracks=tuple(out))
+
+
+def _merge(ranges):
+    out = []
+    for a, b in sorted(map(list, ranges)):
+        if out and a <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return out
+
+
+# ── 이음매 ────────────────────────────────────────────────
+
+def set_seam(tl, left, right, kind="cut", pre=0, post=0, p=None, info=None, cands=(), pick=-1):
+    """맞닿은 두 클립 사이의 처리를 정한다. kind='cut'이고 후보도 없으면 처리를 지운다."""
+    (ta, a), (tb, b) = tl.find(left), tl.find(right)
+    if ta.id != tb.id or a.end != b.start:
+        raise EditError("맞닿은 클립이 아닙니다")
+    if pre > a.dur or post > b.dur or pre < 0 or post < 0:
+        raise EditError("이음매 처리 구간이 클립보다 깁니다")
+    old = next((s for s in tl.seams if s.left == left and s.right == right), None)
+    rest = tuple(s for s in tl.seams if s is not old)
+    if kind == "cut" and not cands:
+        return replace(tl, seams=rest)
+    s = Seam(id=old.id if old else new_id("s"), left=left, right=right, kind=kind, pre=pre, post=post,
+             p=p or {}, info=info if info is not None else (old.info if old else {}),
+             cands=tuple(cands) or (old.cands if old else ()), pick=pick)
+    return replace(tl, seams=rest + (s,))
+
+
+def set_markers(tl, markers):
+    return replace(tl, markers=tuple(markers))
+
+
+# 이름으로 부를 수 있는 동작들 (화면, 진단 제안, 단축키가 함께 쓴다)
+OPS = {
+    "add_track": add_track, "set_track": set_track,
+    "place": place, "append_media": append_media, "insert": insert,
+    "split": split, "delete_range": delete_range, "delete_clips": delete_clips,
+    "ripple_delete_clips": ripple_delete_clips,
+    "trim": trim, "move": move,
+    "set_clip": set_clip, "set_fx": set_fx, "del_fx": del_fx, "unlink": unlink, "silence": silence,
+    "set_seam": set_seam, "set_markers": set_markers,
+}
+
+# 되돌리기 목록에 보일 이름
+LABELS = {
+    "add_track": "트랙 추가", "set_track": "트랙 설정", "place": "놓기", "append_media": "영상 추가",
+    "insert": "끼워 넣기", "split": "자르기", "delete_range": "구간 지우기", "delete_clips": "지우기", "ripple_delete_clips": "지우고 당겨 붙이기",
+    "trim": "다듬기", "move": "옮기기", "set_clip": "클립 설정", "set_fx": "효과", "del_fx": "효과 지우기",
+    "unlink": "연결 풀기", "silence": "무음으로", "set_seam": "이음매 처리", "set_markers": "표시",
+}

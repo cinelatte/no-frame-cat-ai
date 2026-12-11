@@ -1,0 +1,640 @@
+"""편집 뼈대(nfcore) 시험.  실행:  cd app && python -m unittest tests.test_core -v"""
+import json
+import os
+import random
+import subprocess
+import sys
+import tempfile
+import threading
+import time as _time
+import unittest
+import xml.etree.ElementTree as ET
+from dataclasses import replace
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from nfcore import bridge, diagnose, interchange, keymap, ops, project, resolve  # noqa: E402
+from nfcore.editor import Editor  # noqa: E402
+from nfcore.history import History  # noqa: E402
+from nfcore.jobs import Queue  # noqa: E402
+from nfcore.model import Clip, Fx, Media, new_project  # noqa: E402
+from nfcore.time import TPS, f2t, fps_ticks, parse_tc, snap, t2f, tc  # noqa: E402
+
+FPS = (24, 1)
+F = fps_ticks(FPS)
+
+
+def media(i, frames=120, audio=True):
+    return Media(id=f"m{i}", path=f"C:\\film\\scene{i}.mp4", dur=f2t(frames, FPS), fps=FPS,
+                 size=(1920, 1080), audio=audio, sig=f"sig{i}")
+
+
+def editor(n=3, frames=120):
+    ed = Editor(new_project("시험"))
+    for i in range(1, n + 1):
+        ed.add_media(media(i, frames))
+    return ed
+
+
+def vclips(tl):
+    return tl.track("v1").clips
+
+
+def aclips(tl):
+    return tl.track("a1").clips
+
+
+class TimeTest(unittest.TestCase):
+    def test_rates_are_exact(self):
+        for fps in [(24, 1), (25, 1), (30, 1), (60, 1), (24000, 1001), (30000, 1001), (60000, 1001)]:
+            self.assertEqual(fps_ticks(fps) * fps[0], TPS * fps[1])
+        for hz in (44100, 48000):
+            self.assertEqual(TPS % hz, 0)
+
+    def test_timecode(self):
+        t = f2t(24 * 3723 + 5, FPS)
+        self.assertEqual(tc(t, FPS), "01:02:03:05")
+        self.assertEqual(parse_tc("01:02:03:05", FPS), t)
+        self.assertEqual(parse_tc("120", FPS), f2t(24 + 20, FPS))      # 1초 20프레임
+        self.assertEqual(parse_tc("2:10", FPS), f2t(2 * 24 + 10, FPS))
+        self.assertEqual(parse_tc("1.5", FPS), f2t(36, FPS))
+        self.assertEqual(snap(F + 1, FPS), F)
+        self.assertEqual(snap(F + 1, FPS, "ceil"), 2 * F)
+        self.assertEqual(t2f(2 * F - 1, FPS), 1)
+        with self.assertRaises(ValueError):
+            parse_tc("abc", FPS)
+
+
+class OpsTest(unittest.TestCase):
+    def test_append_links_video_and_audio(self):
+        tl = editor().timeline
+        self.assertEqual([c.start // F for c in vclips(tl)], [0, 120, 240])
+        for v, a in zip(vclips(tl), aclips(tl)):
+            self.assertTrue(v.link and v.link == a.link)
+        ops.check(tl)
+
+    def test_split_all_and_relink(self):
+        tl = ops.split(editor().timeline, 50 * F)
+        v, a = vclips(tl), aclips(tl)
+        self.assertEqual([(c.start // F, c.dur // F, c.src_in // F) for c in v[:2]], [(0, 50, 0), (50, 70, 50)])
+        self.assertEqual(v[0].link, a[0].link)
+        self.assertEqual(v[1].link, a[1].link)
+        self.assertNotEqual(v[0].link, v[1].link)      # 잘린 뒤 앞뒤는 따로 움직인다
+        self.assertIs(ops.split(tl, 50 * F), tl)        # 경계에서는 아무 일도 없다
+
+    def test_split_selected_only(self):
+        tl0 = editor().timeline
+        tl = ops.split(tl0, 130 * F, clip_ids=[vclips(tl0)[1].id])
+        self.assertEqual(len(vclips(tl)), 4)
+        self.assertEqual(len(aclips(tl)), 4)            # 연결된 소리도 함께
+        tl = ops.split(tl0, 130 * F, clip_ids=[vclips(tl0)[1].id], linked=False)
+        self.assertEqual((len(vclips(tl)), len(aclips(tl))), (4, 3))
+
+    def test_delete_range_gap_and_ripple(self):
+        tl0 = editor().timeline
+        gap = ops.delete_range(tl0, 100 * F, 140 * F)
+        self.assertEqual([(c.start // F, c.dur // F, c.src_in // F) for c in vclips(gap)],
+                         [(0, 100, 0), (140, 100, 20), (240, 120, 0)])
+        rip = ops.delete_range(tl0, 100 * F, 140 * F, ripple=True)
+        self.assertEqual([(c.start // F, c.dur // F, c.src_in // F) for c in vclips(rip)],
+                         [(0, 100, 0), (100, 100, 20), (200, 120, 0)])
+        self.assertEqual(rip.end, tl0.end - 40 * F)
+        self.assertEqual([c.start for c in aclips(rip)], [c.start for c in vclips(rip)])
+        mid = ops.delete_range(tl0, 10 * F, 20 * F, ripple=True)     # 한 클립 안쪽
+        self.assertEqual([(c.start // F, c.dur // F, c.src_in // F) for c in vclips(mid)[:2]],
+                         [(0, 10, 0), (10, 100, 20)])
+        only_a = ops.delete_range(tl0, 10 * F, 20 * F, track_ids=["a1"])
+        self.assertEqual(len(vclips(only_a)), 3)
+        self.assertEqual(len(aclips(only_a)), 4)
+
+    def test_delete_clips(self):
+        tl0 = editor().timeline
+        mid = vclips(tl0)[1].id
+        tl = ops.delete_clips(tl0, [mid])
+        self.assertEqual([c.start // F for c in vclips(tl)], [0, 240])
+        self.assertEqual(len(aclips(tl)), 2)
+        tl = ops.delete_clips(tl0, [mid], ripple=True)
+        self.assertEqual([c.start // F for c in vclips(tl)], [0, 120])
+        self.assertEqual([c.start // F for c in aclips(tl)], [0, 120])
+
+    def test_ripple_delete_clip_cuts_every_track(self):
+        tl = editor().timeline
+        tl = ops.add_track(tl, "audio", track_id="a2")
+        tl = ops.add_track(tl, "text", track_id="s1")
+        tl = ops.place(tl, "a2", Clip("bgm", 0, 360 * F, media="m9"))                       # 배경 소리 0~15초
+        for cid, a, b in (("sub_in", 130, 150), ("sub_over", 230, 260), ("sub_after", 300, 320), ("sub_before", 10, 20)):
+            tl = ops.place(tl, "s1", Clip(cid, a * F, (b - a) * F, kind="text", data={"text": cid}))
+        mid = vclips(tl)[1].id                                                              # 120~240 프레임
+        rep = {r["clip"]: r["action"] for r in ops.span_report(tl, [mid])}
+        self.assertEqual(rep, {"bgm": "cut", "sub_in": "removed", "sub_over": "shortened"})
+        out = ops.ripple_delete_clips(tl, [mid])
+        ops.check(out)
+        self.assertEqual([(c.start // F, c.dur // F) for c in vclips(out)], [(0, 120), (120, 120)])
+        self.assertEqual([(c.start // F, c.dur // F) for c in aclips(out)], [(0, 120), (120, 120)])
+        bgm = out.track("a2").clips
+        self.assertEqual([(c.start // F, c.dur // F, c.src_in // F) for c in bgm], [(0, 120, 0), (120, 120, 240)])
+        xf = [s for s in out.seams if s.kind == "xfade"]
+        self.assertEqual((len(xf), xf[0].left, xf[0].right), (1, bgm[0].id, bgm[1].id))  # 잘린 자리를 겹쳐 잇는다
+        subs = {c.id: (c.start // F, c.dur // F) for c in out.track("s1").clips}
+        self.assertEqual(subs, {"sub_before": (10, 10), "sub_over": (120, 20), "sub_after": (180, 20)})
+        self.assertEqual(out.end, tl.end - 120 * F)
+        locked = ops.ripple_delete_clips(ops.set_track(tl, "a2", lock=True), [mid])      # 잠근 배경 음악은 그대로
+        self.assertEqual(locked.track("a2").clips, tl.track("a2").clips)
+        with self.assertRaises(ops.EditError):
+            ops.ripple_delete_clips(ops.set_track(tl, "v1", lock=True), [mid])
+        self.assertIs(ops.ripple_delete_clips(tl, []), tl)
+
+    def test_ripple_delete_offgrid_audio_only_moves_audio(self):
+        tl = ops.add_track(editor().timeline, "audio", track_id="a2")
+        tl = ops.place(tl, "a2", Clip("fx", 50 * F + 123, 10 * F, media="m9"))
+        out = ops.ripple_delete_clips(tl, ["fx"])
+        self.assertEqual(vclips(out), vclips(tl))                  # 프레임 경계가 아니면 영상은 건드리지 않는다
+        self.assertEqual(out.track("a2").clips, ())
+        ops.check(out)
+
+    def test_trim_stops_at_limits(self):
+        ed = editor()
+        tl0, md = ed.timeline, ed.media_dur()
+        c = vclips(tl0)[1]
+        tl = ops.trim(tl0, c.id, "in", 150 * F, media_dur=md)
+        v, a = vclips(tl)[1], aclips(tl)[1]
+        self.assertEqual((v.start // F, v.dur // F, v.src_in // F), (150, 90, 30))
+        self.assertEqual((a.start, a.dur, a.src_in), (v.start, v.dur, v.src_in))
+        self.assertIs(ops.trim(tl0, c.id, "in", 0, media_dur=md), tl0)            # 앞 클립·소재 시작에 막힘
+        self.assertIs(ops.trim(tl0, c.id, "out", 999 * F, media_dur=md), tl0)     # 뒤 클립·소재 끝에 막힘
+        tl = ops.trim(tl0, c.id, "out", 0, media_dur=md)                           # 최소 1프레임
+        self.assertEqual(vclips(tl)[1].dur, F)
+        tl = ops.trim(tl0, c.id, "out", 200 * F, ripple=True, media_dur=md)        # 줄이고 뒤를 당김
+        self.assertEqual([x.start // F for x in vclips(tl)], [0, 120, 200])
+        self.assertEqual([x.start // F for x in aclips(tl)], [0, 120, 200])
+        back = ops.trim(tl, c.id, "out", 999 * F, ripple=True, media_dur=md)       # 다시 늘리면 소재 끝까지만
+        self.assertEqual([(x.start, x.dur) for x in vclips(back)], [(x.start, x.dur) for x in vclips(tl0)])
+
+    def test_move_and_overlap(self):
+        tl0 = editor().timeline
+        last = vclips(tl0)[2].id
+        tl = ops.move(tl0, [last], 24 * F)
+        self.assertEqual(vclips(tl)[2].start // F, 264)
+        self.assertEqual(aclips(tl)[2].start // F, 264)
+        with self.assertRaises(ops.EditError):
+            ops.move(tl0, [last], -24 * F)
+        tl2 = ops.add_track(tl0, "video", track_id="v2")
+        tl2 = ops.move(tl2, [last], -24 * F, to_track={last: "v2"}, linked=False)
+        self.assertEqual(tl2.track("v2").clips[0].start // F, 216)
+        with self.assertRaises(ops.EditError):
+            ops.move(tl2, [last], 0, to_track={last: "a1"}, linked=False)
+
+    def test_silence_keeps_clip_whole(self):
+        tl0 = editor().timeline
+        tl = ops.silence(tl0, 100 * F, 130 * F)
+        self.assertEqual(len(aclips(tl)), 3)
+        self.assertEqual(aclips(tl)[0].fx[0].p["ranges"], [[100 * F, 120 * F]])
+        self.assertEqual(aclips(tl)[1].fx[0].p["ranges"], [[0, 10 * F]])
+        self.assertEqual(vclips(tl), vclips(tl0))
+        tl = ops.silence(tl, 90 * F, 105 * F)                # 겹치면 합친다
+        self.assertEqual(aclips(tl)[0].fx[0].p["ranges"], [[90 * F, 120 * F]])
+        self.assertEqual(len(aclips(tl)[0].fx), 1)
+
+    def test_seam_follows_edits(self):
+        tl0 = editor().timeline
+        a, b, c = vclips(tl0)
+        tl = ops.set_seam(tl0, a.id, b.id, "morph", pre=4 * F, post=4 * F, info={"ghost_px": 9.7})
+        self.assertEqual(len(tl.seams), 1)
+        with self.assertRaises(ops.EditError):
+            ops.set_seam(tl0, a.id, c.id, "morph")
+        cut = ops.split(tl, 60 * F)                            # 앞 클립을 자르면 이음매는 오른쪽 조각을 따라간다
+        self.assertEqual(cut.seams[0].left, vclips(cut)[1].id)
+        ops.check(cut)
+        self.assertEqual(len(ops.move(tl, [c.id], 0).seams), 1)
+        self.assertEqual(len(ops.delete_clips(tl, [b.id]).seams), 0)      # 떨어지면 처리도 사라진다
+        self.assertEqual(len(ops.trim(tl, a.id, "out", 100 * F).seams), 0)
+        self.assertEqual(len(ops.set_seam(tl, a.id, b.id, "cut").seams), 0)
+
+    def test_insert_pushes_everything(self):
+        tl0 = editor().timeline
+        m = media(9, 48)
+        tl = ops.insert(tl0, 60 * F, [("v1", Clip(id="new", start=0, dur=m.dur, media=m.id))])
+        self.assertEqual([(c.start // F, c.dur // F) for c in vclips(tl)],
+                         [(0, 60), (60, 48), (108, 60), (168, 120), (288, 120)])
+        self.assertEqual([(c.start // F, c.dur // F) for c in aclips(tl)], [(0, 60), (108, 60), (168, 120), (288, 120)])
+
+    def test_locked_track_is_untouched(self):
+        tl0 = ops.set_track(editor().timeline, "a1", lock=True)
+        tl = ops.delete_range(tl0, 0, 50 * F, ripple=True)
+        self.assertEqual(aclips(tl), aclips(tl0))
+        self.assertEqual(vclips(tl)[0].dur // F, 70)
+
+    def test_fx(self):
+        tl0 = editor().timeline
+        cid = vclips(tl0)[0].id
+        tl = ops.set_fx(tl0, cid, Fx("punch_in", "p1", p={"keys": [[0, 1.35], [48 * F, 1.0]]}))
+        tl = ops.set_fx(tl, cid, Fx("punch_in", "p1", p={"keys": [[0, 1.2]]}))
+        self.assertEqual(len(vclips(tl)[0].fx), 1)
+        self.assertEqual(vclips(tl)[0].fx[0].p["keys"], [[0, 1.2]])
+        cut = ops.split(tl, 24 * F)
+        self.assertEqual(vclips(cut)[1].fx, vclips(cut)[0].fx)    # 키프레임은 소재 시간이라 그대로 맞는다
+        self.assertEqual(vclips(ops.del_fx(tl, cid, "p1"))[0].fx, ())
+
+
+class FuzzTest(unittest.TestCase):
+    """아무렇게나 편집해도 규칙이 깨지지 않고, 전부 되돌리면 처음과 똑같아야 한다."""
+
+    def test_random_edits(self):
+        rng = random.Random(7)
+        total = 0
+        for _ in range(150):
+            p = editor(rng.randint(1, 5), rng.choice([48, 120, 241])).project
+            if rng.random() < .5:                                  # 배경 소리 + 자막 트랙이 있는 경우
+                tl = ops.add_track(ops.add_track(p.timeline, "audio", track_id="a2"), "text", track_id="s1")
+                tl = ops.place(tl, "a2", Clip("bgm", 0, p.timeline.end, media="m9"))
+                for i in range(0, p.timeline.end // F - 20, 37):
+                    tl = ops.place(tl, "s1", Clip(f"sub{i}", i * F, 20 * F, kind="text"))
+                p = replace(p, timeline=tl)
+            ed = Editor(p)
+            start, md = ed.project, ed.media_dur()
+            for _ in range(40):
+                tl = ed.timeline
+                end = max(tl.end, F)
+                ids = [c.id for _, c in tl.clips()]
+                t = rng.randrange(0, end // F + 1) * F
+                t2 = t + rng.randint(1, 60) * F
+                try:
+                    kind = rng.choice(["split", "split1", "del", "rip", "delc", "delcr", "ripc", "trim", "trimr",
+                                       "move", "silence", "seam", "dela", "undo", "redo"])
+                    if kind == "undo":
+                        ed.undo()
+                    elif kind == "redo":
+                        ed.redo()
+                    elif kind == "split":
+                        ed.do("split", t=t)
+                    elif kind == "split1" and ids:
+                        ed.do("split", t=t, clip_ids=[rng.choice(ids)], linked=rng.random() < .7)
+                    elif kind in ("del", "rip"):
+                        ed.do("delete_range", t0=t, t1=t2, ripple=kind == "rip")
+                    elif kind == "dela":
+                        ed.do("delete_range", t0=t, t1=t2, track_ids=["a1"], ripple=rng.random() < .3)
+                    elif kind in ("delc", "delcr") and ids:
+                        ed.do("delete_clips", clip_ids=[rng.choice(ids)], ripple=kind == "delcr",
+                              linked=rng.random() < .7)
+                    elif kind == "ripc" and ids:
+                        ed.do("ripple_delete_clips", clip_ids=[rng.choice(ids)])
+                    elif kind in ("trim", "trimr") and ids:
+                        ed.do("trim", clip_id=rng.choice(ids), edge=rng.choice(["in", "out"]), t=t,
+                              ripple=kind == "trimr", linked=rng.random() < .7, media_dur=md)
+                    elif kind == "move" and ids:
+                        ed.do("move", clip_ids=[rng.choice(ids)], dt=rng.randint(-30, 30) * F)
+                    elif kind == "silence":
+                        ed.do("silence", t0=t, t1=t2)
+                    elif kind == "seam":
+                        v = vclips(tl)
+                        pairs = [(a, b) for a, b in zip(v, v[1:]) if a.end == b.start]
+                        if pairs:
+                            a, b = rng.choice(pairs)
+                            ed.do("set_seam", left=a.id, right=b.id, kind="morph",
+                                  pre=min(a.dur, 2 * F), post=min(b.dur, 2 * F))
+                    total += 1
+                except ops.EditError:
+                    pass                                    # 할 수 없는 동작은 거절되고 상태는 그대로
+                self.assertEqual(ops.problems(ed.timeline, md), [])
+                resolve.video_segments(ed.timeline)
+            while ed.redo():
+                pass
+            final = ed.project
+            while ed.undo():
+                pass
+            self.assertEqual(ed.project, start)
+            while ed.redo():
+                pass
+            self.assertEqual(ed.project, final)
+        self.assertGreater(total, 3000)
+
+
+class HistoryTest(unittest.TestCase):
+    def test_merge_and_labels(self):
+        h = History("a")
+        h.commit("b", "다듬기", merge="drag1")
+        h.commit("c", "다듬기", merge="drag1")
+        h.commit("d", "자르기")
+        self.assertEqual((h.undo_label, h.dirty), ("자르기", True))
+        self.assertEqual(h.undo(), "자르기")
+        self.assertEqual(h.state, "c")
+        self.assertEqual(h.undo(), "다듬기")
+        self.assertEqual(h.state, "a")                     # 끌기 한 번은 한 단계
+        self.assertIsNone(h.undo())
+        h.redo()
+        h.commit("x", "옮기기")
+        self.assertIsNone(h.redo())                        # 새로 편집하면 다시 하기는 사라진다
+
+    def test_failed_edit_changes_nothing(self):
+        ed = editor()
+        rev = ed.history.rev
+        with self.assertRaises(ops.EditError):
+            ed.do("move", clip_ids=[vclips(ed.timeline)[2].id], dt=-F)
+        self.assertEqual(ed.history.rev, rev)
+
+
+class ProjectTest(unittest.TestCase):
+    def test_round_trip_and_backup(self):
+        ed = editor()
+        a, b, _ = vclips(ed.timeline)
+        ed.do("set_seam", left=a.id, right=b.id, kind="dissolve", pre=6 * F, post=6 * F)
+        ed.do("silence", t0=10 * F, t1=20 * F)
+        ed.do("set_fx", clip_id=a.id, fx=Fx("color_match", "c1", p={"ref": "m2", "strength": 1.0}))
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "영화.nfcp")
+            ed.save(path)
+            self.assertFalse(ed.history.dirty)
+            self.assertEqual(Editor.open(path).project, ed.project)
+            ed.do("split", t=30 * F)
+            ed.save()
+            self.assertTrue(os.path.exists(path + ".bak"))
+            self.assertEqual(project.load(path), ed.project)
+            self.assertFalse(os.path.exists(path + ".tmp"))
+
+    def test_relative_media_and_newer_schema(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "old", "clips")
+            os.makedirs(src)
+            clip = os.path.join(src, "a.mp4")
+            open(clip, "w").close()
+            p = new_project("x")
+            p = replace(p, media=(Media(id="m1", path=clip, dur=F),))
+            project.save(p, os.path.join(d, "old", "p.nfcp"))
+            os.rename(os.path.join(d, "old"), os.path.join(d, "new"))        # 폴더를 통째로 옮김
+            q = project.load(os.path.join(d, "new", "p.nfcp"))
+            self.assertTrue(os.path.exists(q.media[0].path))
+            self.assertEqual(project.missing_media(q), [])
+        doc = json.loads(project.dumps(new_project("x")))
+        doc["schema"] = project.SCHEMA + 1
+        with self.assertRaises(ValueError):
+            project.loads(json.dumps(doc))
+
+    def test_autosave_keeps_last_n(self):
+        p = new_project("x")
+        with tempfile.TemporaryDirectory() as d:
+            for i in range(5):
+                path = project.autosave(p, d, keep=3)
+                os.rename(path, os.path.join(d, f"{p.id}-20260101-00000{i}.nfcp"))
+            project.autosave(p, d, keep=3)
+            self.assertEqual(len(project.autosaves(d, p.id)), 3)
+
+
+class ResolveTest(unittest.TestCase):
+    def test_segments_gap_top_track_and_cache(self):
+        ed = editor()
+        tl = ops.delete_range(ed.timeline, 100 * F, 140 * F)
+        segs = resolve.video_segments(tl)
+        self.assertEqual([(s.kind, s.start // F, s.dur // F, s.src_in // F) for s in segs],
+                         [("media", 0, 100, 0), ("gap", 100, 40, 0), ("media", 140, 100, 20), ("media", 240, 120, 0)])
+        tl2 = ops.place(ops.add_track(tl, "video", track_id="v2"), "v2", Clip("top", 90 * F, 20 * F, media="m3"))
+        segs = resolve.video_segments(tl2)
+        self.assertEqual([(s.ref or s.kind, s.start // F, s.dur // F) for s in segs[:3]],
+                         [("m1", 0, 90), ("m3", 90, 20), ("gap", 110, 30)])
+        self.assertEqual(sum(s.dur for s in segs), tl2.end)
+
+    def test_seam_and_fx_use_cache_when_ready(self):
+        ed = editor()
+        a, b, _ = vclips(ed.timeline)
+        tl = ops.set_seam(ed.timeline, a.id, b.id, "morph", pre=4 * F, post=4 * F)
+        tl = ops.set_fx(tl, b.id, Fx("color_match", "c", p={"ref": "m1"}))
+        sigs = {m.id: m.sig for m in ed.project.media}
+        cold = resolve.video_segments(tl, sigs)
+        self.assertTrue(all(s.kind == "media" for s in cold))
+        keys = resolve.waiting(cold)
+        self.assertEqual(len(keys), 2)                      # 이음매 하나 + 색 맞춤 하나
+        hot = resolve.video_segments(tl, sigs, cached=lambda k: True)
+        self.assertEqual([(s.kind, s.start // F, s.dur // F) for s in hot],
+                         [("media", 0, 116), ("cache", 116, 8), ("cache", 124, 116), ("media", 240, 120)])
+        self.assertEqual(hot[2].src_in, 4 * F)
+        self.assertEqual(resolve.waiting(hot), [])
+        cut = ops.split(tl, 200 * F)                         # 잘라도 색 맞춤 캐시는 그대로 쓴다
+        self.assertEqual(set(resolve.waiting(resolve.video_segments(cut, sigs))), set(keys))
+        tl3 = ops.set_fx(tl, b.id, Fx("color_match", "c", p={"ref": "m3"}))       # 설정이 바뀌면 열쇠가 바뀐다
+        self.assertNotEqual(set(resolve.waiting(resolve.video_segments(tl3, sigs))), set(keys))
+
+    def test_mpv_edl(self):
+        tl = ops.delete_range(editor(2).timeline, 100 * F, 140 * F)
+        text = resolve.mpv_edl(resolve.video_segments(tl), lambda s: f"E:\\cache\\{s.ref},1.mp4", "E:\\cache\\black.mp4")
+        lines = text.splitlines()
+        self.assertEqual(lines[0], "# mpv EDL v0")
+        self.assertEqual(lines[1], "%17%E:\\cache\\m1,1.mp4,0.000000,4.166667")
+        self.assertEqual(lines[2], "%18%E:\\cache\\black.mp4,0.000000,1.666667")
+        self.assertEqual(len(lines), 4)
+
+    def test_audio_changes_are_local(self):
+        tl0 = editor().timeline
+        old = resolve.audio_layout(tl0)
+        self.assertEqual(resolve.changed_ranges(old, resolve.audio_layout(tl0)), [])
+        tl = ops.silence(tl0, 130 * F, 140 * F)
+        self.assertEqual(resolve.changed_ranges(old, resolve.audio_layout(tl)), [(120 * F, 240 * F)])
+        tl = ops.set_clip(tl0, aclips(tl0)[2].id, mute=True)
+        self.assertEqual(resolve.changed_ranges(old, resolve.audio_layout(tl)), [(240 * F, 360 * F)])
+
+
+class InterchangeTest(unittest.TestCase):
+    def setUp(self):
+        ed = editor()
+        self.tl = ops.delete_range(ed.timeline, 100 * F, 140 * F)
+        self.media = ed.project.media_by_id()
+
+    def test_fcp7xml(self):
+        root = ET.fromstring(interchange.to_fcp7xml(self.tl, self.media, "영화 & 시험").split("<!DOCTYPE xmeml>")[1])
+        seq = root.find("sequence")
+        self.assertEqual(seq.findtext("name"), "영화 & 시험")
+        self.assertEqual(seq.findtext("duration"), "360")
+        v = seq.findall("media/video/track/clipitem")
+        self.assertEqual([(c.findtext("start"), c.findtext("end"), c.findtext("in"), c.findtext("out")) for c in v],
+                         [("0", "100", "0", "100"), ("140", "240", "20", "120"), ("240", "360", "0", "120")])
+        self.assertEqual(len(seq.findall("media/audio/track")), 2)
+        self.assertEqual(v[0].find("file").findtext("pathurl"), "file://localhost/C:/film/scene1.mp4")
+        self.assertEqual(len(root.findall(".//file/pathurl")), 3)          # 파일 정의는 한 번씩만
+
+    def test_otio(self):
+        doc = json.loads(interchange.to_otio(self.tl, self.media))
+        kids = doc["tracks"]["children"][0]["children"]
+        self.assertEqual([k["OTIO_SCHEMA"] for k in kids], ["Clip.1", "Gap.1", "Clip.1", "Clip.1"])
+        self.assertEqual(kids[2]["source_range"]["start_time"]["value"], 20.0)
+        try:
+            import opentimelineio as otio
+        except ImportError:
+            self.skipTest("opentimelineio 없음")
+        t = otio.adapters.read_from_string(interchange.to_otio(self.tl, self.media), "otio_json")
+        self.assertEqual(t.duration().to_frames(), 360)
+        self.assertEqual(len(t.video_tracks()), 1)
+        self.assertEqual([c.source_range.start_time.to_frames() for c in t.video_tracks()[0].find_clips()], [0, 20, 0])
+
+    def test_edl_and_swap(self):
+        text = interchange.to_edl(self.tl, self.media, "시험")
+        self.assertIn("001  AX       V     C        00:00:00:00 00:00:04:04 00:00:00:00 00:00:04:04", text)
+        self.assertIn("003  AX       V     C        00:00:00:20 00:00:05:00 00:00:05:20 00:00:10:00", text)
+        self.assertEqual(text.count("* FROM CLIP NAME"), 6)
+        second = vclips(self.tl)[1].id
+        text = interchange.to_edl(self.tl, self.media, swap=lambda c: ("E:\\out\\fix.mov", 0, c.dur) if c.id == second else None)
+        self.assertIn("* SOURCE FILE: E:\\out\\fix.mov", text)                  # 가공된 클립은 결과 파일로 바꿔 적는다
+
+    def test_export_writes_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = interchange.export(self.tl, self.media, os.path.join(d, "영화"), "fcp7xml")
+            self.assertTrue(p.endswith(".xml") and os.path.getsize(p) > 500)
+
+
+class JobsTest(unittest.TestCase):
+    def test_priority_dedupe_cancel_hold(self):
+        order, gate = [], threading.Event()
+        q = Queue()
+        q.hold("heavy")
+        low = q.add("proxy", lambda ctx: order.append("low"), prio=0, key="k-low")
+        q.add("seam", lambda ctx: order.append("high"), prio=10)
+        self.assertIs(q.add("proxy", lambda ctx: order.append("dup"), key="k-low"), low)   # 같은 일은 한 번만
+        gone = q.add("proxy", lambda ctx: order.append("gone"), prio=5)
+        q.cancel(gone.id)
+        q.add("thumb", lambda ctx: (order.append("light"), gate.set()), lane="light")
+        self.assertTrue(gate.wait(2))                    # 무거운 줄을 세워도 가벼운 일은 돈다
+        self.assertEqual(order, ["light"])
+        q.release("heavy")
+        self.assertTrue(q.wait(3))
+        self.assertEqual(order, ["light", "high", "low"])
+        self.assertEqual(gone.status, "cancel")
+        q.close()
+
+    def test_running_job_pauses_cancels_and_errors_stay_local(self):
+        q, steps, events = Queue(), [], []
+        q.on_event = lambda job, what: events.append((job.kind, what))
+
+        def long(ctx):
+            for i in range(200):
+                ctx.progress(i / 200)
+                steps.append(i)
+                _time.sleep(0.005)
+        job = q.add("render", long)
+        _time.sleep(0.05)
+        q.hold("heavy")
+        _time.sleep(0.05)
+        n = len(steps)
+        _time.sleep(0.1)
+        self.assertLessEqual(len(steps) - n, 1)           # 세우면 멈춘다
+        q.release("heavy")
+        _time.sleep(0.05)
+        self.assertGreater(len(steps), n)
+        q.cancel(job.id)
+        self.assertTrue(q.wait(2))
+        self.assertEqual(job.status, "cancel")
+        bad = q.add("x", lambda ctx: 1 / 0)
+        ok = q.add("y", lambda ctx: "fine")
+        self.assertTrue(q.wait(2))
+        self.assertEqual((bad.status, ok.status, ok.result), ("error", "done", "fine"))
+        self.assertIn(("y", "done"), events)
+        q.close()
+
+
+class DiagnoseTest(unittest.TestCase):
+    def test_gap_fix_is_one_undo_step(self):
+        ed = editor()
+        ed.do("delete_range", t0=118 * F, t1=120 * F, track_ids=["v1"])
+        found = [f for f in diagnose.run(ed.project) if f.kind == "gap"]
+        self.assertEqual(len(found), 1)
+        f = found[0]
+        self.assertEqual(diagnose.open_findings(ed.project, found), [f])
+        before = ed.project
+        diagnose.apply(ed, f, "close")
+        self.assertEqual(vclips(ed.timeline)[1].start // F, 118)
+        self.assertEqual(ed.project.diag[f.id], "applied")
+        self.assertEqual(diagnose.open_findings(ed.project, found), [])
+        self.assertEqual(ed.undo(), "제안 적용: 당겨 붙이기")
+        self.assertEqual(ed.project, before)
+
+    def test_sync_fix(self):
+        ed = editor()
+        ed.do("move", clip_ids=[aclips(ed.timeline)[2].id], dt=3 * F, linked=False)
+        f = next(f for f in diagnose.run(ed.project) if f.kind == "sync")
+        diagnose.apply(ed, f, "resync")
+        self.assertEqual(aclips(ed.timeline)[2].start, vclips(ed.timeline)[2].start)
+        self.assertEqual([f for f in diagnose.run(ed.project) if f.kind == "sync"], [])
+
+    def test_media_anchored_finding_follows_the_clip(self):
+        ed = editor()
+        flash = diagnose.Finding(
+            id=diagnose.fid("flash", "sig2", 30 * F), check="flash", kind="flash", title="흰 프레임",
+            media="m2", m0=30 * F, m1=33 * F,
+            fixes=(diagnose.Fix("drop", "이 프레임 빼기", (("delete_range", {"t0": "$t0", "t1": "$t1", "ripple": True}),)),))
+        self.assertEqual([(a["t0"] // F, a["t1"] // F) for a in diagnose.locate(ed.timeline, flash)], [(150, 153)])
+        ed.do("delete_range", t0=0, t1=100 * F, ripple=True)           # 앞을 잘라 내도 따라간다
+        self.assertEqual([(a["t0"] // F, a["t1"] // F) for a in diagnose.locate(ed.timeline, flash)], [(50, 53)])
+        diagnose.ignore(ed, flash)
+        self.assertEqual(diagnose.open_findings(ed.project, [flash]), [])
+        ed.undo()
+        diagnose.apply(ed, flash, "drop")
+        self.assertEqual(ed.timeline.end // F, 257)
+        self.assertEqual(diagnose.locate(ed.timeline, flash), [])     # 고친 뒤에는 더 보이지 않는다
+        ops.check(ed.timeline, ed.media_dur())
+
+
+class BridgeTest(unittest.TestCase):
+    def kit(self, **kw):
+        return bridge.SeamKit("a", "b", "a.png", "b.png", f2t(36, FPS), bridge.Motion("push_in", "slow", "slight", 6), **kw)
+
+    def test_prompt_from_measurements(self):
+        p = bridge.build_prompt(self.kit(prompt_a="눈 덮인 산길"))
+        for part in ("@이미지 1", "@이미지 2", "1.5초", "천천히 앞으로 다가간다", "밝아진다", "장면: 눈 덮인 산길"):
+            self.assertIn(part, p)
+        en = bridge.build_prompt(self.kit(), "en")
+        self.assertIn("pushes in slowly", en)
+        self.assertNotIn("Scene:", en)
+        h = bridge.handoff_text(self.kit(prompt_b="뒤 장면"), "Kling 4.0", p)
+        for part in ("Kling 4.0", "@동영상 1", "뒤 영상을 만들 때 쓴 프롬프트", p):
+            self.assertIn(part, h)
+
+    def test_paid_generation_needs_a_fresh_ticket(self):
+        req = bridge.GenRequest("Seedance 2.5", "p", "a.png", "b.png", 1.5, "out")
+        t = bridge.Ticket(req, bridge.Cost(12))
+        with self.assertRaises(PermissionError):
+            t.spend(replace(req, prompt="다른 내용"))       # 확인한 내용과 다르면 거절
+        t.spend(req)
+        with self.assertRaises(PermissionError):
+            t.spend(req)                                    # 한 번 확인으로 한 번만
+
+    def test_web_watch_finds_finished_download(self):
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "old.mp4"), "w").close()
+            w = bridge.WebWatch(d)
+            self.assertEqual(w.poll(), [])
+            new = os.path.join(d, "new.mp4")
+            with open(new, "w") as f:
+                f.write("x")
+            open(os.path.join(d, "note.txt"), "w").close()
+            self.assertEqual(w.poll(), [])                  # 처음 본 것은 크기가 멈출 때까지 기다린다
+            self.assertEqual(w.poll(), [new])
+            self.assertEqual(w.poll(), [])
+
+    def test_tool_status_reports_without_installing(self):
+        st = bridge.tool_status()
+        self.assertEqual(set(st), {"node", "higgsfield"})
+        if not st["higgsfield"]:
+            self.assertFalse(bridge.CliProvider().available()[0])
+
+
+class KeymapTest(unittest.TestCase):
+    def test_camtasia_keys_and_override(self):
+        km = keymap.build()
+        self.assertEqual((km["S"], km["Ctrl+Shift+S"], km["Delete"], km["Ctrl+Delete"], km["Shift+S"]),
+                         ("split", "split_all", "delete", "ripple_delete", "silence"))
+        km = keymap.build(overrides={"C": "split"})
+        self.assertEqual(km["C"], "split")
+        self.assertNotIn("S", km)
+
+
+class LightTest(unittest.TestCase):
+    def test_core_loads_without_heavy_modules(self):
+        code = ("import sys,time; t=time.perf_counter();"
+                "import nfcore.editor,nfcore.diagnose,nfcore.bridge,nfcore.interchange,nfcore.jobs,nfcore.keymap;"
+                "dt=time.perf_counter()-t;"
+                "bad=[m for m in ('numpy','cv2','webview') if m in sys.modules];"
+                "print(bad, round(dt*1000))")
+        app = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        out = subprocess.run([sys.executable, "-c", code], cwd=app, capture_output=True, text=True).stdout.split()
+        self.assertEqual(out[0], "[]")
+        self.assertLess(int(out[1]), 500)
+
+
+if __name__ == "__main__":
+    unittest.main()

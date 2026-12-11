@@ -1,0 +1,173 @@
+"""타임라인 → '지금 무엇을 틀어야 하는가'.
+
+재생기와 내보내기는 타임라인을 직접 읽지 않고 여기서 만든 조각 목록만 본다.
+- 가공이 필요 없는 곳은 가벼운 사본(프록시)을 그대로 튼다.
+- 가공이 필요한 곳(이음매 처리, 색 맞춤, 펀치 인)은 캐시에 결과가 있으면 그것을,
+  아직 없으면 가공 전 화면을 '준비 중' 표시와 함께 튼다. 그래서 재생이 기다리지 않는다.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+
+from . import CORE_VERSION
+from .time import secs
+
+# 화면에 실제로 그려야만 보이는 효과 (캐시로 만들어 둔다)
+RENDER_FX = ("color_match", "punch_in", "speed", "grade")
+
+
+def cache_key(kind, *parts):
+    """같은 재료·같은 설정이면 같은 열쇠. 설정이 바뀌면 열쇠가 바뀌어 저절로 새로 만든다."""
+    raw = json.dumps([kind, CORE_VERSION, parts], sort_keys=True, ensure_ascii=False, default=list)
+    return f"{kind}-{hashlib.sha1(raw.encode()).hexdigest()[:20]}"
+
+
+def fx_key(media_sig, fx):
+    """소재 하나에 효과를 입힌 결과의 열쇠. 소재 전체를 한 번 만들어 두므로 잘라도 다시 만들지 않는다."""
+    live = [(x.kind, x.p) for x in fx if x.on and x.kind in RENDER_FX]
+    return cache_key("fx", media_sig, live) if live else None
+
+
+def seam_key(seam, left, right, sigs):
+    return cache_key("seam", seam.kind, seam.pre, seam.post, seam.p,
+                     sigs.get(left.media), left.src_in + left.dur, [(x.kind, x.p) for x in left.fx if x.on],
+                     sigs.get(right.media), right.src_in, [(x.kind, x.p) for x in right.fx if x.on])
+
+
+@dataclass(frozen=True)
+class Seg:
+    start: int
+    dur: int
+    kind: str            # media | cache | gap
+    ref: str = ""        # 소재 id 또는 캐시 열쇠
+    src_in: int = 0
+    clip: str = ""
+    wait: str = ""       # 아직 못 만든 캐시 열쇠 (있으면 '준비 중'으로 가공 전 화면을 튼다)
+
+    @property
+    def end(self):
+        return self.start + self.dur
+
+
+def _top_clips(tl):
+    """시간 구간마다 맨 위에 보이는 영상 클립. [(시작, 끝, 클립 또는 None)]"""
+    tracks = [t for t in tl.tracks if t.kind == "video" and not t.hide]
+    cuts = sorted({0, tl.end} | {x for t in tracks for c in t.clips for x in (c.start, c.end)})
+    out = []
+    for a, b in zip(cuts, cuts[1:]):
+        top = None
+        for t in tracks:                       # 뒤에 있는 트랙이 위
+            for c in t.clips:
+                if c.start <= a and b <= c.end:
+                    top = c
+        if out and out[-1][2] is top and out[-1][1] == a:
+            out[-1] = (out[-1][0], b, top)
+        else:
+            out.append((a, b, top))
+    return out
+
+
+def video_segments(tl, sigs=None, cached=lambda key: False):
+    """화면에 틀 영상 조각을 시간 순으로. sigs: {소재 id: 파일 지문}"""
+    sigs = sigs or {}
+    segs = []
+    for a, b, c in _top_clips(tl):
+        if c is None:
+            segs.append(Seg(a, b - a, "gap"))
+            continue
+        off = c.src_in + a - c.start
+        key = fx_key(sigs.get(c.media, c.media), c.fx) if c.kind == "media" else None
+        if key and cached(key):
+            segs.append(Seg(a, b - a, "cache", key, off, c.id))
+        else:
+            segs.append(Seg(a, b - a, "media", c.media or "", off, c.id, wait=key or ""))
+    # 이음매 처리 결과를 컷 앞뒤에 덮는다
+    pos = {c.id: c for _, c in tl.clips()}
+    for s in tl.seams:
+        if s.kind == "cut" or not (s.pre or s.post):
+            continue
+        left, right = pos[s.left], pos[s.right]
+        key = seam_key(s, left, right, sigs)
+        z0, z1 = left.end - s.pre, left.end + s.post
+        if cached(key):
+            segs = _cover(segs, Seg(z0, z1 - z0, "cache", key, 0, s.id))
+        else:
+            segs = [Seg(g.start, g.dur, g.kind, g.ref, g.src_in, g.clip, g.wait or key)
+                    if g.start < z1 and z0 < g.end else g for g in segs]
+    return segs
+
+
+def _cover(segs, new):
+    """new가 덮는 구간을 기존 조각에서 도려내고 끼운다 (보이는 클립이 그 자리에 있을 때만)."""
+    out = []
+    for g in segs:
+        if g.end <= new.start or new.end <= g.start:
+            out.append(g)
+            continue
+        if g.start < new.start:
+            out.append(Seg(g.start, new.start - g.start, g.kind, g.ref, g.src_in, g.clip, g.wait))
+        if new.end < g.end:
+            d = new.end - g.start
+            out.append(Seg(new.end, g.end - new.end, g.kind, g.ref, g.src_in + d, g.clip, g.wait))
+    out.append(new)
+    return sorted(out, key=lambda g: g.start)
+
+
+def waiting(segs):
+    """아직 만들어지지 않아 대기열에 넣어야 할 캐시 열쇠들 (재생 순서대로, 중복 없이)."""
+    seen = []
+    for g in segs:
+        if g.wait and g.wait not in seen:
+            seen.append(g.wait)
+    return seen
+
+
+def mpv_edl(segs, path_of, gap_path):
+    """재생기(mpv)에 넘길 재생 목록. path_of(조각) → 틀 파일 경로."""
+    def q(p):
+        return f"%{len(p.encode('utf-8'))}%{p}"
+    lines = ["# mpv EDL v0"]
+    for g in segs:
+        p = gap_path if g.kind == "gap" else path_of(g)
+        lines.append(f"{q(p)},{secs(g.src_in):.6f},{secs(g.dur):.6f}")
+    return "\n".join(lines) + "\n"
+
+
+# ── 소리 ──────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class ASeg:
+    track: str
+    media: str
+    start: int
+    dur: int
+    src_in: int
+    fx: tuple = ()       # ((종류, 설정 JSON), …) 비교할 수 있게 문자열로
+
+
+def audio_layout(tl):
+    """섞어야 할 소리 조각 전부. 끈 트랙·끈 클립은 뺀다."""
+    out = []
+    for t in tl.tracks:
+        if t.kind != "audio" or t.mute:
+            continue
+        for c in t.clips:
+            if c.mute or c.kind != "media":
+                continue
+            fx = tuple((x.kind, json.dumps(x.p, sort_keys=True)) for x in c.fx if x.on)
+            out.append(ASeg(t.id, c.media, c.start, c.dur, c.src_in, fx))
+    return out
+
+
+def changed_ranges(old, new):
+    """두 소리 배치에서 달라진 시간 구간만. 미리 듣기 소리는 이 구간만 다시 섞는다."""
+    diff = set(old) ^ set(new)
+    out = []
+    for a, b in sorted((s.start, s.start + s.dur) for s in diff):
+        if out and a <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return [tuple(r) for r in out]

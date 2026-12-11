@@ -2,6 +2,9 @@
 
 Seedance 등으로 이어서 생성한 영상 2~4개를 이음매가 자연스럽게 잘라 붙이는 프로그램.
 
+> 편집 프로그램으로 키우는 중입니다. 전체 설계는 [`docs/DESIGN.md`](docs/DESIGN.md), 편집 뼈대는 `app/nfcore/`, 시험은 `cd app && python -m unittest tests.test_core`.
+> 지금 배포 중인 프로그램(0.1.13)은 아직 이 뼈대를 쓰지 않습니다. 이 저장소는 옛 `cinelatte/no-frame-cat`의 기록을 이어받았습니다.
+
 ## 진행 상태
 
 - 1단계 (핵심 기술 시험): 완료
