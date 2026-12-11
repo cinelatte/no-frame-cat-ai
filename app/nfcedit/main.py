@@ -95,7 +95,7 @@ def main():
         try:
             folder = os.path.join(data, "libmpv")
             mpvload.ensure(folder, say=lambda t: push({"type": "status", "text": t}))
-            mpv = mpvload.load(folder)
+            mpv = mpvload.load(folder, say=lambda t: push({"type": "status", "text": t}))
             host = WinHost(window)
             viewer = MpvViewer(mpv, host, "view", api._on_view_event, os.path.join(data, "cache"),
                                api._ed.timeline.frame)
