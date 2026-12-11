@@ -7,3 +7,7 @@ __pycache__/
 dist/
 app/logs/
 app/settings.json
+lab/playtest/app/lib/
+lab/playtest/app/libmpv/
+lab/playtest/app/mpv.py
+lab/playtest/재생시험_결과.txt

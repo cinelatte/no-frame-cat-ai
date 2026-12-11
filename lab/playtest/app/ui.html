@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>NO FRAME CAT 재생 시험</title>
+<style>
+  :root { --bg:#16171a; --panel:#1f2125; --line:#2e3137; --text:#e8e8ea; --sub:#9a9ca3; --accent:#f2b84b; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
+               font:14px/1.5 "Malgun Gothic","Apple SD Gothic Neo",sans-serif; }
+  body { display:flex; flex-direction:column; }
+  header { height:52px; display:flex; align-items:center; gap:12px; padding:0 18px; border-bottom:1px solid var(--line); }
+  header b { font-size:16px; letter-spacing:.02em; }
+  header span { color:var(--sub); }
+  .bar { display:flex; gap:10px; align-items:center; padding:12px 18px; flex-wrap:wrap; }
+  button { background:#2a2d33; color:var(--text); border:1px solid #3a3e46; border-radius:8px; padding:8px 16px;
+           font:inherit; cursor:pointer; }
+  button.main { background:var(--accent); color:#1b1b1b; border-color:var(--accent); font-weight:700; }
+  button:disabled { opacity:.4; cursor:default; }
+  #files { color:var(--sub); }
+  .viewers { flex:1; display:flex; gap:14px; padding:0 18px; min-height:240px; }
+  .viewer { flex:1; display:flex; flex-direction:column; min-width:0; }
+  .viewer .cap { color:var(--sub); font-size:12px; margin-bottom:6px; }
+  .viewer .box { flex:1; background:#000; border:1px solid var(--line); border-radius:6px; }
+  #wrapR { display:none; }
+  #ask { margin:12px 18px 0; padding:14px 16px; background:#2a2617; border:1px solid #5b4b1f; border-radius:10px; display:none; }
+  #ask p { margin:0 0 10px; }
+  #ask button { margin-right:8px; }
+  #status { padding:10px 18px 0; font-weight:700; }
+  #log { margin:8px 18px 14px; height:150px; overflow:auto; background:var(--panel); border:1px solid var(--line);
+         border-radius:8px; padding:8px 12px; font:12px/1.55 Consolas,monospace; color:var(--sub); white-space:pre-wrap; }
+  #done { display:none; margin:0 18px 14px; padding:12px 16px; background:#16281d; border:1px solid #2f5a3c; border-radius:10px; }
+</style>
+</head>
+<body>
+<header><b>NO FRAME CAT</b><span>재생 시험 — 새 편집 화면의 재생 엔진이 이 PC에서 잘 도는지 확인합니다</span></header>
+
+<div class="bar">
+  <button id="pick">영상 고르기 (1~4개)</button>
+  <button id="start" class="main" disabled>시험 시작</button>
+  <span id="files">아직 고른 영상이 없습니다</span>
+</div>
+
+<div class="viewers">
+  <div class="viewer"><div class="cap">원본</div><div class="box" id="v1"></div></div>
+  <div class="viewer" id="wrapR"><div class="cap">비교</div><div class="box" id="v2"></div></div>
+</div>
+
+<div id="ask"><p id="askText"></p><div id="askBtns"></div></div>
+<div id="status">준비 중…</div>
+<div id="log"></div>
+<div id="done">시험이 끝났습니다. 프로그램 폴더의 <b>재생시험_결과.txt</b> 파일을 Claude 대화에 올려 주세요.
+  <button id="reveal" style="margin-left:10px">결과 폴더 열기</button></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let api = null, lastAsk = "", raf = 0;
+
+function rectOf(el, show) {
+  const r = el.getBoundingClientRect();
+  return { x: r.left + 1, y: r.top + 1, w: r.width - 2, h: r.height - 2, show: show && r.width > 4 };
+}
+function sendLayout() {
+  if (!api) return;
+  cancelAnimationFrame(raf);
+  raf = requestAnimationFrame(() => {
+    const rOn = $("wrapR").style.display === "flex";
+    api.layout({ left: rectOf($("v1"), true), right: rectOf($("v2"), rOn) }, window.devicePixelRatio || 1);
+  });
+}
+new ResizeObserver(sendLayout).observe(document.body);
+window.addEventListener("resize", sendLayout);
+document.addEventListener("keydown", e => { if (api) api.key(e.key); });
+
+function renderAsk(a) {
+  const key = a ? a.id + a.text : "";
+  if (key === lastAsk) return;
+  lastAsk = key;
+  if (a && a.cmd === "compare_on") { $("wrapR").style.display = "flex"; setTimeout(sendLayout, 50); return; }
+  $("ask").style.display = a && a.text ? "block" : "none";
+  if (!a) { sendLayout(); return; }
+  $("askText").textContent = a.text;
+  $("askBtns").innerHTML = "";
+  for (const o of a.options) {
+    const b = document.createElement("button");
+    b.textContent = o;
+    b.onclick = () => { api.answer(a.id, o); $("ask").style.display = "none"; sendLayout(); };
+    $("askBtns").appendChild(b);
+  }
+  sendLayout();      // 질문 칸이 생기면 영상 칸 크기가 바뀐다
+}
+
+async function poll() {
+  try {
+    const s = await api.state();
+    $("status").textContent = s.status;
+    $("log").textContent = s.log.join("\n");
+    $("log").scrollTop = 1e9;
+    $("files").textContent = s.files.length ? s.files.join(" · ") : "아직 고른 영상이 없습니다";
+    $("start").disabled = !s.files.length || s.busy;
+    $("pick").disabled = s.busy;
+    renderAsk(s.ask);
+    $("done").style.display = s.done ? "block" : "none";
+  } catch (e) {}
+  setTimeout(poll, 250);
+}
+
+window.addEventListener("pywebviewready", () => {
+  api = window.pywebview.api;
+  $("pick").onclick = () => api.pick();
+  $("start").onclick = () => { $("start").disabled = true; api.start(); };
+  $("reveal").onclick = () => api.reveal();
+  sendLayout();
+  poll();
+});
+</script>
+</body>
+</html>
