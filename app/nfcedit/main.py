@@ -14,7 +14,7 @@ from pathlib import Path
 APP = Path(__file__).resolve().parent.parent
 UI = APP / "ui2" / "index.html"
 ICON = APP / "assets" / "icon" / "NoFrameCat.ico"
-VIDEO_TYPES = "영상·소리 (*.mp4;*.mov;*.mkv;*.webm;*.m4v;*.avi;*.wav;*.mp3;*.m4a;*.aac;*.flac)"
+VIDEO_TYPES = "영상 및 소리 (*.mp4;*.mov;*.mkv;*.webm;*.m4v;*.avi;*.wav;*.mp3;*.m4a;*.aac;*.flac)"
 
 
 def data_dir():
