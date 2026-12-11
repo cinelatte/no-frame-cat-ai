@@ -202,7 +202,7 @@ with sync_playwright() as p:
     page.wait_for_function("document.querySelectorAll('canvas.wave').length > 0", timeout=20000)
     check("소리 파형이 그려짐", page.locator("canvas.wave").count() >= 2)
     check("새 노캣 로고", page.locator("#logo svg .pawL").count() == 1)
-    check("이름: 미디어", page.locator("#pool .phead b").inner_text() == "미디어")
+    check("이름: 미디어", page.locator('#pool .ptab[data-ptab="media"]').inner_text().startswith("미디어"))
 
     # 프레임 이동 · 편집점 이동
     page.keyboard.press("Home")

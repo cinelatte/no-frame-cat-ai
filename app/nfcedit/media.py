@@ -12,7 +12,8 @@ from fractions import Fraction
 from nfcore.model import Media, new_id
 from nfcore.time import TPS
 
-EXTS = (".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", ".wav", ".mp3", ".m4a", ".aac", ".flac")
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+EXTS = (".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", ".wav", ".mp3", ".m4a", ".aac", ".flac") + IMAGE_EXTS
 _NOWIN = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
 
 
@@ -50,6 +51,15 @@ def _rate(s):
 def probe(path, fps):
     """파일 하나 → Media. fps: 타임라인의 초당 프레임 수. 길이는 타임라인 프레임에 맞춰 내림한다."""
     _, ffprobe = tools()
+    if path.lower().endswith(IMAGE_EXTS):
+        from nfcore.ops import IMAGE_DUR
+        r = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+                            "-of", "json", path], capture_output=True, text=True, encoding="utf-8", errors="replace", **_NOWIN)
+        v = (json.loads(r.stdout or "{}").get("streams") or [None])[0] if not r.returncode else None
+        if not v or not v.get("width"):
+            raise ValueError(f"이미지를 읽지 못했습니다: {os.path.basename(path)}")
+        return Media(id=new_id("m"), path=os.path.abspath(path), kind="image", dur=IMAGE_DUR,
+                     size=(int(v["width"]), int(v["height"])), audio=False, sig=signature(path))
     r = subprocess.run([ffprobe, "-v", "error", "-show_entries",
                         "format=duration:stream=codec_type,width,height,avg_frame_rate,r_frame_rate,duration",
                         "-of", "json", path], capture_output=True, text=True, encoding="utf-8", errors="replace", **_NOWIN)

@@ -30,10 +30,20 @@ def fx_key(media_sig, fx):
     return cache_key("fx", media_sig, live) if live else None
 
 
-def seam_key(seam, left, right, sigs):
-    return cache_key("seam", seam.kind, seam.pre, seam.post, seam.p,
-                     sigs.get(left.media), left.src_in + left.dur, [(x.kind, x.p) for x in left.fx if x.on],
-                     sigs.get(right.media), right.src_in, [(x.kind, x.p) for x in right.fx if x.on])
+def seam_key(seam, left, right, sigs, look=()):
+    """look: 결과 화면의 규격 (크기·초당 프레임). 바뀌면 다시 만든다."""
+    def side(c, at):
+        return None if c is None else (sigs.get(c.media), at, [(x.kind, x.p) for x in c.fx if x.on])
+    return cache_key("seam", seam.kind, seam.pre, seam.post, seam.p, list(look),
+                     side(left, left.src_in + left.dur if left else 0), side(right, right.src_in if right else 0))
+
+
+def seam_zone(s, pos):
+    """이음매 처리·전환이 덮는 구간 → (왼쪽 클립, 오른쪽 클립, 시작, 끝). 한쪽은 None일 수 있다."""
+    left = pos.get(s.left) if s.left else None
+    right = pos.get(s.right) if s.right else None
+    cut = left.end if left else right.start
+    return left, right, cut - s.pre, cut + s.post
 
 
 @dataclass(frozen=True)
@@ -85,12 +95,12 @@ def video_segments(tl, sigs=None, cached=lambda key: False):
             segs.append(Seg(a, b - a, "media", c.media or "", off, c.id, wait=key or ""))
     # 이음매 처리 결과를 컷 앞뒤에 덮는다
     pos = {c.id: c for _, c in tl.clips()}
+    look = (tl.fps, tl.size)
     for s in tl.seams:
         if s.kind == "cut" or not (s.pre or s.post):
             continue
-        left, right = pos[s.left], pos[s.right]
-        key = seam_key(s, left, right, sigs)
-        z0, z1 = left.end - s.pre, left.end + s.post
+        left, right, z0, z1 = seam_zone(s, pos)
+        key = seam_key(s, left, right, sigs, look)
         if cached(key):
             segs = _cover(segs, Seg(z0, z1 - z0, "cache", key, 0, s.id))
         else:

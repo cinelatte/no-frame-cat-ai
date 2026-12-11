@@ -12,6 +12,22 @@ from .model import Clip, Fx, Media, Seam, Track, new_id
 
 INF = float("inf")
 
+# 장면 전환 (이음매 처리와 같은 자리를 쓴다: 경계 하나에 하나만)
+TRANSITIONS = ("tr_dissolve", "tr_black", "tr_white")
+TR_NAMES = {"tr_dissolve": "디졸브", "tr_black": "페이드 (검은 화면)", "tr_white": "페이드 (흰 화면)"}
+
+# 이미지 클립: 길이 제한 없이 늘이고 줄일 수 있게 '아주 긴 소재'로 다룬다.
+# 처음에는 소재 한가운데(2시간 지점)를 가리켜 앞쪽으로도 늘일 수 있다.
+from .time import TPS as _TPS  # noqa: E402
+IMAGE_DUR = 4 * 3600 * _TPS
+IMAGE_IN = 2 * 3600 * _TPS
+IMAGE_LEN = 5 * _TPS
+
+
+def media_span(media):
+    """타임라인에 처음 놓을 때의 (원본 시작, 길이)."""
+    return (IMAGE_IN, IMAGE_LEN) if media.kind == "image" else (0, media.dur)
+
 
 class EditError(Exception):
     pass
@@ -27,14 +43,29 @@ def _tracks(tl, track_ids=None, kinds=None):
 
 
 def _prune(tl):
-    """더는 맞닿지 않는 이음매 처리를 지운다."""
+    """더는 맞닿지 않는 이음매 처리를 지운다. 전환은 클립이 짧아졌으면 클립 길이 안으로 줄인다.
+    한쪽만 있는 전환(클립 맨 앞·맨 뒤 페이드)은 그 클립이 있으면 남는다."""
     pos = {c.id: (t.id, c) for t, c in tl.clips()}
-
-    def ok(s):
+    out, changed = [], False
+    for s in tl.seams:
         a, b = pos.get(s.left), pos.get(s.right)
-        return a and b and a[0] == b[0] and a[1].end == b[1].start
-    keep = tuple(s for s in tl.seams if ok(s))
-    return tl if len(keep) == len(tl.seams) else replace(tl, seams=keep)
+        if s.kind in TRANSITIONS and not (s.left and s.right):
+            ok = bool(a or b) and not (s.left and not a) and not (s.right and not b)
+        else:
+            ok = bool(a and b and a[0] == b[0] and a[1].end == b[1].start)
+        if not ok:
+            changed = True
+            continue
+        if s.kind in TRANSITIONS:
+            pre = min(s.pre, a[1].dur) if a else 0
+            post = min(s.post, b[1].dur) if b else 0
+            if pre + post <= 0:
+                changed = True
+                continue
+            if (pre, post) != (s.pre, s.post):
+                s, changed = replace(s, pre=pre, post=post), True
+        out.append(s)
+    return replace(tl, seams=tuple(out)) if changed else tl
 
 
 def _need(tl, clip_ids):
@@ -142,8 +173,9 @@ def append_media(tl, media: Media, v=None, a=None, at=None):
     used = [t for t in (vt, at_track) if t]
     start = at if at is not None else max((t.clips[-1].end for t in used if t.clips), default=0)
     link = new_id("l") if len(used) == 2 else None
+    src, dur = media_span(media)
     for t in used:
-        tl = place(tl, t.id, Clip(id=new_id("c"), start=start, dur=media.dur, media=media.id, link=link))
+        tl = place(tl, t.id, Clip(id=new_id("c"), start=start, dur=dur, media=media.id, src_in=src, link=link))
     return tl
 
 
@@ -594,6 +626,58 @@ def set_seam(tl, left, right, kind="cut", pre=0, post=0, p=None, info=None, cand
     return replace(tl, seams=rest + (s,))
 
 
+def set_transition(tl, left="", right="", kind="tr_dissolve", pre=None, post=None):
+    """장면 전환을 놓거나 바꾼다. 두 클립 사이면 left·right 모두, 클립 맨 앞이면 right만(페이드 인),
+    맨 뒤면 left만(페이드 아웃). pre/post: 경계 앞뒤로 전환이 덮는 길이 (없으면 처음 길이 1초,
+    같은 자리에 있던 전환을 바꾸는 것이면 그 길이를 그대로 쓴다). 그 자리에 있던 이음매 처리는 바뀐다."""
+    if kind not in TRANSITIONS:
+        raise EditError("모르는 전환입니다")
+    if not left and not right:
+        raise EditError("전환을 놓을 클립이 없습니다")
+    a = tl.find(left) if left else None
+    b = tl.find(right) if right else None
+    if a and b and (a[0].id != b[0].id or a[1].end != b[1].start):
+        raise EditError("맞닿은 두 클립 사이에 놓아 주세요")
+    for tr in (a, b):
+        if tr and tr[0].lock:
+            raise EditError("잠긴 트랙입니다")
+    if a and b is None and kind == "tr_dissolve":
+        kind = "tr_black"                     # 이어질 장면이 없으면 검은 화면으로 사라지기
+    if b and a is None and kind == "tr_dissolve":
+        kind = "tr_black"
+    f = tl.frame
+    here = [x for x in tl.seams if (left and x.left == left) or (right and x.right == right)]
+    old = next((x for x in here if x.kind in TRANSITIONS and x.left == left and x.right == right), None)
+    if pre is None and post is None and old:
+        pre, post = old.pre, old.post
+    if pre is None or post is None:
+        whole = round(_TPS / f) * f           # 1초
+        half = (whole // 2) // f * f
+        if a and b:
+            pre, post = half, whole - half
+        else:
+            pre, post = (whole, 0) if a else (0, whole)
+        pre = min(pre, a[1].dur) if a else 0
+        post = min(post, b[1].dur) if b else 0
+    pre, post = (pre // f) * f, (post // f) * f
+    if (pre and not a) or (post and not b):
+        raise EditError("클립이 없는 쪽으로는 늘일 수 없습니다")
+    if pre < 0 or post < 0 or pre + post < f:
+        raise EditError("전환은 한 프레임보다 길어야 합니다")
+    if (a and pre > a[1].dur) or (b and post > b[1].dur):
+        raise EditError("전환이 클립보다 길 수 없습니다")
+    rest = tuple(x for x in tl.seams if x not in here)
+    sid = old.id if old else (here[0].id if here else new_id("s"))
+    return replace(tl, seams=rest + (Seam(id=sid, left=left, right=right, kind=kind, pre=pre, post=post),))
+
+
+def remove_seam(tl, seam_id):
+    keep = tuple(x for x in tl.seams if x.id != seam_id)
+    if len(keep) == len(tl.seams):
+        raise EditError("지울 전환을 찾을 수 없습니다")
+    return replace(tl, seams=keep)
+
+
 def set_markers(tl, markers):
     return replace(tl, markers=tuple(markers))
 
@@ -607,6 +691,7 @@ OPS = {
     "trim": trim, "move": move, "drop_clips": drop_clips,
     "set_clip": set_clip, "set_fx": set_fx, "del_fx": del_fx, "unlink": unlink, "silence": silence,
     "set_seam": set_seam, "set_markers": set_markers,
+    "set_transition": set_transition, "remove_seam": remove_seam,
 }
 
 # 되돌리기 목록에 보일 이름
@@ -615,4 +700,5 @@ LABELS = {
     "insert": "끼워 넣기", "split": "자르기", "delete_range": "구간 지우기", "delete_clips": "지우기", "ripple_delete_clips": "지우고 당겨 붙이기",
     "trim": "다듬기", "move": "옮기기", "drop_clips": "옮기기", "set_clip": "클립 설정", "set_fx": "효과", "del_fx": "효과 지우기",
     "unlink": "연결 풀기", "silence": "무음으로", "set_seam": "이음매 처리", "set_markers": "표시",
+    "set_transition": "전환", "remove_seam": "전환 지우기",
 }

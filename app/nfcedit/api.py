@@ -261,7 +261,7 @@ class Api:
                     for m in new:
                         tl = ops.append_media(tl, m)
                 self._ed.history.commit(replace(proj, media=proj.media + tuple(new), timeline=tl),
-                                       f"영상 추가 {len(new)}개")
+                                       f"미디어 추가 {len(new)}개")
             self._settings["last_dir"] = os.path.dirname(paths[0])
             self._save_settings()
             self.media_rev += 1
@@ -270,9 +270,9 @@ class Api:
 
     def _make_thumbs(self, items):
         for m in items:
-            if m.kind == "video" and m.sig not in self._thumbs:
+            if m.kind in ("video", "image") and m.sig not in self._thumbs:
                 self._thumbs[m.sig] = mediamod.thumbnail(m.path, os.path.join(self._cache, "thumb"), m.sig,
-                                                         at=min(1.0, m.dur / TPS / 2))
+                                                         at=0 if m.kind == "image" else min(1.0, m.dur / TPS / 2))
         self.media_rev += 1
         self._notify({"type": "media", "media_rev": self.media_rev})
 
@@ -290,14 +290,15 @@ class Api:
                 else:
                     from nfcore.model import Clip, new_id
                     link = new_id("l") if m.kind == "video" and m.audio else None
+                    src, dur = ops.media_span(m)
                     items = []
-                    if m.kind == "video":
-                        items.append((track or tl.first("video").id, Clip(new_id("c"), 0, m.dur, media=m.id, link=link)))
+                    if m.kind in ("video", "image"):
+                        items.append((track or tl.first("video").id, Clip(new_id("c"), 0, dur, media=m.id, src_in=src, link=link)))
                     if m.audio:
-                        items.append((tl.first("audio").id, Clip(new_id("c"), 0, m.dur, media=m.id, link=link)))
+                        items.append((tl.first("audio").id, Clip(new_id("c"), 0, dur, media=m.id, src_in=src, link=link)))
                     at = (at + tl.frame // 2) // tl.frame * tl.frame if split else self._edge_near(tl, at)
                     tl = ops.insert(tl, at, items)
-                    at += m.dur
+                    at += dur
             ops.check(tl, self._ed.media_dur())
             self._ed.history.commit(replace(self._ed.project, timeline=tl), "갈라 끼워 넣기" if split else "타임라인에 넣기")
         return self._changed()
@@ -491,11 +492,17 @@ class Api:
             tl, by = p.timeline, p.media_by_id()
             sigs = {m.id: m.sig for m in p.media}
             self._queue_prep(p)
-            segs = resolve.video_segments(tl, sigs)
+            root = self._cache
+            segs = resolve.video_segments(tl, sigs, cached=lambda k: os.path.exists(prep.render_path(root, k)))
+            segs = self._still_pieces(segs, by, tl)
 
             def path_of(g):
+                if g.kind == "cache":
+                    return prep.render_path(root, g.ref)
+                if g.kind == "still":
+                    return g.ref
                 m = by[g.ref]
-                px = prep.proxy_path(self._cache, m)
+                px = prep.proxy_path(root, m)
                 return px if prep.needs_proxy(m) and os.path.exists(px) else m.path
             video = resolve.mpv_edl(segs, path_of, self._gap) if segs else None
             audio = self._audio_edl(tl, by, sigs)
@@ -511,6 +518,25 @@ class Api:
             self._last_load = None
             self._log.exception("재생 목록 다시 넣기 실패")
             self._notify({"type": "error", "text": f"재생 화면을 새로 고치지 못했습니다: {e}"})
+
+    def _still_pieces(self, segs, by, tl):
+        """이미지 조각 → 10초짜리 정지 화면을 이어 튼다. 아직 안 만들어졌으면 검은 화면."""
+        out = []
+        for g in segs:
+            m = by.get(g.ref) if g.kind == "media" else None
+            if not m or m.kind != "image":
+                out.append(g)
+                continue
+            path = prep.render_path(self._cache, prep.still_key(m, tl.size, tl.fps))
+            if not os.path.exists(path):
+                out.append(resolve.Seg(g.start, g.dur, "gap"))
+                continue
+            t = 0
+            while t < g.dur:
+                n = min(prep.STILL_LEN, g.dur - t)
+                out.append(resolve.Seg(g.start + t, n, "still", path, 0, g.clip))
+                t += n
+        return out
 
     def _audio_edl(self, tl, by, sigs):
         """섞은 소리 조각이 모두 준비됐으면 그 목록, 아니면 None (영상에 든 원래 소리로 재생)."""
@@ -541,6 +567,25 @@ class Api:
             if m.audio and m.sig not in self._waves:
                 self._q.add("wave", lambda ctx, m=m: (m.sig, prep.make_wave(root, m)), lane="light", prio=3,
                             key=prep.wave_path(root, m), label=os.path.basename(m.path))
+        for m in p.media:
+            if m.kind == "image" and m.id in used and os.path.exists(m.path):
+                k = prep.still_key(m, tl.size, tl.fps)
+                if not os.path.exists(prep.render_path(root, k)):
+                    self._q.add("still", lambda ctx, m=m: prep.make_still(root, m, tl.size, tl.fps, ctx), lane="light",
+                                prio=7, key=k, label=os.path.basename(m.path))
+        pos = {c.id: c for _, c in tl.clips()}
+        for s in tl.seams:
+            if s.kind not in ops.TRANSITIONS:
+                continue
+            left, right, z0, _ = resolve.seam_zone(s, pos)
+            if any(c and (by.get(c.media) is None or not os.path.exists(by[c.media].path)) for c in (left, right)):
+                continue
+            k = resolve.seam_key(s, left, right, sigs, (tl.fps, tl.size))
+            if not os.path.exists(prep.render_path(root, k)):
+                spec = prep.seam_spec(s, left, right, by, tl.fps, tl.size)
+                near = 9 if abs(z0 - self.pos) < 30 * TPS else 6
+                self._q.add("tr", lambda ctx, k=k, spec=spec: prep.render_seam(root, k, spec, ctx), lane="light",
+                            prio=near, key=k, label=ops.TR_NAMES.get(s.kind, ""))
         lay = resolve.audio_layout(tl)
         if lay:
             for _, t0, n in prep.chunks(tl.end):
@@ -556,6 +601,8 @@ class Api:
             self._log.warning("준비 작업 실패 %s %s: %s", job.kind, job.label, job.error)
             if job.kind == "proxy":
                 self._notify({"type": "error", "text": f"가벼운 사본을 만들지 못했습니다 ({job.label}). 원본으로 재생합니다."})
+            elif job.kind in ("tr", "still"):
+                self._notify({"type": "error", "text": f"{'전환' if job.kind == 'tr' else '이미지'}을(를) 준비하지 못했습니다 ({job.label}). 기록 폴더의 editor.log를 봐 주세요."})
         if what == "done":
             if job.kind == "wave":
                 sig, data = job.result
@@ -570,7 +617,10 @@ class Api:
         pend = self._q.pending()
         proxy = sum(j.kind == "proxy" for j in pend)
         mix = sum(j.kind == "mix" for j in pend)
+        tr = sum(j.kind in ("tr", "still") for j in pend)
         parts = []
+        if tr:
+            parts.append(f"전환·이미지 준비 중 ({tr}개)")
         if proxy:
             parts.append(f"가벼운 사본 만드는 중 ({proxy}개 남음)")
         if mix:

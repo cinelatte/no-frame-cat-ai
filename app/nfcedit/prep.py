@@ -3,6 +3,8 @@
 - 가벼운 사본: 1080까지 (1080 이하는 원래 크기, 4K는 1080), 키프레임 6프레임마다. 소리는 그대로 둔다.
 - 섞은 소리: 타임라인을 10초 조각으로 나눠 섞는다. 편집하면 바뀐 조각만 다시 섞는다.
 - 파형: 1초에 100칸, 칸마다 가장 큰 소리 (0~255).
+- 전환: 전환이 덮는 구간만 결과 화면 크기로 만들어 둔다. 여분 프레임이 모자라면 끝 장면을 잠깐 멈춘 채로 섞는다.
+- 이미지: 화면을 꽉 채우고 가운데를 기준으로 자른 10초짜리 정지 화면을 만들어, 클립 길이만큼 이어 튼다.
 - 캐시 위치: 빠르고(NVMe > SSD) 여유 있는 드라이브를 처음에 한 번 고른다. 한도 20GB, 넘으면 오래된 것부터 지운다.
 """
 from __future__ import annotations
@@ -27,7 +29,8 @@ PROXY_H = 1080
 PROXY_VER = 1
 LIMIT = 20 * 2**30
 WAVE_RATE = 100                 # 파형 칸 / 초
-FOLDERS = ("proxy", "mix", "wave", "thumb")
+FOLDERS = ("proxy", "mix", "wave", "thumb", "render")
+STILL_LEN = 10 * TPS            # 이미지 정지 화면 한 조각
 
 
 # ── 캐시 위치 ─────────────────────────────────────────────
@@ -130,13 +133,19 @@ def make_proxy(root, media, ctx=None):
     out = proxy_path(root, media)
     if os.path.exists(out):
         return out
-    os.makedirs(os.path.dirname(out), exist_ok=True)
-    part = out + ".part.mp4"
     ffmpeg, _ = tools()
     cmd = [ffmpeg, "-v", "error", "-y", "-i", media.path, "-map", "0:v:0", "-map", "0:a:0?",
            "-vf", f"scale=-2:'min({PROXY_H},ih)'", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
            "-g", "6", "-keyint_min", "6", "-sc_threshold", "0", "-pix_fmt", "yuv420p",
-           "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", part]
+           "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"]
+    return _run(cmd, out, ctx, f"가벼운 사본을 만들지 못했습니다: {os.path.basename(media.path)}")
+
+
+def _run(cmd, out, ctx, fail):
+    """ffmpeg를 돌려 out을 만든다 (중간 파일에 쓰고 다 되면 이름 바꾸기). ctx로 멈출 수 있다."""
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    part = out + ".part.mp4"
+    cmd = cmd + [part]
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **NOWIN)
     try:
         while p.poll() is None:
@@ -159,9 +168,151 @@ def make_proxy(root, media, ctx=None):
             os.remove(part)
         except OSError:
             pass
-        raise RuntimeError(f"가벼운 사본을 만들지 못했습니다: {os.path.basename(media.path)} {err[-200:]}")
+        raise RuntimeError(f"{fail} {err[-300:]}")
     os.replace(part, out)
     return out
+
+
+# ── 화면 크기·이미지·전환 ─────────────────────────────────
+
+def view_size(size):
+    """준비물을 만들 화면 크기 (1080까지)."""
+    w, h = size
+    if h > PROXY_H:
+        w, h = round(w * PROXY_H / h / 2) * 2, PROXY_H
+    return int(w), int(h)
+
+
+def _fill(w, h):
+    """화면을 꽉 채우고 넘치는 부분은 가운데를 기준으로 자른다."""
+    return f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h},setsar=1"
+
+
+def _rate(fps):
+    return f"{fps[0]}/{fps[1]}"
+
+
+def render_path(root, key):
+    return os.path.join(root, "render", key + ".mp4")
+
+
+def still_key(media, size, fps):
+    return cache_key("still", media.sig, list(view_size(size)), list(fps), STILL_LEN)
+
+
+def make_still(root, media, size, fps, ctx=None):
+    """이미지 → 10초짜리 정지 화면 (투명한 곳은 검게). 소리 자리는 조용한 소리로 채운다.
+    크기 맞추기는 한 장만 먼저 해 두고, 그 한 장을 이어 붙인다 (빠름)."""
+    out = render_path(root, still_key(media, size, fps))
+    if os.path.exists(out):
+        return out
+    w, h = view_size(size)
+    sec = STILL_LEN / TPS
+    ffmpeg, _ = tools()
+    frame = out + ".frame.png"
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    r = subprocess.run([ffmpeg, "-v", "error", "-y", "-i", media.path, "-filter_complex",
+                        f"color=c=black:s={w}x{h}[bg];[0:v]format=rgba,{_fill(w, h)}[fg];"
+                        f"[bg][fg]overlay=shortest=1:format=auto,format=rgb24[v]", "-map", "[v]", "-frames:v", "1", frame],
+                       capture_output=True, **NOWIN)
+    if r.returncode or not os.path.exists(frame):
+        raise RuntimeError(f"이미지를 읽지 못했습니다: {os.path.basename(media.path)} "
+                           f"{r.stderr.decode('utf-8', 'replace')[-200:]}")
+    cmd = [ffmpeg, "-v", "error", "-y", "-loop", "1", "-framerate", _rate(fps), "-t", f"{sec}", "-i", frame,
+           "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v", "-map", "1:a",
+           "-t", f"{sec}", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "stillimage", "-crf", "16",
+           "-g", "6", "-keyint_min", "6", "-pix_fmt", "yuv420p", "-r", _rate(fps), "-c:a", "aac", "-b:a", "32k",
+           "-movflags", "+faststart"]
+    try:
+        return _run(cmd, out, ctx, f"이미지를 준비하지 못했습니다: {os.path.basename(media.path)}")
+    finally:
+        try:
+            os.remove(frame)
+        except OSError:
+            pass
+
+
+def seam_spec(s, left, right, by, fps, size):
+    """전환 하나를 만들 재료. 프레임 수로 계산한다.
+    디졸브: 앞 장면이 경계 뒤로, 뒤 장면이 경계 앞으로 이어져야 하므로 여분이 없으면 끝 장면을 멈춘다.
+    페이드: 앞 장면이 경계에서 가장 어두워지고(밝아지고) 뒤 장면이 거기서 살아난다 (여분이 필요 없음)."""
+    f = TPS * fps[1] // fps[0]
+    P, Q = s.pre // f, s.post // f
+    dis = s.kind == "tr_dissolve"
+
+    def side(c, at, need):
+        m = by[c.media]
+        if m.kind == "image":
+            return {"path": m.path, "image": True, "at": 0.0, "hold": 0, "avail": need, "need": need}
+        hold = 0
+        if at < 0:
+            hold, at = -at // f, 0
+        avail = max(0, (m.dur - at) // f)
+        if avail == 0:                          # 소재 끝: 마지막 프레임을 멈춰 쓴다
+            at, avail = max(0, m.dur - f), 1
+        return {"path": m.path, "image": False, "at": at / TPS, "hold": hold,
+                "avail": min(avail, need - hold), "need": need}
+    if dis:
+        A = side(left, left.src_in + left.dur - s.pre, P + Q)
+        B = side(right, right.src_in - s.pre, P + Q)
+    else:
+        A = side(left, left.src_in + left.dur - s.pre, P) if left and P else None
+        B = side(right, right.src_in, Q) if right and Q else None
+    return {"kind": s.kind, "fps": list(fps), "size": list(view_size(size)), "P": P, "Q": Q, "A": A, "B": B}
+
+
+def render_seam(root, key, spec, ctx=None):
+    """전환 구간을 만든다. 결과 길이는 정확히 P+Q 프레임."""
+    out = render_path(root, key)
+    if os.path.exists(out):
+        return out
+    w, h = spec["size"]
+    fps = tuple(spec["fps"])
+    rate = _rate(fps)
+    n_all = spec["P"] + spec["Q"]
+    sec = n_all * fps[1] / fps[0]
+    ffmpeg, _ = tools()
+    inputs, chains, labels = [], [], []
+    for side in (spec["A"], spec["B"]):
+        if not side:
+            continue
+        i = len(labels)
+        if side["image"]:
+            inputs += ["-loop", "1", "-framerate", rate, "-t", f"{sec + 1:.3f}", "-i", side["path"]]
+            chains.append(f"color=c=black:s={w}x{h}:r={rate}[bg{i}];[{i}:v]format=rgba,{_fill(w, h)}[fg{i}];"
+                          f"[bg{i}][fg{i}]overlay=shortest=1:format=auto,format=yuv420p,setsar=1,"
+                          f"trim=end_frame={side['need']},setpts=N/({rate})/TB[s{i}]")
+        else:
+            inputs += ["-ss", f"{side['at']:.6f}", "-i", side["path"]]
+            c = f"[{i}:v]fps={rate},{_fill(w, h)},format=yuv420p,trim=end_frame={side['avail']},setpts=N/({rate})/TB"
+            if side["hold"]:
+                c += f",tpad=start_mode=clone:start={side['hold']}"
+            c += f",tpad=stop_mode=clone:stop={side['need']},trim=end_frame={side['need']},setpts=N/({rate})/TB[s{i}]"
+            chains.append(c)
+        labels.append(f"[s{len(labels)}]")
+    kind = spec["kind"]
+    if kind == "tr_dissolve":
+        mix = f"{labels[0]}{labels[1]}xfade=transition=fade:duration={sec:.6f}:offset=0,format=yuv420p[v]"
+    else:
+        color = "white" if kind == "tr_white" else "black"
+        parts, k = [], 0
+        if spec["A"]:
+            parts.append(f"{labels[k]}fade=t=out:s=0:n={spec['P'] + 1}:color={color}[fa]")
+            k += 1
+        if spec["B"]:
+            parts.append(f"{labels[k]}fade=t=in:s=0:n={spec['Q']}:color={color}[fb]")
+        if spec["A"] and spec["B"]:
+            parts.append("[fa][fb]concat=n=2:v=1:a=0[v]")
+        else:
+            parts[-1] = parts[-1].rsplit("[", 1)[0] + "[v]"
+        mix = ";".join(parts)
+    graph = ";".join(chains + [mix])
+    na = len(labels)
+    cmd = [ffmpeg, "-v", "error", "-y", *inputs, "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+           "-filter_complex", graph, "-map", "[v]", "-map", f"{na}:a", "-frames:v", str(n_all), "-t", f"{sec:.6f}",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-g", "6", "-keyint_min", "6", "-sc_threshold", "0",
+           "-pix_fmt", "yuv420p", "-r", rate, "-c:a", "aac", "-b:a", "32k", "-movflags", "+faststart"]
+    return _run(cmd, out, ctx, "전환을 만들지 못했습니다.")
 
 
 # ── 소리 섞기 ─────────────────────────────────────────────

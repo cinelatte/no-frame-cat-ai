@@ -236,6 +236,75 @@ class OpsTest(unittest.TestCase):
         moved = ops.ripple_delete_clips(cut, [vclips(cut)[0].id]) if hasattr(ops, "ripple_delete_clips") else cut
         self.assertNotEqual(resolve.mpv_edl(resolve.video_segments(moved), path, "/gap"), before[0])
 
+    def test_transition(self):
+        ed = editor(2)
+        tl = ed.timeline
+        a, b = vclips(tl)
+        tl = ops.set_transition(tl, a.id, b.id, "tr_dissolve")
+        s = tl.seams[0]
+        self.assertEqual((s.kind, s.pre + s.post), ("tr_dissolve", 24 * F))     # 처음 1초, 양쪽 반씩
+        self.assertEqual(s.pre, 12 * F)
+        # 노란 영역 한쪽만 늘이기
+        tl = ops.set_transition(tl, a.id, b.id, "tr_dissolve", pre=30 * F, post=6 * F)
+        self.assertEqual((tl.seams[0].pre, tl.seams[0].post), (30 * F, 6 * F))
+        # 다른 효과로 바꾸면 길이는 그대로
+        tl = ops.set_transition(tl, a.id, b.id, "tr_white")
+        self.assertEqual((len(tl.seams), tl.seams[0].kind, tl.seams[0].pre), (1, "tr_white", 30 * F))
+        with self.assertRaises(ops.EditError):
+            ops.set_transition(tl, a.id, b.id, "tr_black", pre=121 * F, post=0)
+        # 클립 맨 뒤: 페이드 아웃 (디졸브는 검은 화면으로)
+        tl2 = ops.set_transition(tl, b.id, "", "tr_dissolve")
+        out = [x for x in tl2.seams if x.right == ""][0]
+        self.assertEqual((out.kind, out.pre, out.post), ("tr_black", 24 * F, 0))
+        # 맨 앞 페이드 인
+        tl2 = ops.set_transition(tl2, "", a.id, "tr_black")
+        self.assertEqual(len(tl2.seams), 3)
+        ops.check(tl2, ed.media_dur())
+        # 클립을 짧게 다듬으면 전환도 클립 안으로 줄어든다
+        tl3 = ops.trim(tl2, a.id, "out", a.end - 100 * F, ripple=True)
+        a3 = vclips(tl3)[0]
+        sx = [x for x in tl3.seams if x.left == a3.id and x.right][0]
+        self.assertLessEqual(sx.pre, a3.dur)
+        ops.check(tl3, ed.media_dur())
+        # 떼어 놓으면 두 클립 사이 전환은 사라지고, 앞뒤 페이드는 남는다
+        tl4 = ops.delete_clips(tl2, [b.id], ripple=False, linked=False)
+        self.assertEqual(sorted(x.kind for x in tl4.seams), ["tr_black"])
+        # 지우기
+        tl5 = ops.remove_seam(tl2, tl2.seams[0].id)
+        self.assertEqual(len(tl5.seams), 2)
+        # 나누면 끝 쪽 전환은 오른쪽 조각으로
+        tl6 = ops.split(tl2, 60 * F)
+        right = vclips(tl6)[1]
+        self.assertTrue(any(x.left == right.id and x.right == b.id for x in tl6.seams))
+        self.assertTrue(any(x.right == vclips(tl6)[0].id and not x.left for x in tl6.seams))
+
+    def test_transition_zone(self):
+        ed = editor(2)
+        a, b = vclips(ed.timeline)
+        tl = ops.set_transition(ed.timeline, a.id, b.id, "tr_dissolve", pre=10 * F, post=4 * F)
+        segs = resolve.video_segments(tl, {"m1": "s1", "m2": "s2"}, cached=lambda k: True)
+        cache = [g for g in segs if g.kind == "cache"]
+        self.assertEqual((cache[0].start, cache[0].dur), (110 * F, 14 * F))
+        self.assertEqual(sum(g.dur for g in segs), tl.end)
+        # 결과 규격이 바뀌면 열쇠가 바뀐다
+        k1 = cache[0].ref
+        tl2 = replace(tl, size=(1280, 720))
+        k2 = [g for g in resolve.video_segments(tl2, {"m1": "s1", "m2": "s2"}, cached=lambda k: True) if g.kind == "cache"][0].ref
+        self.assertNotEqual(k1, k2)
+
+    def test_image_clip(self):
+        ed = editor(0)
+        img = Media(id="i1", path="C:/a.png", kind="image", dur=ops.IMAGE_DUR, size=(800, 1200), sig="img")
+        tl = ops.append_media(ed.timeline, img)
+        c = vclips(tl)[0]
+        self.assertEqual((c.dur, c.src_in), (ops.IMAGE_LEN, ops.IMAGE_IN))
+        self.assertFalse(tl.track("a1").clips)                     # 소리 클립 없음
+        md = {"i1": ops.IMAGE_DUR}
+        tl = ops.trim(tl, c.id, "out", c.start + 600 * F)        # 길게 늘이기
+        tl = ops.trim(tl, vclips(tl)[0].id, "in", -0)              # 앞쪽은 0에서 멈춤
+        ops.check(tl, md)
+        self.assertEqual(vclips(tl)[0].dur, 600 * F)
+
     def test_remove_track(self):
         tl0 = ops.add_track(editor().timeline, "audio", track_id="a2")
         tl0 = ops.place(tl0, "a2", Clip("bgm", 0, 100 * F, media="m9"))

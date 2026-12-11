@@ -30,10 +30,17 @@
   <!-- 가운데 -->
   <main id="mid">
     <section id="pool" class="panel">
-      <div class="phead"><b>미디어</b><span id="poolCount" class="mute">0</span>
-        <button id="bImport" class="small" title="영상 불러오기 (Ctrl+I)">+ 불러오기</button></div>
+      <div class="phead">
+        <button class="ptab on" data-ptab="media">미디어 <span id="poolCount" class="mute">0</span></button>
+        <button class="ptab" data-ptab="tr">전환</button>
+        <button id="bImport" class="small" title="영상·소리·이미지 불러오기 (Ctrl+I)">+ 불러오기</button></div>
       <div id="poolList"></div>
-      <div id="poolEmpty" class="poolEmpty"><div>영상을 여기에 끌어다 놓거나<br><u>눌러서 불러오세요</u></div></div>
+      <div id="poolEmpty" class="poolEmpty"><div>영상·이미지를 여기에 끌어다 놓거나<br><u>눌러서 불러오세요</u></div></div>
+      <div id="trPane" hidden>
+        <div id="trList"></div>
+        <p class="trHint">두 클립 사이에 끌어다 놓으면 전환이 들어갑니다.<br>클립 맨 앞·맨 뒤에 놓으면 페이드 인·아웃이 됩니다.<br>
+          노란 영역의 양 끝을 끌어 시작과 끝 타이밍을 고르고, 눌러서 고른 뒤 Delete로 지웁니다.</p>
+      </div>
     </section>
 
     <section id="viewers">

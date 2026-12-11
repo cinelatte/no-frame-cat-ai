@@ -24,6 +24,7 @@ CAMTASIA = {
     "Q": "ripple_trim_in_to_playhead", "W": "ripple_trim_out_to_playhead",
     "M": "add_marker", "T": "trim_view",
     "N": "insert_media",             # 미디어 목록에서 고른 영상을 재생 위치에서 갈라 끼우기
+    "Ctrl+D": "add_transition",      # 재생 위치에서 가까운 경계에 디졸브 (캠타시아)
     "Ctrl+=": "zoom_in", "Ctrl+-": "zoom_out", "Shift+Z": "zoom_fit",
 }
 
