@@ -1,0 +1,222 @@
+"""재생 화면.
+
+창(pywebview) 위에 패널을 올려 mpv 화면으로 쓴다 (재생 시험에서 확인한 방식).
+타임라인은 nfcore.resolve가 만든 조각 목록을 mpv 재생 목록(EDL)으로 바꿔 튼다.
+편집하면 목록을 다시 넣고 보던 위치로 돌아간다.
+
+개발 환경(창 없음)에서는 NullViewer가 시계로 위치만 흉내 낸다.
+"""
+from __future__ import annotations
+
+import os
+import threading
+import time
+
+from nfcore import resolve
+from nfcore.time import TPS
+
+
+class WinHost:
+    """pywebview 창(WinForms) 위에 검은 패널을 올리고 위치를 맞춘다."""
+
+    def __init__(self, window):
+        import clr
+        clr.AddReference("System.Windows.Forms")
+        clr.AddReference("System.Drawing")
+        import System.Windows.Forms as WF
+        from System import Action
+        from System.Drawing import Color, Point, Size
+        self.WF, self.Action, self.Color, self.Point, self.Size = WF, Action, Color, Point, Size
+        self.form = window.native
+        self.panels, self.dpr = {}, 1.0
+
+    def ui(self, fn):
+        out, err = [None], [None]
+
+        def run():
+            try:
+                out[0] = fn()
+            except Exception as e:      # noqa: BLE001
+                err[0] = e
+        self.form.Invoke(self.Action(run))
+        if err[0]:
+            raise err[0]
+        return out[0]
+
+    def make(self, name):
+        def mk():
+            p = self.WF.Panel()
+            p.BackColor = self.Color.Black
+            p.TabStop = False
+            p.Visible = False
+            self.form.Controls.Add(p)
+            p.BringToFront()
+            return p
+        p = self.ui(mk)
+        self.panels[name] = p
+        return str(self.ui(lambda: p.Handle.ToInt64()))
+
+    def place(self, name, rect):
+        p = self.panels.get(name)
+        if p is None:
+            return
+        d = self.dpr
+
+        def mv():
+            wv = getattr(self.form, "webview", None)
+            off = wv.Location if wv is not None else self.Point(0, 0)
+            p.Location = self.Point(off.X + round(rect["x"] * d), off.Y + round(rect["y"] * d))
+            p.Size = self.Size(max(1, round(rect["w"] * d)), max(1, round(rect["h"] * d)))
+            p.Visible = bool(rect.get("show", True)) and rect["w"] > 2 and rect["h"] > 2
+            if p.Visible:
+                p.BringToFront()
+        self.ui(mv)
+
+
+class _Base:
+    def __init__(self, notify, frame):
+        self.notify = notify
+        self.frame = frame          # 한 프레임의 틱 수
+        self.end = 0
+
+    def snap(self, t):
+        return max(0, min(self.end, (t + self.frame // 2) // self.frame * self.frame))
+
+
+class MpvViewer(_Base):
+    def __init__(self, mpv, host, name, notify, cache_dir, frame):
+        super().__init__(notify, frame)
+        self.host, self.name, self.cache_dir = host, name, cache_dir
+        wid = host.make(name) if host else None
+        opts = dict(keep_open="yes", pause=True, idle="yes", hwdec="auto-safe", hr_seek="yes",
+                    hr_seek_framedrop=False, input_default_bindings=False, input_vo_keyboard=False,
+                    osc=False, osd_level=0, volume=80)
+        if wid:
+            opts["wid"] = wid
+        else:
+            opts.update(vo="null", ao="null")
+        self.p = mpv.MPV(**opts)
+        self.lock = threading.RLock()
+        self._n = 0
+        self._last_push = 0.0
+        self._loaded = False
+        self.p.observe_property("time-pos", self._on_pos)
+        self.p.observe_property("pause", lambda _n, v: self.notify({"type": "play", "playing": not v}))
+        self.p.observe_property("eof-reached", self._on_eof)
+
+    def _on_pos(self, _name, v):
+        if v is None:
+            return
+        now = time.perf_counter()
+        if now - self._last_push > 0.04 or self.p.pause:
+            self._last_push = now
+            self.notify({"type": "pos", "t": self.snap(round(v * TPS))})
+
+    def _on_eof(self, _name, v):
+        if v:
+            self.p.pause = True
+
+    def load(self, tl, media_by_id, sigs, gap_path, keep=None):
+        """타임라인을 다시 넣는다. keep: 돌아갈 위치(틱). 재생 중이었으면 계속 재생한다."""
+        with self.lock:
+            self.end = tl.end
+            segs = resolve.video_segments(tl, sigs)
+            if not segs:
+                self.p.command("stop")
+                self._loaded = False
+                return
+            text = resolve.mpv_edl(segs, lambda g: media_by_id[g.ref].path if g.kind == "media" else g.ref, gap_path)
+            self._n += 1
+            path = os.path.join(self.cache_dir, f"timeline_{self.name}_{self._n % 4}.edl")
+            os.makedirs(self.cache_dir, exist_ok=True)
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+            playing = self._loaded and not self.p.pause
+            self.p.pause = True
+            with self.p.prepare_and_wait_for_event("file_loaded", timeout=10):
+                self.p.loadfile(path)
+            self._loaded = True
+            self.seek(keep or 0)
+            if playing:
+                self.p.pause = False
+
+    def seek(self, t):
+        if not self._loaded:
+            return
+        t = self.snap(t)
+        target = max(0.0, (t - self.frame / 4) / TPS)     # 목표 프레임 시작보다 조금 앞 (재생 시험 결과)
+        self.p.command_async("seek", f"{target:.6f}", "absolute+exact")
+        self.notify({"type": "pos", "t": t})
+
+    def step(self, n, at):
+        if not self._loaded:
+            return
+        if n == 1 and self.p.pause:
+            self.p.frame_step()
+        else:
+            self.p.pause = True
+            self.seek(at + n * self.frame)
+
+    def play(self, on=None):
+        if not self._loaded:
+            return False
+        if on is None:
+            on = bool(self.p.pause)
+        if on and self.end and (self.p.time_pos or 0) * TPS >= self.end - self.frame:
+            self.seek(0)
+        self.p.pause = not on
+        return on
+
+    def close(self):
+        try:
+            self.p.terminate()
+        except Exception:       # noqa: BLE001
+            pass
+
+
+class NullViewer(_Base):
+    """창 없이 시험할 때: 시계로 재생 위치만 흉내 낸다."""
+
+    def __init__(self, notify, frame):
+        super().__init__(notify, frame)
+        self.t, self.playing = 0, False
+        self._stop = threading.Event()
+
+    def load(self, tl, media_by_id, sigs, gap_path, keep=None):
+        self.end = tl.end
+        self.t = self.snap(keep or 0)
+
+    def seek(self, t):
+        self.t = self.snap(t)
+        self.notify({"type": "pos", "t": self.t})
+
+    def step(self, n, at):
+        self.playing = False
+        self.seek(at + n * self.frame)
+
+    def play(self, on=None):
+        on = (not self.playing) if on is None else on
+        if on and not self.playing and self.end:
+            if self.t >= self.end - self.frame:
+                self.t = 0
+            self.playing = True
+            threading.Thread(target=self._run, daemon=True).start()
+        elif not on:
+            self.playing = False
+        self.notify({"type": "play", "playing": self.playing})
+        return self.playing
+
+    def _run(self):
+        last = time.perf_counter()
+        while self.playing:
+            time.sleep(0.04)
+            now = time.perf_counter()
+            self.t += round((now - last) * TPS)
+            last = now
+            if self.t >= self.end:
+                self.t, self.playing = self.end, False
+                self.notify({"type": "play", "playing": False})
+            self.notify({"type": "pos", "t": self.snap(self.t)})
+
+    def close(self):
+        self.playing = False

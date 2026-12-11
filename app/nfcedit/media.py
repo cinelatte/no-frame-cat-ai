@@ -1,0 +1,106 @@
+"""영상 파일 정보 읽기와 작은 그림(썸네일). ffprobe/ffmpeg만 쓰고 무거운 라이브러리는 부르지 않는다."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from fractions import Fraction
+
+from nfcore.model import Media, new_id
+from nfcore.time import TPS
+
+EXTS = (".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", ".wav", ".mp3", ".m4a", ".aac", ".flac")
+_NOWIN = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
+
+
+def tools():
+    home = os.environ.get("NFC_HOME")              # 설치된 NO FRAME CAT의 도구 폴더
+    if home:
+        ext = ".exe" if sys.platform == "win32" else ""
+        ff, fp = os.path.join(home, "tools", "ffmpeg" + ext), os.path.join(home, "tools", "ffprobe" + ext)
+        if os.path.exists(ff) and os.path.exists(fp):
+            return ff, fp
+    try:
+        from nfcapp import config
+        return config.ffmpeg_paths()
+    except Exception:       # noqa: BLE001
+        return "ffmpeg", "ffprobe"
+
+
+def signature(path):
+    """파일 지문: 크기 + 수정 시각 + 앞부분 64KB. 같은 파일인지, 바뀌었는지 알아본다."""
+    st = os.stat(path)
+    h = hashlib.sha1(f"{st.st_size}|{int(st.st_mtime)}".encode())
+    with open(path, "rb") as f:
+        h.update(f.read(65536))
+    return h.hexdigest()[:16]
+
+
+def _rate(s):
+    try:
+        f = Fraction(s)
+        return (f.numerator, f.denominator) if f > 0 else None
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
+def probe(path, fps):
+    """파일 하나 → Media. fps: 타임라인의 초당 프레임 수. 길이는 타임라인 프레임에 맞춰 내림한다."""
+    _, ffprobe = tools()
+    r = subprocess.run([ffprobe, "-v", "error", "-show_entries",
+                        "format=duration:stream=codec_type,width,height,avg_frame_rate,r_frame_rate,duration",
+                        "-of", "json", path], capture_output=True, text=True, encoding="utf-8", errors="replace", **_NOWIN)
+    if r.returncode:
+        raise ValueError(f"영상 정보를 읽지 못했습니다: {os.path.basename(path)}")
+    d = json.loads(r.stdout or "{}")
+    streams = d.get("streams", [])
+    v = next((s for s in streams if s.get("codec_type") == "video"), None)
+    a = any(s.get("codec_type") == "audio" for s in streams)
+    secs = float((d.get("format") or {}).get("duration") or (v or {}).get("duration") or 0)
+    if secs <= 0:
+        raise ValueError(f"길이를 알 수 없는 파일입니다: {os.path.basename(path)}")
+    unit = TPS * fps[1] // fps[0]
+    frames = int(secs * fps[0] / fps[1] + 1e-6)
+    if v:
+        src_fps = _rate(v.get("avg_frame_rate") or "") or _rate(v.get("r_frame_rate") or "")
+        return Media(id=new_id("m"), path=os.path.abspath(path), kind="video", dur=frames * unit, fps=src_fps,
+                     size=(int(v.get("width") or 0), int(v.get("height") or 0)), audio=a, sig=signature(path))
+    if a:
+        return Media(id=new_id("m"), path=os.path.abspath(path), kind="audio", dur=frames * unit,
+                     audio=True, sig=signature(path))
+    raise ValueError(f"영상이나 소리가 없는 파일입니다: {os.path.basename(path)}")
+
+
+def thumbnail(path, cache_dir, sig, at=1.0, width=192):
+    """작은 그림을 data URI로. 같은 파일이면 캐시에서 꺼낸다. 실패하면 빈 글자."""
+    out = os.path.join(cache_dir, f"{sig}_{width}.jpg")
+    if not os.path.exists(out):
+        os.makedirs(cache_dir, exist_ok=True)
+        ffmpeg, _ = tools()
+        r = subprocess.run([ffmpeg, "-v", "error", "-y", "-ss", f"{at}", "-i", path, "-frames:v", "1",
+                            "-vf", f"scale={width}:-2", "-q:v", "5", out], capture_output=True, **_NOWIN)
+        if r.returncode or not os.path.exists(out):
+            r = subprocess.run([ffmpeg, "-v", "error", "-y", "-i", path, "-frames:v", "1",
+                                "-vf", f"scale={width}:-2", "-q:v", "5", out], capture_output=True, **_NOWIN)
+            if not os.path.exists(out):
+                return ""
+    with open(out, "rb") as f:
+        return "data:image/jpeg;base64," + base64.b64encode(f.read()).decode()
+
+
+def black_clip(cache_dir, fps):
+    """빈자리에 틀 검은 화면 (10분짜리). 화면에서 늘려 보이므로 작게 만들어 금방 끝난다."""
+    size = (128, 72)
+    out = os.path.join(cache_dir, f"black_{fps[0]}_{fps[1]}.mp4")
+    if not os.path.exists(out):
+        os.makedirs(cache_dir, exist_ok=True)
+        ffmpeg, _ = tools()
+        subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+                        f"color=c=black:s={size[0]}x{size[1]}:r={fps[0]}/{fps[1]}:d=600",
+                        "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "600", "-shortest",
+                        "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage", "-g", str(2 * fps[0] // fps[1]),
+                        "-c:a", "aac", "-b:a", "32k", out], capture_output=True, **_NOWIN)
+    return out

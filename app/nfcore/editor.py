@@ -32,6 +32,8 @@ class Editor:
     def do(self, op, label=None, merge=None, **kw):
         """이름으로 편집 동작을 실행하고 기록한다. 실패하면 아무것도 바뀌지 않는다."""
         tl = ops.OPS[op](self.timeline, **kw)
+        if tl == self.timeline:                 # 아무것도 바뀌지 않았으면 되돌리기 목록에 남기지 않는다
+            return self.history.rev
         if self.strict:
             ops.check(tl, self.media_dur())
         return self.history.commit(replace(self.project, timeline=tl), label or ops.LABELS.get(op, op), merge)
@@ -41,6 +43,8 @@ class Editor:
         tl = self.timeline
         for op, kw in steps:
             tl = ops.OPS[op](tl, **kw)
+        if tl == self.timeline:
+            return self.history.rev
         if self.strict:
             ops.check(tl, self.media_dur())
         return self.history.commit(replace(self.project, timeline=tl), label)

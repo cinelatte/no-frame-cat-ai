@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>NO FRAME CAT</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <!-- 위 막대 -->
+  <header id="top">
+    <div class="brand">
+      <svg id="logo" class="logo" viewBox="66 36 168 160" width="40" height="40" role="img" aria-label="노캣">
+        <g class="face logoIdle">
+          <path class="lw" d="M86 96 L80 44 L130 62"/><path class="lw" d="M214 96 L220 44 L170 62"/>
+          <path class="lw" d="M76 124 C72 78 108 54 150 54 C192 54 228 78 224 124 C222 168 190 188 150 188 C110 188 78 168 76 124 Z"/>
+          <g transform="translate(116 70) rotate(-28)"><rect class="lw" x="-17" y="-7" width="34" height="14" rx="7"/><path class="ln" style="stroke-width:5" d="M-5 -7 V7 M5 -7 V7"/></g>
+          <circle class="eye" cx="122" cy="112" r="7"/><circle class="eye" cx="178" cy="112" r="7"/>
+          <path class="ln fbL" style="stroke-width:7" d="M108 97 L132 102"/><path class="ln fbR" style="stroke-width:7" d="M192 97 L168 102"/>
+          <path class="ln" style="stroke-width:6" d="M100 130 L74 122 M200 130 L226 122"/>
+          <path class="lw" d="M100 126 H200 V172 H100 Z"/>
+          <path class="ln" style="stroke-width:11" d="M118 164 V134 L136 164 V134"/><ellipse class="ln" style="stroke-width:11" cx="166" cy="149" rx="12" ry="15"/>
+        </g>
+      </svg>
+      <b>NO FRAME CAT</b>
+      <span id="projName" class="mute">· 새 프로젝트</span><span id="dirty" class="dot" title="저장하지 않은 편집이 있습니다" hidden></span>
+    </div>
+    <div class="topActions">
+      <button id="bNew" class="ghost" title="새 프로젝트">새로</button>
+      <button id="bOpen" class="ghost" title="프로젝트 열기 (Ctrl+O)">열기</button>
+      <button id="bSave" class="ghost" title="저장 (Ctrl+S) · Shift를 누르고 누르면 다른 이름으로">저장</button>
+      <span class="sep"></span>
+      <button id="bUndo" class="icon" title="되돌리기 (Ctrl+Z)" disabled>↶</button>
+      <button id="bRedo" class="icon" title="다시 하기 (Ctrl+Y)" disabled>↷</button>
+      <span class="sep"></span>
+      <button id="bCompare" class="ghost" aria-pressed="false" title="원본과 수정 예시를 나란히 보기">비교 꺼짐</button>
+      <button id="bTheme" class="icon" title="밝게 / 어둡게">◐</button>
+    </div>
+  </header>
+
+  <!-- 가운데 -->
+  <main id="mid">
+    <section id="pool" class="panel">
+      <div class="phead"><b>소재</b><span id="poolCount" class="mute">0</span>
+        <button id="bImport" class="small" title="영상 불러오기 (Ctrl+I)">+ 불러오기</button></div>
+      <div id="poolList"></div>
+      <div id="poolEmpty" class="poolEmpty"><div>영상을 여기에 끌어다 놓거나<br><u>눌러서 불러오세요</u></div></div>
+    </section>
+
+    <section id="viewers">
+      <div class="vwrap" id="vwL">
+        <div class="vcap">원본</div>
+        <div class="vbox" id="vbox"><div id="welcome" class="welcome"></div></div>
+      </div>
+      <div class="vwrap" id="vwR" hidden>
+        <div class="vcap">수정 예시</div>
+        <div class="vbox alt"><div class="placeholder">진단 제안이나 이음매 후보를 고르면<br>여기에 고친 모습을 미리 보여 드립니다.<br><span class="mute">(다음 단계에서 열립니다)</span></div></div>
+      </div>
+      <div id="transport">
+        <input id="tc" class="tc" value="00:00:00:00" spellcheck="false" title="시간을 직접 쳐서 이동 (예: 120 → 1초 20프레임, 1:02:10, 83.5)">
+        <div class="tbtns">
+          <button id="tHome" class="icon" title="처음으로 (Home)">⏮</button>
+          <button id="tBack" class="icon" title="1프레임 뒤로 (←)">◀︎</button>
+          <button id="tPlay" class="play" title="재생 / 멈춤 (Space)">▶</button>
+          <button id="tFwd" class="icon" title="1프레임 앞으로 (→)">▶︎</button>
+          <button id="tEnd" class="icon" title="끝으로 (End)">⏭</button>
+        </div>
+        <span id="tcEnd" class="mute tcEnd">/ 00:00:00:00</span>
+      </div>
+    </section>
+
+    <aside id="inspector" class="panel">
+      <div class="phead"><b id="insTitle">프로젝트</b></div>
+      <div id="insBody"></div>
+    </aside>
+  </main>
+
+  <div id="split" title="끌어서 타임라인 높이 바꾸기"></div>
+
+  <!-- 타임라인 -->
+  <section id="timeline">
+    <div id="tools">
+      <button data-cmd="split" title="재생 위치에서 나누기 (S)"><kbd>S</kbd>나누기</button>
+      <button data-cmd="delete" title="지우기 (Delete)"><kbd>Del</kbd>지우기</button>
+      <button data-cmd="ripple_delete" title="지우고 당겨 붙이기 (Ctrl+Delete)"><kbd>Ctrl+Del</kbd>당겨 붙이기</button>
+      <button data-cmd="silence" title="고른 구간 무음으로 (Shift+S)"><kbd>Shift+S</kbd>무음</button>
+      <button data-cmd="mark_in" title="구간 시작 (I)"><kbd>I</kbd></button>
+      <button data-cmd="mark_out" title="구간 끝 (O)"><kbd>O</kbd>구간</button>
+      <span id="hint" class="hint"></span>
+      <span class="grow"></span>
+      <button id="bSnap" class="toggle on" aria-pressed="true" title="가장자리·재생 위치에 붙기">자석</button>
+      <button data-cmd="zoom_out" class="icon" title="좁게 (Ctrl+-)">－</button>
+      <input id="zoom" type="range" min="0" max="1000" value="400" title="확대 (Ctrl+휠)">
+      <button data-cmd="zoom_in" class="icon" title="넓게 (Ctrl+=)">＋</button>
+      <button data-cmd="zoom_fit" title="전체 보기 (Shift+Z)">전체</button>
+    </div>
+    <div id="tlBody">
+      <div id="heads"><div class="rulerHead"></div><div id="headList"></div>
+        <div class="addTrack"><button id="addV" class="small">+ 영상</button><button id="addA" class="small">+ 소리</button></div></div>
+      <div id="scroller">
+        <div id="content">
+          <div id="ruler"></div>
+          <div id="lanes"></div>
+          <div id="range" hidden><div class="rh l"></div><div class="rh r"></div><div id="rangeLabel"></div></div>
+          <div id="playhead"><div class="phHead"></div></div>
+        </div>
+        <div id="tlEmpty" class="tlEmpty" hidden><div>영상을 끌어다 놓거나 <u>눌러서 불러오면</u> 이름 순서대로 이어 붙여 드립니다 <span class="mute">(Ctrl+I)</span></div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 아래 탭 -->
+  <nav id="nav">
+    <button class="on">편집</button>
+    <button disabled title="다음 단계에서 열립니다">색감</button>
+    <button disabled title="다음 단계에서 열립니다">소리</button>
+    <button disabled title="다음 단계에서 열립니다">내보내기</button>
+    <span class="grow"></span>
+    <span id="status" class="mute"></span>
+  </nav>
+</div>
+
+<div id="toasts"></div>
+<div id="modal" hidden><div class="card"><div id="mBody"></div><div id="mBtns"></div></div></div>
+<script src="app.js"></script>
+</body>
+</html>

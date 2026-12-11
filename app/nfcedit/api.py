@@ -1,0 +1,465 @@
+"""화면(JavaScript)이 부르는 기능들.
+
+모든 편집은 nfcore.Editor 한 곳을 지나간다. 화면에는 가벼운 상태(view)만 돌려주고,
+썸네일처럼 큰 것은 바뀔 때만 따로 가져가게 한다 (가볍게 작동하기).
+실패는 예외 대신 {"ok": False, "error": "쉬운 말"}로 돌려준다.
+"""
+from __future__ import annotations
+
+import functools
+import json
+import os
+import re
+import threading
+import time
+from dataclasses import replace
+
+from nfcore import keymap, ops, project as projfile
+from nfcore.editor import Editor
+from nfcore.model import new_project, to_dict
+from nfcore.time import TPS, parse_tc
+
+from . import media as mediamod
+from .player import NullViewer
+
+AUTOSAVE_SEC = 60
+
+
+def _natural(s):
+    return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", os.path.basename(s))]
+
+
+def safe(fn):
+    @functools.wraps(fn)
+    def run(self, *a, **kw):
+        try:
+            out = fn(self, *a, **kw)
+            return out if isinstance(out, dict) and "ok" in out else {"ok": True, **(out or {})}
+        except (ops.EditError, ValueError, KeyError, FileNotFoundError, PermissionError) as e:
+            return {"ok": False, "error": str(e) or type(e).__name__}
+    return run
+
+
+class Api:
+    def __init__(self, data_dir, notify=None, dialogs=None):
+        self._data = data_dir
+        self._cache = os.path.join(data_dir, "cache")
+        self._auto = os.path.join(data_dir, "autosave")
+        self._notify = notify or (lambda e: None)
+        self._dialogs = dialogs                      # 파일 고르기 창 (창 프로그램이 넣어 준다)
+        self._settings = self._load_settings()
+        self._ed = Editor(new_project("새 프로젝트", fps=tuple(self._settings["fps"])))
+        self._viewer = NullViewer(self._on_view_event, self._ed.timeline.frame)
+        self._gap = ""
+        self.pos = 0
+        self.playing = False
+        self.media_rev = 0
+        self._thumbs = {}
+        self._auto_rev = 0
+        self._reload_timer = None
+        self._lock = threading.RLock()
+        self._closed = threading.Event()
+        threading.Thread(target=self._autosave_loop, daemon=True).start()
+        threading.Thread(target=self._prepare_black, daemon=True).start()
+
+    # ── 설정 ──────────────────────────────────────────────
+    def _settings_path(self):
+        return os.path.join(self._data, "editor_settings.json")
+
+    def _load_settings(self):
+        d = {"theme": "dark", "fps": [24, 1], "recent": [], "last_dir": "", "keys": {}, "compare": False}
+        try:
+            with open(self._settings_path(), encoding="utf-8") as f:
+                d.update(json.load(f))
+        except (OSError, ValueError):
+            pass
+        return d
+
+    def _save_settings(self):
+        try:
+            os.makedirs(self._data, exist_ok=True)
+            tmp = self._settings_path() + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self._settings, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, self._settings_path())
+        except OSError:
+            pass
+
+    @safe
+    def set_setting(self, key, value):
+        if key not in ("theme", "fps", "compare", "keys"):
+            raise ValueError("알 수 없는 설정입니다")
+        self._settings[key] = value
+        self._save_settings()
+        return {"settings": self._public_settings()}
+
+    def _public_settings(self):
+        s = self._settings
+        return {"theme": s["theme"], "fps": s["fps"], "compare": s["compare"],
+                "recent": [r for r in s["recent"] if os.path.exists(r)][:8]}
+
+    # ── 상태 ──────────────────────────────────────────────
+    def _view(self):
+        ed, p = self._ed, self._ed.project
+        tl = p.timeline
+        names = {m.id: os.path.basename(m.path) for m in p.media}
+        tracks = []
+        for t in tl.tracks:
+            d = to_dict(t)
+            for c in d["clips"]:
+                c["name"] = (c["data"] or {}).get("text") or names.get(c["media"], "")
+            tracks.append(d)
+        return {
+            "rev": ed.history.rev, "dirty": ed.history.dirty, "undo": ed.history.undo_label,
+            "redo": ed.history.redo_label, "name": p.name, "path": ed.path or "",
+            "fps": list(tl.fps), "frame": tl.frame, "tps": TPS, "size": list(tl.size), "end": tl.end,
+            "tracks": tracks, "seams": [to_dict(s) for s in tl.seams], "markers": list(tl.markers),
+            "media_rev": self.media_rev,
+            "media": [{"id": m.id, "name": names[m.id], "path": m.path, "kind": m.kind, "dur": m.dur,
+                       "fps": list(m.fps) if m.fps else None, "size": list(m.size) if m.size else None,
+                       "audio": m.audio, "missing": not os.path.exists(m.path)} for m in p.media],
+            "pos": self.pos, "playing": self.playing,
+        }
+
+    @safe
+    def state(self):
+        return {"view": self._view(), "settings": self._public_settings(),
+                "keys": keymap.build(overrides=self._settings.get("keys")), "recover": self._recoverable()}
+
+    @safe
+    def thumbs(self):
+        """소재 썸네일 (바뀔 때만 화면이 가져간다)."""
+        return {"media_rev": self.media_rev, "thumbs": {m.id: self._thumbs.get(m.sig, "") for m in self._ed.project.media}}
+
+    def _changed(self, extra=None):
+        self._schedule_reload()
+        out = {"view": self._view()}
+        if extra:
+            out.update(extra)
+        return out
+
+    # ── 편집 ──────────────────────────────────────────────
+    @safe
+    def do(self, op, kw):
+        if op not in ops.OPS:
+            raise ValueError(f"알 수 없는 동작: {op}")
+        kw = dict(kw or {})
+        if op == "trim":
+            kw.setdefault("media_dur", self._ed.media_dur())
+        extra = {}
+        if op == "ripple_delete_clips":
+            extra["report"] = self._report(ops.span_report(self._ed.timeline, kw.get("clip_ids", [])))
+        with self._lock:
+            self._ed.do(op, merge=kw.pop("_merge", None), **kw)
+        return self._changed(extra)
+
+    @safe
+    def batch(self, steps, label):
+        with self._lock:
+            self._ed.batch([(op, dict(kw)) for op, kw in steps], label)
+        return self._changed()
+
+    @staticmethod
+    def _report(items):
+        """함께 지워지거나 잘린 것을 한 줄로. 예: '함께 처리됨: 소리 1곳 잘림 · 자막 1개 지움'"""
+        if not items:
+            return ""
+        names = {"video": "영상", "audio": "소리", "text": "자막"}
+        acts = {"removed": "지움", "cut": "잘림", "shortened": "줄임"}
+        count = {}
+        for it in items:
+            k = (it["kind"], it["action"])
+            count[k] = count.get(k, 0) + 1
+        parts = [f"{names[k]} {n}{'곳' if a == 'cut' else '개'} {acts[a]}" for (k, a), n in count.items()]
+        return "함께 처리됨: " + " · ".join(parts)
+
+    @safe
+    def undo(self):
+        label = self._ed.undo()
+        return self._changed({"did": f"되돌림: {label}" if label else ""})
+
+    @safe
+    def redo(self):
+        label = self._ed.redo()
+        return self._changed({"did": f"다시 함: {label}" if label else ""})
+
+    @safe
+    def parse_tc(self, text):
+        return {"t": parse_tc(text, self._ed.timeline.fps)}
+
+    # ── 소재 ──────────────────────────────────────────────
+    @safe
+    def import_media(self, paths=None, to_timeline=True):
+        if paths is None:
+            if not self._dialogs:
+                raise ValueError("파일 고르기 창을 열 수 없습니다")
+            paths = self._dialogs.open_files(self._settings.get("last_dir", ""))
+            if not paths:
+                return {"view": self._view(), "added": 0}
+        paths = sorted({os.path.abspath(p) for p in paths}, key=_natural)
+        have = {m.path for m in self._ed.project.media}
+        fps = self._ed.timeline.fps
+        new, errors = [], []
+        for p in paths:
+            if not p.lower().endswith(mediamod.EXTS):
+                errors.append(f"지원하지 않는 파일: {os.path.basename(p)}")
+                continue
+            if p in have:
+                continue
+            try:
+                new.append(mediamod.probe(p, fps))
+            except (ValueError, OSError) as e:
+                errors.append(str(e))
+        if new:
+            with self._lock:
+                proj = self._ed.project
+                tl = proj.timeline
+                if to_timeline:
+                    for m in new:
+                        tl = ops.append_media(tl, m)
+                self._ed.history.commit(replace(proj, media=proj.media + tuple(new), timeline=tl),
+                                       f"영상 추가 {len(new)}개")
+            self._settings["last_dir"] = os.path.dirname(paths[0])
+            self._save_settings()
+            self.media_rev += 1
+            threading.Thread(target=self._make_thumbs, args=(new,), daemon=True).start()
+        return self._changed({"added": len(new), "errors": errors})
+
+    def _make_thumbs(self, items):
+        for m in items:
+            if m.kind == "video" and m.sig not in self._thumbs:
+                self._thumbs[m.sig] = mediamod.thumbnail(m.path, os.path.join(self._cache, "thumb"), m.sig,
+                                                         at=min(1.0, m.dur / TPS / 2))
+        self.media_rev += 1
+        self._notify({"type": "media", "media_rev": self.media_rev})
+
+    @safe
+    def add_to_timeline(self, media_ids, at=None, track=None):
+        """소재를 타임라인에. at이 없으면 끝에 붙이고, 있으면 그 자리에 끼워 넣는다 (뒤는 밀림)."""
+        by = self._ed.project.media_by_id()
+        tl = self._ed.timeline
+        with self._lock:
+            for mid in media_ids:
+                m = by[mid]
+                if at is None:
+                    tl = ops.append_media(tl, m)
+                else:
+                    from nfcore.model import Clip, new_id
+                    link = new_id("l") if m.kind == "video" and m.audio else None
+                    items = []
+                    if m.kind == "video":
+                        items.append((track or tl.first("video").id, Clip(new_id("c"), 0, m.dur, media=m.id, link=link)))
+                    if m.audio:
+                        items.append((tl.first("audio").id, Clip(new_id("c"), 0, m.dur, media=m.id, link=link)))
+                    at = self._edge_near(tl, at)
+                    tl = ops.insert(tl, at, items)
+                    at += m.dur
+            ops.check(tl, self._ed.media_dur())
+            self._ed.history.commit(replace(self._ed.project, timeline=tl), "타임라인에 넣기")
+        return self._changed()
+
+    @staticmethod
+    def _edge_near(tl, t):
+        """클립 한가운데에 떨어뜨리면 가까운 클립 경계로 옮긴다 (클립이 둘로 갈라지지 않게)."""
+        for tr in tl.tracks:
+            if tr.kind != "video":
+                continue
+            for c in tr.clips:
+                if c.start < t < c.end:
+                    return c.start if t - c.start < c.end - t else c.end
+        return t
+
+    @safe
+    def relink(self, media_id, path=None):
+        if path is None:
+            got = self._dialogs.open_files(self._settings.get("last_dir", ""), multiple=False) if self._dialogs else None
+            if not got:
+                return {"view": self._view()}
+            path = got[0]
+        p = self._ed.project
+        media = tuple(replace(m, path=os.path.abspath(path)) if m.id == media_id else m for m in p.media)
+        self._ed.set_project("영상 다시 연결", media=media)
+        self.media_rev += 1
+        threading.Thread(target=self._make_thumbs, args=([m for m in media if m.id == media_id],), daemon=True).start()
+        return self._changed()
+
+    # ── 프로젝트 ──────────────────────────────────────────
+    @safe
+    def new_project(self):
+        self._drop_autosaves()
+        self._ed = Editor(new_project("새 프로젝트", fps=tuple(self._settings["fps"])))
+        self._after_open()
+        return self._changed()
+
+    @safe
+    def open_project(self, path=None):
+        if path is None:
+            got = self._dialogs.open_project(self._settings.get("last_dir", "")) if self._dialogs else None
+            if not got:
+                return {"view": self._view()}
+            path = got
+        ed = Editor.open(path)
+        self._drop_autosaves()
+        self._ed = ed
+        self._remember(path)
+        self._after_open()
+        missing = [os.path.basename(m.path) for m in projfile.missing_media(ed.project)]
+        return self._changed({"missing": missing})
+
+    def _after_open(self):
+        self.media_rev += 1
+        self.pos = 0
+        self._viewer.frame = self._ed.timeline.frame
+        threading.Thread(target=self._make_thumbs, args=(list(self._ed.project.media),), daemon=True).start()
+
+    @safe
+    def save(self, save_as=False):
+        path = self._ed.path
+        if save_as or not path:
+            got = self._dialogs.save_project(self._settings.get("last_dir", ""), self._suggest_name()) if self._dialogs else None
+            if not got:
+                return {"view": self._view(), "saved": False}
+            path = got if got.lower().endswith(projfile.EXT) else got + projfile.EXT
+        with self._lock:
+            name = os.path.splitext(os.path.basename(path))[0]
+            p = self._ed.project
+            if p.name != name or p.notes.get("saved_path") != path:
+                self._ed.history.state = replace(p, name=name, notes={**p.notes, "saved_path": path})
+            self._ed.save(path)
+        self._remember(path)
+        self._drop_autosaves()
+        return {"view": self._view(), "saved": True}
+
+    def _suggest_name(self):
+        p = self._ed.project
+        if p.name and p.name != "새 프로젝트":
+            return p.name
+        return os.path.splitext(os.path.basename(p.media[0].path))[0] if p.media else "새 프로젝트"
+
+    def _remember(self, path):
+        rec = [path] + [r for r in self._settings["recent"] if r != path]
+        self._settings["recent"] = rec[:10]
+        self._settings["last_dir"] = os.path.dirname(path)
+        self._save_settings()
+
+    # ── 자동 저장과 복구 ──────────────────────────────────
+    def _autosave_loop(self):
+        while not self._closed.wait(AUTOSAVE_SEC):
+            self._autosave_now()
+
+    def _autosave_now(self):
+        h = self._ed.history
+        if h.dirty and h.rev != self._auto_rev:
+            try:
+                projfile.autosave(self._ed.project, self._auto)
+                self._auto_rev = h.rev
+            except OSError:
+                pass
+
+    def _drop_autosaves(self):
+        for f in projfile.autosaves(self._auto, self._ed.project.id):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+
+    def _recoverable(self):
+        out, seen = [], set()
+        for f in projfile.autosaves(self._auto):
+            pid = os.path.basename(f).split("-")[0]
+            if pid in seen or pid == self._ed.project.id:
+                continue
+            seen.add(pid)
+            try:
+                p = projfile.load(f)
+            except (OSError, ValueError):
+                continue
+            out.append({"path": str(f), "name": p.name, "clips": sum(len(t.clips) for t in p.timeline.tracks),
+                        "time": time.strftime("%m월 %d일 %H:%M", time.localtime(os.path.getmtime(f)))})
+        return out[:3]
+
+    @safe
+    def recover(self, path, accept=True):
+        """자동 저장본으로 이어서 하기 (accept=False면 그 자동 저장본을 지운다)."""
+        pid = os.path.basename(path).split("-")[0]
+        if not accept:
+            for f in projfile.autosaves(self._auto, pid):
+                os.remove(f)
+            return {"recover": self._recoverable()}
+        p = projfile.load(path)
+        self._ed = Editor(p)
+        self._ed.path = p.notes.get("saved_path") or None
+        self._ed.history.saved_rev = -1          # 저장 전 상태로 표시
+        self._after_open()
+        return self._changed({"recover": self._recoverable()})
+
+    # ── 재생 ──────────────────────────────────────────────
+    def _attach_viewer(self, viewer):
+        self._viewer = viewer
+        self._schedule_reload(0)
+
+    def _prepare_black(self):
+        try:
+            self._gap = mediamod.black_clip(self._cache, self._ed.timeline.fps)
+        except OSError:
+            pass
+
+    def _on_view_event(self, e):
+        if e.get("type") == "pos":
+            self.pos = e["t"]
+        elif e.get("type") == "play":
+            self.playing = e["playing"]
+        self._notify(e)
+
+    def _schedule_reload(self, delay=0.15):
+        """편집이 몰아칠 때 매번 다시 넣지 않도록 잠깐 모았다가 한 번에."""
+        if self._reload_timer:
+            self._reload_timer.cancel()
+        self._reload_timer = threading.Timer(delay, self._reload)
+        self._reload_timer.daemon = True
+        self._reload_timer.start()
+
+    def _reload(self):
+        try:
+            if not self._gap:
+                self._prepare_black()
+            p = self._ed.project
+            self._viewer.frame = p.timeline.frame
+            self._viewer.load(p.timeline, p.media_by_id(), {m.id: m.sig for m in p.media}, self._gap,
+                             keep=min(self.pos, p.timeline.end))
+        except Exception as e:      # noqa: BLE001  재생 문제로 편집이 막히지 않게
+            self._notify({"type": "error", "text": f"재생 화면을 새로 고치지 못했습니다: {e}"})
+
+    @safe
+    def play(self, on=None):
+        return {"playing": self._viewer.play(on)}
+
+    @safe
+    def seek(self, t):
+        self.pos = max(0, min(int(t), self._ed.timeline.end))
+        self._viewer.seek(self.pos)
+        return {}
+
+    @safe
+    def step(self, n):
+        self._viewer.step(int(n), self.pos)
+        return {}
+
+    @safe
+    def layout(self, rect, dpr=1.0):
+        host = getattr(self._viewer, "host", None)
+        if host:
+            host.dpr = dpr or 1.0
+            host.place(self._viewer.name, rect)
+        return {}
+
+    def _close(self):
+        self._closed.set()
+        if self._ed.history.dirty:
+            self._autosave_now()            # 저장하지 않고 닫으면 다음에 복구할 수 있게 남긴다
+        else:
+            self._drop_autosaves()
+        try:
+            self._viewer.close()
+        except Exception:       # noqa: BLE001
+            pass

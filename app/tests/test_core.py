@@ -325,6 +325,18 @@ class HistoryTest(unittest.TestCase):
         h.commit("x", "옮기기")
         self.assertIsNone(h.redo())                        # 새로 편집하면 다시 하기는 사라진다
 
+    def test_noop_and_stale_ids_leave_no_undo_step(self):
+        ed = editor()
+        rev = ed.history.rev
+        ed.do("split", t=0)                                   # 경계에서 자르기: 바뀐 것 없음
+        ed.do("move", clip_ids=[vclips(ed.timeline)[0].id], dt=0)
+        self.assertEqual(ed.history.rev, rev)
+        for op, kw in (("move", {"clip_ids": ["없음"], "dt": F}), ("delete_clips", {"clip_ids": ["없음"]}),
+                       ("ripple_delete_clips", {"clip_ids": ["없음"]}), ("split", {"t": F, "clip_ids": ["없음"]})):
+            with self.assertRaises(ops.EditError):
+                ed.do(op, **kw)
+        self.assertEqual(ed.history.rev, rev)
+
     def test_failed_edit_changes_nothing(self):
         ed = editor()
         rev = ed.history.rev

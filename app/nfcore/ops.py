@@ -37,6 +37,13 @@ def _prune(tl):
     return tl if len(keep) == len(tl.seams) else replace(tl, seams=keep)
 
 
+def _need(tl, clip_ids):
+    """고른 클립이 타임라인에 모두 있는지 (화면이 낡은 상태로 부른 경우를 막는다)."""
+    have = {c.id for _, c in tl.clips()}
+    if set(clip_ids) - have:
+        raise EditError("고른 클립을 찾을 수 없습니다. 화면을 새로 고쳐 주세요")
+
+
 def _links(tl, clip_ids):
     """연결된 짝까지 포함한 id 모음."""
     ids = set(clip_ids)
@@ -160,6 +167,7 @@ def split(tl, t, track_ids=None, clip_ids=None, linked=True):
     """
     only = None
     if clip_ids is not None:
+        _need(tl, clip_ids)
         only = _links(tl, clip_ids) if linked else set(clip_ids)
     target = {tr.id for tr in _tracks(tl, track_ids)}
     cut = {c.id for tr, c in tl.clips()
@@ -213,6 +221,7 @@ def delete_range(tl, t0, t1, track_ids=None, ripple=False):
 def delete_clips(tl, clip_ids, ripple=False, linked=True):
     """클립을 지운다 (Delete: 고른 클립과 그 소리만, 빈자리를 남김).
     ripple이면 같은 트랙의 뒤 클립만 당긴다. 화면의 Ctrl+Delete는 ripple_delete_clips를 쓴다."""
+    _need(tl, clip_ids)
     ids = _links(tl, clip_ids) if linked else set(clip_ids)
     out = []
     for tr in tl.tracks:
@@ -269,6 +278,7 @@ def ripple_delete_clips(tl, clip_ids):
     - 잠긴 트랙은 건드리지 않는다.
     - 고른 것이 프레임 경계에 있지 않은 소리 클립이면, 영상·글자 트랙은 건드리지 않고 소리 트랙끼리만 당긴다.
     """
+    _need(tl, clip_ids)
     own = _links(tl, clip_ids)
     for tr, c in tl.clips():
         if c.id in own and tr.lock:
@@ -382,6 +392,7 @@ def trim(tl, clip_id, edge, t, linked=True, ripple=False, media_dur=None):
 
 def move(tl, clip_ids, dt, to_track=None, linked=True):
     """클립을 dt만큼 옮긴다. to_track: {클립 id: 옮겨 갈 트랙 id} (같은 종류 트랙만)."""
+    _need(tl, clip_ids)
     ids = _links(tl, clip_ids) if linked else set(clip_ids)
     to_track = to_track or {}
     moving, rest = [], {}
