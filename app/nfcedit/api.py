@@ -302,6 +302,24 @@ class Api:
             self._ed.history.commit(replace(self._ed.project, timeline=tl), "갈라 끼워 넣기" if split else "타임라인에 넣기")
         return self._changed()
 
+    @safe
+    def remove_media(self, media_ids):
+        """미디어 목록에서 지운다. 타임라인에서 쓰는 클립도 함께 지운다 (빈자리를 남김). 되돌리기 한 단계."""
+        ids = set(media_ids)
+        with self._lock:
+            p = self._ed.project
+            tl = p.timeline
+            used = [c.id for _, c in tl.clips() if c.media in ids]
+            if used:
+                tl = ops.delete_clips(tl, used, ripple=False, linked=False)
+            media = tuple(m for m in p.media if m.id not in ids)
+            if len(media) == len(p.media):
+                raise ValueError("지울 미디어를 찾을 수 없습니다")
+            self._ed.history.commit(replace(p, media=media, timeline=tl),
+                                    f"미디어 지우기 {len(p.media) - len(media)}개" + (f" (클립 {len(used)}개 포함)" if used else ""))
+        self.media_rev += 1
+        return self._changed()
+
     @staticmethod
     def _edge_near(tl, t):
         """클립 한가운데에 떨어뜨리면 가까운 클립 경계로 옮긴다 (클립이 둘로 갈라지지 않게)."""

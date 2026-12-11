@@ -107,6 +107,16 @@ def add_track(tl, kind, name="", track_id=None):
     return replace(tl, tracks=tl.tracks + (tr,))
 
 
+def remove_track(tl, track_id):
+    """트랙을 그 안의 클립과 함께 지운다. 영상·소리 트랙은 종류마다 하나는 남긴다."""
+    tr = tl.track(track_id)
+    if tr.kind in ("video", "audio") and sum(t.kind == tr.kind for t in tl.tracks) <= 1:
+        raise EditError(f"{'영상' if tr.kind == 'video' else '소리'} 트랙은 하나는 남겨 두어야 합니다")
+    if tr.lock:
+        raise EditError("잠긴 트랙입니다. 자물쇠를 풀고 지워 주세요")
+    return _set_tracks(tl, [t for t in tl.tracks if t.id != track_id])
+
+
 def set_track(tl, track_id, **flags):
     """mute, lock, hide, name 바꾸기."""
     return replace(tl, tracks=tuple(replace(t, **flags) if t.id == track_id else t for t in tl.tracks))
@@ -590,7 +600,7 @@ def set_markers(tl, markers):
 
 # 이름으로 부를 수 있는 동작들 (화면, 진단 제안, 단축키가 함께 쓴다)
 OPS = {
-    "add_track": add_track, "set_track": set_track,
+    "add_track": add_track, "set_track": set_track, "remove_track": remove_track,
     "place": place, "append_media": append_media, "insert": insert,
     "split": split, "delete_range": delete_range, "delete_clips": delete_clips,
     "ripple_delete_clips": ripple_delete_clips,
@@ -601,7 +611,7 @@ OPS = {
 
 # 되돌리기 목록에 보일 이름
 LABELS = {
-    "add_track": "트랙 추가", "set_track": "트랙 설정", "place": "놓기", "append_media": "영상 추가",
+    "add_track": "트랙 추가", "set_track": "트랙 설정", "remove_track": "트랙 지우기", "place": "놓기", "append_media": "영상 추가",
     "insert": "끼워 넣기", "split": "자르기", "delete_range": "구간 지우기", "delete_clips": "지우기", "ripple_delete_clips": "지우고 당겨 붙이기",
     "trim": "다듬기", "move": "옮기기", "drop_clips": "옮기기", "set_clip": "클립 설정", "set_fx": "효과", "del_fx": "효과 지우기",
     "unlink": "연결 풀기", "silence": "무음으로", "set_seam": "이음매 처리", "set_markers": "표시",

@@ -257,6 +257,44 @@ with sync_playwright() as p:
     pos = st(page)["pos"]
     check("Space: 재생하면 재생 위치가 움직임", 15 <= pos <= 40, f"{pos}프레임")
 
+    # 트랙 추가·지우기
+    page.locator("#addA").click()
+    page.wait_for_function("window.__nfcState.v.tracks.length === 3")
+    page.locator('.thead').last.hover()
+    page.locator('.thead').last.locator('button.del').click()
+    page.wait_for_function("window.__nfcState.v.tracks.length === 2")
+    check("빈 트랙 지우기", True)
+    page.locator('.thead[data-tid="a1"]').hover()
+    page.locator('.thead[data-tid="a1"] button.del').click()
+    time.sleep(0.4)
+    check("마지막 소리 트랙은 지우지 않음", len(page.evaluate("window.__nfcState.v.tracks")) == 2 and page.locator(".toast.err").count() >= 1)
+
+    # 미디어 지우기 (쓰는 클립이 있으면 묻고 함께 지움)
+    n_media = page.evaluate("window.__nfcState.v.media.length")
+    first = page.locator(".mitem").first
+    first.click()
+    if "on" not in (first.get_attribute("class") or ""):
+        first.click()                                   # 이미 골라져 있었으면 다시 고르기
+    page.keyboard.press("Delete")
+    page.wait_for_selector("#modal:not([hidden])")
+    page.screenshot(path=f"{OUT}/09_remove_media.png")
+    page.locator("#mBtns button.primary").click()
+    page.wait_for_function(f"window.__nfcState.v.media.length === {n_media - 1}")
+    check("미디어 지우기: 묻고 함께 지움", True)
+    page.keyboard.press("Control+z")
+    page.wait_for_function(f"window.__nfcState.v.media.length === {n_media}")
+    check("미디어 지우기 되돌리기", True)
+
+    # 재생 위치 손잡이
+    hb = page.locator(".phHead").bounding_box()
+    check("재생 위치 손잡이가 커짐", hb["width"] >= 22 and hb["height"] >= 24, str(hb))
+    page.mouse.move(hb["x"] + hb["width"] / 2, hb["y"] + 10)
+    page.mouse.down()
+    page.mouse.move(hb["x"] + hb["width"] / 2 + 120, hb["y"] + 10, steps=6)
+    page.mouse.up()
+    time.sleep(0.3)
+    check("손잡이 끌어 재생 위치 옮기기", st(page)["pos"] > 0, str(st(page)["pos"]))
+
     check("화면 스크립트 오류 없음", not errors, "; ".join(errors))
     page.screenshot(path=f"{OUT}/08_final.png")
     b.close()

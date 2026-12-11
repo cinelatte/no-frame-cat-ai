@@ -221,6 +221,18 @@ class OpsTest(unittest.TestCase):
         self.assertEqual(tl.end // F, 240)                                 # C가 있던 자리는 비고 끝이 당겨짐
         ops.check(tl)
 
+    def test_remove_track(self):
+        tl0 = ops.add_track(editor().timeline, "audio", track_id="a2")
+        tl0 = ops.place(tl0, "a2", Clip("bgm", 0, 100 * F, media="m9"))
+        tl = ops.remove_track(tl0, "a2")
+        self.assertEqual([t.id for t in tl.tracks], ["v1", "a1"])
+        with self.assertRaises(ops.EditError):
+            ops.remove_track(tl, "a1")                         # 소리 트랙 하나는 남긴다
+        with self.assertRaises(ops.EditError):
+            ops.remove_track(tl, "v1")
+        with self.assertRaises(ops.EditError):
+            ops.remove_track(ops.set_track(tl0, "a2", lock=True), "a2")
+
     def test_silence_keeps_clip_whole(self):
         tl0 = editor().timeline
         tl = ops.silence(tl0, 100 * F, 130 * F)

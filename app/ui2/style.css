@@ -64,6 +64,10 @@ kbd { font: 10px ui-monospace, Consolas, monospace; padding: 1px 4px; border: 1p
 .mitem .th { aspect-ratio: 16/9; background: #000 center/cover no-repeat; position: relative; }
 .mitem .th .badge { position: absolute; right: 3px; bottom: 3px; font-size: 10px; padding: 0 4px; border-radius: 3px; background: rgba(0,0,0,.65); color: #fff; }
 .mitem .th .warn { position: absolute; left: 3px; top: 3px; font-size: 10px; padding: 0 4px; border-radius: 3px; background: var(--accent); color: #fff; }
+.mitem .x { position: absolute; right: 3px; top: 3px; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%;
+  background: rgba(0,0,0,.65); color: #fff; font-size: 12px; line-height: 20px; visibility: hidden; }
+.mitem:hover .x { visibility: visible; }
+.mitem .x:hover { background: var(--accent); }
 .mitem .nm { font-size: 11px; padding: 3px 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .poolEmpty { position: absolute; inset: 46px 10px 10px; border: 2px dashed var(--line2); border-radius: 8px; display: grid; place-items: center; text-align: center; line-height: 1.7; color: var(--mute); cursor: pointer; font-size: 12px; }
 .poolEmpty:hover { border-color: var(--accent); color: var(--text); }
@@ -123,11 +127,14 @@ h4 { margin: 0; font-size: 12px; color: var(--mute); font-weight: 600; }
 .thead .tn { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .thead button { width: 22px; height: 22px; padding: 0; font-size: 11px; border-color: transparent; color: var(--mute); }
 .thead button.on { color: var(--accent); border-color: var(--line2); }
+.thead button.del { visibility: hidden; }
+.thead:hover button.del { visibility: visible; }
+.thead button.del:hover { color: var(--accent); }
 .addTrack { display: flex; gap: 4px; padding: 6px; border-top: 1px solid var(--line); }
 .addTrack button { flex: 1; white-space: nowrap; padding: 0 4px; }
 #scroller { flex: 1; overflow: auto; position: relative; min-width: 0; }
 #content { position: relative; min-height: 100%; }
-#ruler { position: sticky; top: 0; height: 26px; background: var(--panel); border-bottom: 1px solid var(--line); z-index: 4; cursor: text; }
+#ruler { position: sticky; top: 0; height: 26px; background: var(--panel); border-bottom: 1px solid var(--line); z-index: 4; cursor: pointer; }
 .tick { position: absolute; bottom: 0; width: 1px; background: var(--line2); }
 .tick.big { height: 10px; } .tick.small { height: 5px; }
 .tlabel { position: absolute; top: 2px; font: 10px ui-monospace, Consolas, monospace; color: var(--mute); transform: translateX(3px); white-space: nowrap; }
@@ -161,7 +168,11 @@ h4 { margin: 0; font-size: 12px; color: var(--mute); font-weight: 600; }
 #range .rh.l { left: -4px; } #range .rh.r { right: -4px; }
 #rangeLabel { position: sticky; top: 30px; display: inline-block; margin: 4px; padding: 2px 7px; border-radius: 5px; font-size: 11px; background: var(--popup); border: 1px solid var(--line2); white-space: nowrap; pointer-events: none; }
 #playhead { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px solid var(--accent); z-index: 5; pointer-events: none; }
-.phHead { position: sticky; top: 0; margin-left: -7px; width: 12px; height: 14px; background: var(--accent); clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%); pointer-events: auto; cursor: ew-resize; }
+.phHead { position: sticky; top: 0; margin-left: -13px; width: 24px; height: 26px; pointer-events: auto; cursor: grab; }
+.phHead::before { content: ""; position: absolute; left: 3px; top: 1px; width: 18px; height: 22px; background: var(--accent);
+  clip-path: polygon(0 0, 100% 0, 100% 62%, 50% 100%, 0 62%); border-radius: 3px; }
+.phHead:hover::before { filter: brightness(1.15); }
+body.scrubbing, body.scrubbing * { cursor: grabbing !important; }
 .marquee { position: absolute; border: 1px solid var(--sel); background: rgba(255,209,102,.10); z-index: 7; pointer-events: none; }
 .clip canvas.wave { position: absolute; left: 0; top: 14px; bottom: 2px; width: 100%; height: calc(100% - 16px); pointer-events: none; }
 .snapline { position: absolute; top: 26px; bottom: 0; width: 0; border-left: 1px dashed var(--sel); z-index: 6; pointer-events: none; }

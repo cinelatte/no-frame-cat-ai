@@ -21,7 +21,7 @@ const S = {
   v: null, settings: {}, keys: {}, thumbs: {}, mediaRev: -1, recover: [],
   sel: new Set(), range: null, pos: 0, playing: false,
   pps: 60, snap: true, drag: null, busy: 0, modal: false, scrub: false,
-  poolSel: null, waves: {}, jobsBusy: false, cat: null,
+  poolSel: null, waves: {}, jobsBusy: false, cat: null, focus: "timeline",
 };
 const LANE_H = { video: 64, audio: 46, text: 34 };
 const SNAP_PX = 8;
@@ -124,7 +124,8 @@ function renderPool() {
     const fps = m.fps ? `${Math.round(m.fps[0] / m.fps[1] * 100) / 100}fps` : "소리";
     const big = m.size && m.size[1] >= 2000 ? "4K · " : "";
     return `<div class="mitem${S.poolSel === m.id ? " on" : ""}" draggable="true" data-mid="${m.id}" title="${esc(m.path)}\n${big}${fps} · ${secsText(m.dur)}\n누르면 고르기 (N: 재생 위치에 갈라 끼우기) · 두 번 누르면 타임라인 끝에 붙이기\n끌어다 놓기: 가까운 경계에 · Ctrl을 누른 채 놓으면 그 자리에서 갈라 끼우기">
-      <div class="th" style="${th ? `background-image:url('${th}')` : ""}">${m.missing ? '<span class="warn">파일 없음</span>' : ""}<span class="badge">${big}${tc(m.dur)}</span></div>
+      <div class="th" style="${th ? `background-image:url('${th}')` : ""}">${m.missing ? '<span class="warn">파일 없음</span>' : ""}<span class="badge">${big}${tc(m.dur)}</span>
+      <button class="x" data-del="${m.id}" title="미디어 목록에서 지우기 (Delete)">✕</button></div>
       <div class="nm">${esc(m.name)}</div></div>`;
   }).join("");
 }
@@ -147,7 +148,8 @@ function renderTimeline() {
     return `<div class="thead" style="height:${LANE_H[tr.kind]}px" data-tid="${tr.id}">
       <span class="tn" title="${esc(tr.name)}">${esc(tr.name)}</span>
       <button data-tact="${tr.kind === "audio" ? "mute" : "hide"}" class="${eyeOn ? "on" : ""}" title="${tr.kind === "audio" ? "소리 끄기" : "화면에서 숨기기"}">${eye}</button>
-      <button data-tact="lock" class="${tr.lock ? "on" : ""}" title="잠그기 (잠근 트랙은 편집해도 바뀌지 않습니다)">${tr.lock ? "🔒" : "🔓"}</button></div>`;
+      <button data-tact="lock" class="${tr.lock ? "on" : ""}" title="잠그기 (잠근 트랙은 편집해도 바뀌지 않습니다)">${tr.lock ? "🔒" : "🔓"}</button>
+      <button data-tact="remove" class="del" title="트랙 지우기">✕</button></div>`;
   }).join("");
   // 트랙
   const sel = S.sel, part = partners(sel);
@@ -443,6 +445,7 @@ const CMD = {
   split() { const kw = { t: S.pos }; if (S.sel.size) kw.clip_ids = selIds(); doOp("split", kw); },
   split_all() { doOp("split", { t: S.pos }); },
   delete() {
+    if (S.focus === "pool") { if (S.poolSel) return removeMedia(S.poolSel); return; }
     if (S.range) { const r = S.range; S.range = null; return doOp("delete_range", { t0: r.t0, t1: r.t1 }); }
     if (S.sel.size) return doOp("delete_clips", { clip_ids: selIds() });
     needSomething();
@@ -515,7 +518,7 @@ document.addEventListener("keydown", e => {
   const cmd = name === "Ctrl+Shift+S" ? "split_all" : (S.keys[name] || EXTRA_KEYS[name]);
   if (cmd && CMD[cmd]) {
     e.preventDefault();
-    if (!hasClips() && !["import", "open", "new", "undo", "redo", "save", "insert_media"].includes(cmd)) return;
+    if (!hasClips() && !["import", "open", "new", "undo", "redo", "save", "insert_media"].includes(cmd) && !(cmd === "delete" && S.focus === "pool")) return;
     CMD[cmd]();
   }
 });
@@ -740,7 +743,7 @@ window.addEventListener("pointerup", async e => {
     if (!d.moved || (S.range && S.range.t1 <= S.range.t0)) S.range = null;
     renderRange(); renderInspector();
   } else if (d.type === "rangeEdge") renderInspector();
-  else if (d.type === "scrub") { S.scrub = false; seek(S.pos, true); }
+  else if (d.type === "scrub") { S.scrub = false; document.body.classList.remove("scrubbing"); seek(S.pos, true); }
 });
 
 // 눈금자 · 재생 위치 끌기
@@ -755,6 +758,7 @@ function startScrub(e) {
     renderTimeline(); return;
   }
   S.scrub = true; S.drag = { type: "scrub", x0: e.clientX, moved: true };
+  document.body.classList.add("scrubbing");
   seek(tAt(e.clientX));
 }
 $("ruler").addEventListener("pointerdown", startScrub);
@@ -772,13 +776,39 @@ $("range").addEventListener("pointerdown", e => {
 
 // 트랙 머리
 $("headList").addEventListener("click", e => {
+  e.stopPropagation();
   const b = e.target.closest("button"); if (!b) return;
   const tid = b.closest(".thead").dataset.tid, tr = S.v.tracks.find(t => t.id === tid);
   const act = b.dataset.tact;
+  if (act === "remove") return removeTrack(tr);
   doOp("set_track", { track_id: tid, [act]: !tr[act] });
 });
 $("addV").onclick = () => doOp("add_track", { kind: "video" });
 $("addA").onclick = () => doOp("add_track", { kind: "audio" });
+
+async function removeTrack(tr) {
+  const kind = tr.kind;
+  if ((kind === "video" || kind === "audio") && S.v.tracks.filter(t => t.kind === kind).length <= 1)
+    return toast(`${kind === "video" ? "영상" : "소리"} 트랙은 하나는 남겨 두어야 합니다`, { err: true });
+  if (tr.lock) return toast("잠긴 트랙입니다. 자물쇠를 풀고 지워 주세요", { err: true });
+  if (tr.clips.length) {
+    const a = await ask(`<b>'${esc(tr.name)}' 트랙을 지울까요?</b><br>이 트랙의 클립 ${tr.clips.length}개도 함께 지워집니다. (Ctrl+Z로 되돌릴 수 있습니다)`,
+      [["취소", false], ["트랙 지우기", true, "primary"]]);
+    if (!a) return;
+  }
+  doOp("remove_track", { track_id: tr.id });
+}
+async function removeMedia(mid) {
+  const m = mediaOf(mid); if (!m) return;
+  const used = allClips().filter(([, c]) => c.media === mid).length;
+  if (used) {
+    const a = await ask(`<b>'${esc(m.name)}'을(를) 미디어 목록에서 지울까요?</b><br>타임라인에서 쓰고 있는 클립 ${used}개도 함께 지워집니다 (빈자리를 남김). Ctrl+Z로 되돌릴 수 있습니다.`,
+      [["취소", false], ["함께 지우기", true, "primary"]]);
+    if (!a) return;
+  }
+  if (S.poolSel === mid) S.poolSel = null;
+  api.remove_media([mid]).then(r => { apply(r); if (r.ok) status("미디어를 지웠습니다"); });
+}
 
 // 미디어 목록: 끌어서 타임라인에 넣기
 $("poolList").addEventListener("dragstart", e => {
@@ -791,6 +821,8 @@ $("poolList").addEventListener("dblclick", e => {
   api.add_to_timeline([it.dataset.mid], null).then(apply);
 });
 $("poolList").addEventListener("click", e => {
+  const x = e.target.closest("[data-del]");
+  if (x) { e.stopPropagation(); removeMedia(x.dataset.del); return; }
   const w = e.target.closest(".warn");
   if (w) { api.relink(w.closest(".mitem").dataset.mid).then(apply); return; }
   const it = e.target.closest(".mitem"); if (!it) return;
@@ -845,6 +877,8 @@ document.addEventListener("click", e => {
   const dc = e.target.closest("[data-discard]");
   if (dc) { api.recover(dc.dataset.discard, false).then(r => { apply(r); renderWelcome(); }); }
 });
+$("pool").addEventListener("pointerdown", () => { S.focus = "pool"; }, true);
+$("timeline").addEventListener("pointerdown", () => { S.focus = "timeline"; }, true);
 $("bImport").onclick = importMedia;
 $("poolEmpty").onclick = importMedia;
 $("tlEmpty").onclick = importMedia;
