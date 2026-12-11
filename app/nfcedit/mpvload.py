@@ -41,6 +41,38 @@ def _sha256(path):
     return h.hexdigest()
 
 
+def _tar():
+    """Windows에 들어 있는 tar(bsdtar)는 7z를 풀 수 있다 (Git 등의 다른 tar는 못 풀어서 System32 것을 쓴다)."""
+    if os.name == "nt":
+        exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "tar.exe")
+        if os.path.exists(exe):
+            return exe
+    return shutil.which("bsdtar") or "tar"
+
+
+def _untar(arc, dest):
+    """압축 파일에서 libmpv-2.dll만 꺼낸다. 이름을 못 찾으면 전부 풀어서 찾는다.
+    (이 판의 7z는 BCJ2 방식이라 py7zr로는 풀 수 없다 — 사용자 PC에서 확인)"""
+    import subprocess
+    kw = {"creationflags": 0x08000000} if os.name == "nt" else {}
+    r = subprocess.run([_tar(), "-xf", arc, "-C", dest, DLL], capture_output=True, **kw)
+    if r.returncode:
+        subprocess.run([_tar(), "-xf", arc, "-C", dest], capture_output=True, **kw)
+
+
+def _expected_size(arc):
+    """압축 목록에 적힌 libmpv-2.dll 크기 (목록만 읽으므로 py7zr로도 된다). 모르면 0."""
+    try:
+        import py7zr
+        with py7zr.SevenZipFile(arc) as z:
+            for i in z.list():
+                if i.filename.lower().endswith(DLL):
+                    return int(i.uncompressed)
+    except Exception:       # noqa: BLE001
+        pass
+    return 0
+
+
 def is_ready(folder):
     dll, mark = os.path.join(folder, DLL), os.path.join(folder, DLL[:-4] + ".ok")
     try:
@@ -81,19 +113,16 @@ def ensure(folder, say=lambda s: None, url=MPV_URL, sha=MPV_SHA256, force=False)
             raise RuntimeError("내려받은 재생 엔진 파일이 예상과 다릅니다.")
         os.replace(part, arc)
     say("재생 엔진 준비 중…")
-    import py7zr
     tmp = os.path.join(folder, "_extract")
     _remove(tmp)
-    with py7zr.SevenZipFile(arc) as z:
-        info = [i for i in z.list() if i.filename.lower().endswith(DLL)]
-        if not info:
-            raise RuntimeError("재생 엔진 압축 파일에 libmpv-2.dll이 없습니다.")
-        want = info[0].uncompressed
-        z.extract(tmp, targets=[info[0].filename])
+    os.makedirs(tmp)
+    want = _expected_size(arc)
+    _untar(arc, tmp)
     got = next((os.path.join(b, DLL) for b, _, fs in os.walk(tmp) if DLL in fs), None)
-    if not got or os.path.getsize(got) != want:
+    if not got or (want and os.path.getsize(got) != want):
         _remove(tmp)
         raise RuntimeError("재생 엔진 압축을 제대로 풀지 못했습니다.")
+    want = want or os.path.getsize(got)
     os.replace(got, dll)
     with open(mark, "w", encoding="utf-8") as f:
         f.write(str(want))
