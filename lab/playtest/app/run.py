@@ -54,7 +54,10 @@ IS_WIN = os.name == "nt"
 
 def ensure_libmpv(say):
     dll = os.path.join(MPV_DIR, "libmpv-2.dll")
-    if not IS_WIN or os.path.exists(dll):
+    if not IS_WIN:
+        return
+    if os.path.exists(dll):
+        _remove_later(os.path.join(MPV_DIR, "download.7z"))     # 지난번에 못 지운 것
         return
     os.makedirs(MPV_DIR, exist_ok=True)
     arc = os.path.join(MPV_DIR, "download.7z")
@@ -90,7 +93,19 @@ def ensure_libmpv(say):
         subprocess.run(["tar", "-xf", arc, "-C", MPV_DIR, "libmpv-2.dll"], capture_output=True)
         if not os.path.exists(dll):
             raise RuntimeError(f"재생 엔진 압축을 풀지 못했습니다: {e}")
-    os.remove(arc)
+    _remove_later(arc)
+
+
+def _remove_later(path):
+    """내려받은 압축 파일 지우기. 백신 검사 등으로 잠겨 있으면 잠시 기다리고, 그래도 안 되면 다음 실행 때 지운다."""
+    for _ in range(10):
+        try:
+            os.remove(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            time.sleep(0.5)
 
 
 def load_mpv():
