@@ -133,7 +133,8 @@ class MpvViewer(_Base):
             vpath = os.path.join(self.cache_dir, f"timeline_{self.name}_{self._n % 4}.edl")
             with open(vpath, "w", encoding="utf-8", newline="\n") as f:
                 f.write(video)
-            opts = {}
+            # 처음 장면이 잠깐 보였다가 넘어가지 않게, 돌아갈 자리에서 바로 열기 (정확한 자리로)
+            opts = {"start": f"{self._target(keep or 0):.6f}", "hr_seek": "yes"}
             if audio:
                 apath = os.path.join(self.cache_dir, f"audio_{self.name}_{self._n % 4}.edl")
                 with open(apath, "w", encoding="utf-8", newline="\n") as f:
@@ -151,16 +152,44 @@ class MpvViewer(_Base):
                     self.p.aid = ext[0]["id"]
             self.log.info("재생 목록 넣음 %.2f초 걸림, 영상 %sx%s, 디코딩 %s, 섞은 소리 %s", time.perf_counter() - t0,
                           self.p.width, self.p.height, self.p.hwdec_current, "예" if audio else "아니오")
-            self.seek(keep or 0)
+            self._audio = audio
+            self.notify({"type": "pos", "t": self.snap(keep or 0)})
             if playing:
                 self.p.pause = False
+
+    def set_audio(self, audio):
+        """영상은 그대로 두고 소리만 바꾼다 (화면을 다시 불러오지 않음). audio: 섞은 소리 EDL 글, 없으면 영상 속 소리."""
+        with self.lock:
+            if not self._loaded:
+                return False
+            old = [t["id"] for t in (self.p.track_list or []) if t.get("type") == "audio" and t.get("external")]
+            if audio:
+                self._n += 1
+                apath = os.path.join(self.cache_dir, f"audio_{self.name}_{self._n % 4}.edl")
+                with open(apath, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(audio)
+                self.p.command("audio-add", apath, "select")
+            else:
+                inner = [t["id"] for t in (self.p.track_list or []) if t.get("type") == "audio" and not t.get("external")]
+                if inner:
+                    self.p.aid = inner[0]
+            for tid in old:
+                try:
+                    self.p.command("audio-remove", tid)
+                except Exception:      # noqa: BLE001  이미 없는 트랙
+                    pass
+            self._audio = audio
+            self.log.info("소리만 바꿈: 섞은 소리 %s", "예" if audio else "아니오")
+            return True
+
+    def _target(self, t):
+        return max(0.0, (self.snap(t) - self.frame / 4) / TPS)   # 목표 프레임 시작보다 조금 앞 (재생 시험 결과)
 
     def seek(self, t):
         if not self._loaded:
             return
         t = self.snap(t)
-        target = max(0.0, (t - self.frame / 4) / TPS)     # 목표 프레임 시작보다 조금 앞 (재생 시험 결과)
-        self.p.command_async("seek", f"{target:.6f}", "absolute+exact")
+        self.p.command_async("seek", f"{self._target(t):.6f}", "absolute+exact")
         self.notify({"type": "pos", "t": t})
 
     def step(self, n, at):
@@ -200,6 +229,9 @@ class NullViewer(_Base):
     def load(self, end, video, audio=None, keep=None):
         self.end = end
         self.t = self.snap(keep or 0)
+
+    def set_audio(self, audio):
+        return True
 
     def seek(self, t):
         self.t = self.snap(t)

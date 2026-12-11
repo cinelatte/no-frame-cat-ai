@@ -15,14 +15,14 @@
   var LINES = { red: { dark: '#EE2B3F', light: '#EE2B3F' },      /* 받은 빨간 선 파일 그대로 */
                 white: { dark: '#e9e9ec', light: '#5a5d66' } };   /* 받은 흰 선 파일 그대로 */
   var FILL = { dark: '#1b1c20', light: '#ffffff' };
-  var BIG_EVERY = 60000, ORDER = ['wash', 'mask', 'knead', 'tilt', 'frown', 'wave'];
+  var BIG_EVERY = 30000, VB = [66, 40, 168, 168], ORDER = ['wash', 'mask', 'knead', 'tilt', 'frown', 'wave'];
   var REST_L = 'translate(124px,190px)', REST_R = 'translate(176px,190px)';
   var all = [];
 
   function svgMarkup(){
     var F = 'style="fill:var(--nc-fill)"';
     var paw = function(c, rest){ return '<g class="' + c + '" style="transform:' + rest + '"><path class="aO" d="M-3 0 L3 0" stroke-width="27.6"/><path class="aI" d="M-3 0 L3 0" style="stroke:var(--nc-fill)" stroke-width="20"/></g>'; };
-    return '<svg viewBox="56 28 188 188" width="100%" height="100%" role="img" aria-label="NO FRAME CAT" style="display:block;overflow:visible">' +
+    return '<svg viewBox="' + VB.join(' ') + '" width="100%" height="100%" role="img" aria-label="NO FRAME CAT" style="display:block;overflow:visible">' +
       '<g fill="none" style="stroke:var(--nc-line)" stroke-linecap="round" stroke-linejoin="round" stroke-width="3.8">' +
       '<g class="face" style="transform-origin:150px 188px">' +
         '<path class="earL" style="transform-origin:96px 84px" d="M86 96 L80 44 L130 62"/>' +
@@ -58,11 +58,11 @@
     this.busyMode = !!opt.busy;
     this.start();
   }
-  /* keep lines at least ~1.25 screen pixels when the icon is drawn small (e.g. 40px on a 100% display);
-     at larger sizes / high-DPI screens the lines stay exactly as thin as the homepage drawing */
+  /* 편집기 윗막대처럼 작게 그릴 때 선이 화면에서 약 1.9픽셀은 되게 굵힌다 (얇으면 깨져 보임).
+     크게 그리거나 고해상도 화면에서는 원래 굵기 그대로 */
   Cat.prototype.fitLines = function(){
     var w = this.el.getBoundingClientRect().width || 40, dpr = window.devicePixelRatio || 1;
-    var k = Math.max(1, Math.min(1.8, 1.25 / (3.8 * w * dpr / 188)));
+    var k = Math.max(1, Math.min(2.2, 1.9 / (3.8 * w * dpr / VB[2])));
     if (this._k === k) return; this._k = k;
     [].forEach.call(this.el.querySelectorAll('[stroke-width]'), function(n){
       if (!n.hasAttribute('data-sw')) n.setAttribute('data-sw', n.getAttribute('stroke-width'));

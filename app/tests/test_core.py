@@ -221,6 +221,21 @@ class OpsTest(unittest.TestCase):
         self.assertEqual(tl.end // F, 240)                                 # C가 있던 자리는 비고 끝이 당겨짐
         ops.check(tl)
 
+    def test_split_keeps_playlist(self):
+        """나누기만 하면 재생 목록과 소리 배치가 그대로 (화면을 다시 불러오지 않아 깜박이지 않음)."""
+        ed = editor(1)
+        tl = ed.timeline
+        self.assertEqual(len(vclips(tl)), 1)
+        self.assertTrue(resolve.audio_layout(tl))
+        path = lambda g: "/x/" + g.ref
+        before = (resolve.mpv_edl(resolve.video_segments(tl), path, "/gap"), resolve.audio_layout(tl))
+        cut = ops.split(tl, 50 * F)
+        self.assertEqual(len(vclips(cut)), 2)
+        after = (resolve.mpv_edl(resolve.video_segments(cut), path, "/gap"), resolve.audio_layout(cut))
+        self.assertEqual(before, after)
+        moved = ops.ripple_delete_clips(cut, [vclips(cut)[0].id]) if hasattr(ops, "ripple_delete_clips") else cut
+        self.assertNotEqual(resolve.mpv_edl(resolve.video_segments(moved), path, "/gap"), before[0])
+
     def test_remove_track(self):
         tl0 = ops.add_track(editor().timeline, "audio", track_id="a2")
         tl0 = ops.place(tl0, "a2", Clip("bgm", 0, 100 * F, media="m9"))

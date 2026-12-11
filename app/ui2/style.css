@@ -48,7 +48,7 @@ kbd { font: 10px ui-monospace, Consolas, monospace; padding: 1px 4px; border: 1p
 .sep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
 
 /* 노캣 로고 (nocat-icon.js가 그림과 움직임을 맡는다) */
-.logo { width: 40px; height: 40px; flex: none; --nc-bg: var(--bar); }
+.logo { width: 48px; height: 48px; flex: none; --nc-bg: var(--bar); }
 
 /* 가운데 */
 #mid { display: grid; grid-template-columns: 220px minmax(320px, 1fr) 280px; min-height: 0; }

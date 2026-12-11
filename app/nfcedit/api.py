@@ -502,7 +502,9 @@ class Api:
             key = (video, audio)
             if key == self._last_load:
                 return
-            self._last_load = key
+            last, self._last_load = self._last_load, key
+            if last and last[0] == video and self._viewer.set_audio(audio):
+                return                  # 소리만 달라짐: 화면은 그대로 두고 소리만 바꾼다 (깜박임 없음)
             self._viewer.frame = tl.frame
             self._viewer.load(tl.end, video, audio, keep=min(self.pos, tl.end))
         except Exception as e:      # noqa: BLE001  재생 문제로 편집이 막히지 않게

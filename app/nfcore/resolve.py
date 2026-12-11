@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import CORE_VERSION
 from .time import secs
@@ -128,10 +128,18 @@ def mpv_edl(segs, path_of, gap_path):
     """재생기(mpv)에 넘길 재생 목록. path_of(조각) → 틀 파일 경로."""
     def q(p):
         return f"%{len(p.encode('utf-8'))}%{p}"
-    lines = ["# mpv EDL v0"]
+    rows = []                     # [경로, 원본 시작, 길이] — 같은 파일이 끊김 없이 이어지면 한 줄로 합친다
     for g in segs:
-        p = gap_path if g.kind == "gap" else path_of(g)
-        lines.append(f"{q(p)},{secs(g.src_in):.6f},{secs(g.dur):.6f}")
+        if g.kind == "gap":
+            rows.append([gap_path, g.src_in, g.dur, True])
+            continue
+        p = path_of(g)
+        last = rows[-1] if rows else None
+        if last and not last[3] and last[0] == p and last[1] + last[2] == g.src_in:
+            last[2] += g.dur          # 나누기만 한 자리: 재생 목록이 그대로라 화면을 다시 불러오지 않는다
+        else:
+            rows.append([p, g.src_in, g.dur, False])
+    lines = ["# mpv EDL v0"] + [f"{q(p)},{secs(a):.6f},{secs(d):.6f}" for p, a, d, _ in rows]
     return "\n".join(lines) + "\n"
 
 
@@ -157,7 +165,13 @@ def audio_layout(tl):
             if c.mute or c.kind != "media":
                 continue
             fx = tuple((x.kind, json.dumps(x.p, sort_keys=True)) for x in c.fx if x.on)
-            out.append(ASeg(t.id, c.media, c.start, c.dur, c.src_in, fx))
+            seg = ASeg(t.id, c.media, c.start, c.dur, c.src_in, fx)
+            last = out[-1] if out else None
+            if (last and last.track == seg.track and last.media == seg.media and last.fx == seg.fx
+                    and last.start + last.dur == seg.start and last.src_in + last.dur == seg.src_in):
+                out[-1] = replace(last, dur=last.dur + seg.dur)     # 나누기만 한 자리는 한 조각으로 (섞은 소리를 다시 만들지 않게)
+            else:
+                out.append(seg)
     return out
 
 
