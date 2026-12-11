@@ -118,21 +118,91 @@ with sync_playwright() as p:
     s = st(page)
     check("끌어 옮기기 + 자석: 빈자리 없이 붙음", s["clips"][0][1][1][1] == s["clips"][0][1][0][1] + s["clips"][0][1][0][2], str(s["clips"][0][1][:2]))
 
-    # 빈 곳 끌어 구간 고르기 → Shift+S 무음
-    lane = page.locator('.lane[data-kind="audio"]').bounding_box()
-    endx = page.locator(".clip.a").last.bounding_box()
-    y = lane["y"] + lane["height"] / 2
-    page.mouse.move(endx["x"] + endx["width"] + 40, y)
+    # 빈 곳 끌어 여러 클립 묶어 고르기 → 함께 옮기기
+    page.keyboard.press("Shift+Z")
+    time.sleep(0.3)
+    pps = page.evaluate("window.__nfcState.pps")
+    s = st(page)
+    lane = page.locator('.lane[data-kind="video"]').bounding_box()
+    alane = page.locator('.lane[data-kind="audio"]').bounding_box()
+    c2 = clip_box(page, s["clips"][0][1][1][0])
+    page.mouse.move(c2["x"] + 5, alane["y"] + alane["height"] + 30)       # 소리 트랙 아래 빈 곳에서
     page.mouse.down()
-    page.mouse.move(endx["x"] + endx["width"] - pps * 2, y, steps=6)
+    page.mouse.move(page.viewport_size["width"] - 40, lane["y"] + 10, steps=8)
+    page.screenshot(path=f"{OUT}/05_box.png")
     page.mouse.up()
     s = st(page)
-    check("빈 곳 끌기: 구간 고르기", s["range"] is not None and s["range"][1] - s["range"][0] > 24, str(s["range"]))
-    page.screenshot(path=f"{OUT}/05_range.png")
+    check("빈 곳 끌기: 여러 클립 묶어 고르기", len(s["sel"]) >= 4, f"{len(s['sel'])}개")
+    before = [c[1] for c in s["clips"][0][1]]
+    tb = clip_box(page, s["clips"][0][1][-1][0])                          # 가장자리(길이 조절)가 아닌 가운데를 잡는다
+    page.mouse.move(tb["x"] + tb["width"] / 2, tb["y"] + 12)
+    page.mouse.down()
+    page.mouse.move(tb["x"] + tb["width"] / 2 + pps * 1.0, tb["y"] + 12, steps=8)
+    page.mouse.up()
+    time.sleep(0.4)
+    after = [c[1] for c in st(page)["clips"][0][1]]
+    moved = [b - a for a, b in zip(before, after)]
+    check("묶어 고른 클립 함께 옮기기", moved[0] == 0 and len(set(moved[1:])) == 1 and moved[1] > 0, str(moved))
+    page.keyboard.press("Control+z")
+    time.sleep(0.3)
+
+    # 클립을 다른 클립 위에 놓기: 끼워 넣기(밀어내기)
+    page.keyboard.press("Escape")
+    s = st(page)
+    v = s["clips"][0][1]
+    last, first = v[-1], v[0]
+    lb = clip_box(page, last[0])
+    fb = clip_box(page, first[0])
+    page.mouse.move(lb["x"] + 8, lb["y"] + 30)
+    page.mouse.down()
+    page.mouse.move(fb["x"] + 8, fb["y"] + 30, steps=12)                   # 첫 클립 앞쪽에 놓기
+    page.screenshot(path=f"{OUT}/05b_push.png")
+    page.mouse.up()
+    time.sleep(0.5)
+    s2 = st(page)
+    v2 = s2["clips"][0][1]
+    gaps = sum(b[1] - (a[1] + a[2]) for a, b in zip(v, v[1:]))
+    check("다른 클립 위에 놓기: 맨 앞에 끼워 넣고 뒤를 밈",
+          v2[0][0] == last[0] and v2[0][1] == 0 and all(b[1] == a[1] + a[2] for a, b in zip(v2, v2[1:])) and s2["end"] == s["end"] - gaps,
+          f"{[(c[0][-3:], c[1]) for c in v2]} 끝 {s2['end']} / {s['end']} 빈자리 {gaps}")
+    page.keyboard.press("Control+z")
+    time.sleep(0.3)
+
+    # 미디어 고르고 N: 재생 위치에서 갈라 끼우기
+    page.keyboard.press("Home")
+    for _ in range(12):
+        page.keyboard.press("ArrowRight")
+    n0 = len(st(page)["clips"][0][1])
+    page.locator(".mitem").first.click()
+    page.keyboard.press("n")
+    page.wait_for_function(f"window.__nfcState.v.tracks[0].clips.length === {n0 + 2}")
+    s = st(page)
+    check("N: 재생 위치(12프레임)에서 갈라 끼우기", s["clips"][0][1][1][1] == 12, str(s["clips"][0][1][:3]))
+    page.keyboard.press("Control+z")
+    time.sleep(0.3)
+
+    # Shift+눈금자 끌기로 구간 → Shift+S 무음
+    rb = page.locator("#ruler").bounding_box()
+    endx = page.locator(".clip.a").last.bounding_box()
+    page.keyboard.down("Shift")
+    page.mouse.move(endx["x"] + endx["width"] - pps * 2, rb["y"] + 10)
+    page.mouse.down()
+    page.mouse.move(endx["x"] + endx["width"] - 3, rb["y"] + 10, steps=6)
+    page.mouse.up()
+    page.keyboard.up("Shift")
+    s = st(page)
+    check("Shift+눈금자 끌기: 구간 고르기", s["range"] is not None and s["range"][1] - s["range"][0] > 24, str(s["range"]))
+    page.screenshot(path=f"{OUT}/05c_range.png")
     page.keyboard.press("Shift+S")
     time.sleep(0.4)
     check("Shift+S: 구간 무음 표시", page.locator(".clip.a .mr").count() >= 1)
     page.keyboard.press("Escape")
+
+    # 파형 · 로고 · 이름
+    page.wait_for_function("document.querySelectorAll('canvas.wave').length > 0", timeout=20000)
+    check("소리 파형이 그려짐", page.locator("canvas.wave").count() >= 2)
+    check("새 노캣 로고", page.locator("#logo svg .pawL").count() == 1)
+    check("이름: 미디어", page.locator("#pool .phead b").inner_text() == "미디어")
 
     # 프레임 이동 · 편집점 이동
     page.keyboard.press("Home")
@@ -142,7 +212,10 @@ with sync_playwright() as p:
     check("→ 두 번: 2프레임", st(page)["pos"] == 2, str(st(page)["pos"]))
     page.keyboard.press("ArrowDown")
     time.sleep(0.2)
-    check("↓: 다음 편집점", st(page)["pos"] == st(page)["clips"][0][1][0][2], str(st(page)["pos"]))
+    s = st(page)
+    first_edge = min(c[1] + c[2] for c in s["clips"][0][1] + s["clips"][1][1] if c[1] + c[2] > 2) if False else None
+    edges = sorted({x for _, cl in s["clips"] for c in cl for x in (c[1], c[1] + c[2])} | {0, s["end"]})
+    check("↓: 다음 편집점", s["pos"] == next(e for e in edges if e > 2), f"{s['pos']} / {edges[:5]}")
 
     # 표시(M)
     page.keyboard.press("m")

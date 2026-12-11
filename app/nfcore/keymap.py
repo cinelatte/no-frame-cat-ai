@@ -23,6 +23,7 @@ CAMTASIA = {
     "Home": "go_start", "End": "go_end",
     "Q": "ripple_trim_in_to_playhead", "W": "ripple_trim_out_to_playhead",
     "M": "add_marker", "T": "trim_view",
+    "N": "insert_media",             # 미디어 목록에서 고른 영상을 재생 위치에서 갈라 끼우기
     "Ctrl+=": "zoom_in", "Ctrl+-": "zoom_out", "Shift+Z": "zoom_fit",
 }
 

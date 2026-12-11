@@ -417,6 +417,83 @@ def move(tl, clip_ids, dt, to_track=None, linked=True):
     return _no_overlap(_set_tracks(tl, out))
 
 
+def _moving(tl, clip_ids, dt, to_track, linked):
+    """옮길 클립들: [(갈 트랙 id, 원래 트랙 id, 클립)]"""
+    _need(tl, clip_ids)
+    ids = _links(tl, clip_ids) if linked else set(clip_ids)
+    to_track = to_track or {}
+    out = []
+    for tr, c in tl.clips():
+        if c.id not in ids:
+            continue
+        if tr.lock:
+            raise EditError("잠긴 트랙입니다")
+        dst = tl.track(to_track.get(c.id, tr.id))
+        if dst.kind != tr.kind or dst.lock:
+            raise EditError("그 트랙으로는 옮길 수 없습니다")
+        out.append((dst.id, tr.id, c))
+    if any(c.start + dt < 0 for _, _, c in out):
+        raise EditError("타임라인 시작보다 앞입니다")
+    return ids, out
+
+
+def _lands_free(tl, ids, items, dt):
+    for dst, _, c in items:
+        a, b = c.start + dt, c.end + dt
+        if any(o.id not in ids and o.start < b and a < o.end for o in tl.track(dst).clips):
+            return False
+    return True
+
+
+def drop_clips(tl, clip_ids, dt, to_track=None, linked=True, mode="push"):
+    """끌어 옮긴 클립을 놓는다.
+
+    가는 자리가 비어 있으면 그냥 옮긴다 (원래 자리는 빈자리).
+    다른 클립과 겹치면
+      mode='push'      : 원래 자리를 닫고, 놓은 곳에서 가까운 클립 경계에 끼워 넣어 그 트랙들의 뒤를 민다
+                         (장면 순서 바꾸기. 배경 소리처럼 옮기지 않은 트랙은 그대로)
+      mode='overwrite' : 원래 자리는 빈자리로 두고, 놓은 자리에 있던 부분을 지우고 그 위에 놓는다
+    """
+    ids, items = _moving(tl, clip_ids, dt, to_track, linked)
+    if not items:
+        return tl
+    if _lands_free(tl, ids, items, dt):
+        return move(tl, clip_ids, dt, to_track, linked)
+    if mode == "overwrite":
+        out = delete_clips(tl, list(ids), ripple=False, linked=False)
+        for dst, _, c in items:
+            out = delete_range(out, c.start + dt, c.end + dt, track_ids=[dst])
+        for dst, _, c in items:
+            out = place(out, dst, replace(c, start=c.start + dt))
+        return out
+    # 밀어내기 (순서 바꾸기)
+    g0 = min(c.start for _, _, c in items)
+    g1 = max(c.end for _, _, c in items)
+    prim = next((d for d, _, c in items if tl.track(d).kind == "video"), items[0][0])
+    removed = [c for _, src, c in items if src == prim]
+    target = g0 + dt
+
+    def mapped(t):                                  # 원래 자리를 닫은 뒤의 시간으로
+        return t - sum(min(max(t - r.start, 0), r.dur) for r in removed)
+    out = delete_clips(tl, list(ids), ripple=True, linked=False)
+    t = fsnap_edge(out.track(prim), mapped(target))
+    dsts = sorted({d for d, _, _ in items})
+    out = split(out, t, track_ids=dsts)
+    span = g1 - g0
+    out = _shift_after(out, t, span, track_ids=dsts)
+    for dst, _, c in items:
+        out = place(out, dst, replace(c, start=t + c.start - g0))
+    return out
+
+
+def fsnap_edge(track, t):
+    """t가 클립 안이면 가까운 클립 경계로, 빈자리면 그대로."""
+    for c in track.clips:
+        if c.start < t < c.end:
+            return c.start if t - c.start <= c.end - t else c.end
+    return max(0, t)
+
+
 # ── 클립 속성 ─────────────────────────────────────────────
 
 def _map_clip(tl, clip_id, fn):
@@ -517,7 +594,7 @@ OPS = {
     "place": place, "append_media": append_media, "insert": insert,
     "split": split, "delete_range": delete_range, "delete_clips": delete_clips,
     "ripple_delete_clips": ripple_delete_clips,
-    "trim": trim, "move": move,
+    "trim": trim, "move": move, "drop_clips": drop_clips,
     "set_clip": set_clip, "set_fx": set_fx, "del_fx": del_fx, "unlink": unlink, "silence": silence,
     "set_seam": set_seam, "set_markers": set_markers,
 }
@@ -526,6 +603,6 @@ OPS = {
 LABELS = {
     "add_track": "트랙 추가", "set_track": "트랙 설정", "place": "놓기", "append_media": "영상 추가",
     "insert": "끼워 넣기", "split": "자르기", "delete_range": "구간 지우기", "delete_clips": "지우기", "ripple_delete_clips": "지우고 당겨 붙이기",
-    "trim": "다듬기", "move": "옮기기", "set_clip": "클립 설정", "set_fx": "효과", "del_fx": "효과 지우기",
+    "trim": "다듬기", "move": "옮기기", "drop_clips": "옮기기", "set_clip": "클립 설정", "set_fx": "효과", "del_fx": "효과 지우기",
     "unlink": "연결 풀기", "silence": "무음으로", "set_seam": "이음매 처리", "set_markers": "표시",
 }

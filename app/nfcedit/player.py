@@ -12,7 +12,6 @@ import os
 import threading
 import time
 
-from nfcore import resolve
 from nfcore.time import TPS
 
 
@@ -120,29 +119,38 @@ class MpvViewer(_Base):
         if v:
             self.p.pause = True
 
-    def load(self, tl, media_by_id, sigs, gap_path, keep=None):
-        """타임라인을 다시 넣는다. keep: 돌아갈 위치(틱). 재생 중이었으면 계속 재생한다."""
+    def load(self, end, video, audio=None, keep=None):
+        """재생 목록을 다시 넣는다. video: 영상 EDL 글, audio: 섞은 소리 EDL 글(없으면 영상 속 소리).
+        keep: 돌아갈 위치(틱). 재생 중이었으면 계속 재생한다."""
         with self.lock:
-            self.end = tl.end
-            segs = resolve.video_segments(tl, sigs)
-            if not segs:
+            self.end = end
+            if not video:
                 self.p.command("stop")
                 self._loaded = False
                 return
-            text = resolve.mpv_edl(segs, lambda g: media_by_id[g.ref].path if g.kind == "media" else g.ref, gap_path)
-            self._n += 1
-            path = os.path.join(self.cache_dir, f"timeline_{self.name}_{self._n % 4}.edl")
             os.makedirs(self.cache_dir, exist_ok=True)
-            with open(path, "w", encoding="utf-8", newline="\n") as f:
-                f.write(text)
+            self._n += 1
+            vpath = os.path.join(self.cache_dir, f"timeline_{self.name}_{self._n % 4}.edl")
+            with open(vpath, "w", encoding="utf-8", newline="\n") as f:
+                f.write(video)
+            opts = {}
+            if audio:
+                apath = os.path.join(self.cache_dir, f"audio_{self.name}_{self._n % 4}.edl")
+                with open(apath, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(audio)
+                opts["audio_files"] = apath
             playing = self._loaded and not self.p.pause
             self.p.pause = True
             t0 = time.perf_counter()
             with self.p.prepare_and_wait_for_event("file_loaded", timeout=10):
-                self.p.loadfile(path)
+                self.p.loadfile(vpath, **opts)
             self._loaded = True
-            self.log.info("재생 목록 넣음 조각 %d개, %.2f초 걸림, 영상 %sx%s, 디코딩 %s", len(segs), time.perf_counter() - t0,
-                          self.p.width, self.p.height, self.p.hwdec_current)
+            if audio:
+                ext = [t for t in (self.p.track_list or []) if t.get("type") == "audio" and t.get("external")]
+                if ext:
+                    self.p.aid = ext[0]["id"]
+            self.log.info("재생 목록 넣음 %.2f초 걸림, 영상 %sx%s, 디코딩 %s, 섞은 소리 %s", time.perf_counter() - t0,
+                          self.p.width, self.p.height, self.p.hwdec_current, "예" if audio else "아니오")
             self.seek(keep or 0)
             if playing:
                 self.p.pause = False
@@ -189,8 +197,8 @@ class NullViewer(_Base):
         self.t, self.playing = 0, False
         self._stop = threading.Event()
 
-    def load(self, tl, media_by_id, sigs, gap_path, keep=None):
-        self.end = tl.end
+    def load(self, end, video, audio=None, keep=None):
+        self.end = end
         self.t = self.snap(keep or 0)
 
     def seek(self, t):

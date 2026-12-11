@@ -32,6 +32,9 @@ class Dialogs:
     def open_project(self, start):
         return os.environ.get("NFC_DEV_OPEN") or None
 
+    def pick_folder(self, start):
+        return os.environ.get("NFC_DEV_FOLDER") or None
+
     def save_project(self, start, name):
         return os.environ.get("NFC_DEV_SAVE") or None
 

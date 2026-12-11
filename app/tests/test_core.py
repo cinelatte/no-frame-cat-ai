@@ -184,6 +184,43 @@ class OpsTest(unittest.TestCase):
         with self.assertRaises(ops.EditError):
             ops.move(tl2, [last], 0, to_track={last: "a1"}, linked=False)
 
+    def test_drop_free_space_is_plain_move(self):
+        tl0 = editor().timeline
+        last = vclips(tl0)[2].id
+        tl = ops.drop_clips(tl0, [last], 24 * F)
+        self.assertEqual([c.start // F for c in vclips(tl)], [0, 120, 264])
+
+    def test_drop_push_reorders_scenes(self):
+        tl0 = editor(4).timeline                                  # A B C D, 각 120프레임
+        a, b, c, d = vclips(tl0)
+        tl = ops.drop_clips(tl0, [c.id], -110 * F)               # C를 B 안쪽(앞쪽)에 놓기 → B 앞에 끼움
+        self.assertEqual([x.id for x in vclips(tl)], [a.id, c.id, b.id, d.id])
+        self.assertEqual([x.start // F for x in vclips(tl)], [0, 120, 240, 360])
+        self.assertEqual([x.media for x in aclips(tl)], [x.media for x in vclips(tl)])     # 소리도 같은 순서
+        self.assertEqual(tl.end, tl0.end)
+        tl = ops.drop_clips(tl0, [a.id], 330 * F)                # A를 C 끝 가까이 → C 뒤로
+        self.assertEqual([x.id for x in vclips(tl)], [b.id, c.id, a.id, d.id])
+        self.assertEqual([x.start // F for x in vclips(tl)], [0, 120, 240, 360])
+        ops.check(tl)
+
+    def test_drop_push_leaves_other_tracks(self):
+        tl0 = ops.add_track(editor(3).timeline, "audio", track_id="a2")
+        tl0 = ops.place(tl0, "a2", Clip("bgm", 0, 360 * F, media="m9"))
+        a, b, c = vclips(tl0)
+        tl = ops.drop_clips(tl0, [c.id], -200 * F)
+        self.assertEqual([x.id for x in vclips(tl)], [c.id, a.id, b.id])
+        self.assertEqual(tl.track("a2").clips, tl0.track("a2").clips)      # 배경 소리는 그대로
+
+    def test_drop_overwrite(self):
+        tl0 = editor(3).timeline
+        a, b, c = vclips(tl0)
+        tl = ops.drop_clips(tl0, [c.id], -180 * F, mode="overwrite")       # C를 60~180에 덮어쓰기
+        self.assertEqual([(x.id, x.start // F, x.dur // F) for x in vclips(tl)],
+                         [(a.id, 0, 60), (c.id, 60, 120), (vclips(tl)[2].id, 180, 60)])
+        self.assertEqual(vclips(tl)[2].src_in // F, 60)                    # B의 뒤 절반이 남음
+        self.assertEqual(tl.end // F, 240)                                 # C가 있던 자리는 비고 끝이 당겨짐
+        ops.check(tl)
+
     def test_silence_keeps_clip_whole(self):
         tl0 = editor().timeline
         tl = ops.silence(tl0, 100 * F, 130 * F)
@@ -260,7 +297,7 @@ class FuzzTest(unittest.TestCase):
                 t2 = t + rng.randint(1, 60) * F
                 try:
                     kind = rng.choice(["split", "split1", "del", "rip", "delc", "delcr", "ripc", "trim", "trimr",
-                                       "move", "silence", "seam", "dela", "undo", "redo"])
+                                       "move", "push", "over", "silence", "seam", "dela", "undo", "redo"])
                     if kind == "undo":
                         ed.undo()
                     elif kind == "redo":
@@ -283,6 +320,9 @@ class FuzzTest(unittest.TestCase):
                               ripple=kind == "trimr", linked=rng.random() < .7, media_dur=md)
                     elif kind == "move" and ids:
                         ed.do("move", clip_ids=[rng.choice(ids)], dt=rng.randint(-30, 30) * F)
+                    elif kind in ("push", "over") and ids:
+                        ed.do("drop_clips", clip_ids=[rng.choice(ids)], dt=rng.randint(-200, 200) * F,
+                              mode="push" if kind == "push" else "overwrite", linked=rng.random() < .8)
                     elif kind == "silence":
                         ed.do("silence", t0=t, t1=t2)
                     elif kind == "seam":

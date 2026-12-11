@@ -54,6 +54,10 @@ def main():
                                                file_types=("NO FRAME CAT 프로젝트 (*.nfcp)",))
             return r[0] if r else None
 
+        def pick_folder(self, start):
+            r = holder["w"].create_file_dialog(webview.FileDialog.FOLDER, directory=start or "")
+            return (r[0] if isinstance(r, (list, tuple)) else r) if r else None
+
         def save_project(self, start, name):
             r = holder["w"].create_file_dialog(webview.FileDialog.SAVE, directory=start or "",
                                                save_filename=f"{name}.nfcp",

@@ -94,7 +94,7 @@ def thumbnail(path, cache_dir, sig, at=1.0, width=192):
 def black_clip(cache_dir, fps):
     """빈자리에 틀 검은 화면 (10분짜리). 화면에서 늘려 보이므로 작게 만들어 금방 끝난다."""
     size = (128, 72)
-    out = os.path.join(cache_dir, f"black_{fps[0]}_{fps[1]}.mp4")
+    out = os.path.join(cache_dir, f"black2_{fps[0]}_{fps[1]}.mp4")
     if not os.path.exists(out):
         os.makedirs(cache_dir, exist_ok=True)
         ffmpeg, _ = tools()

@@ -10,18 +10,7 @@
   <!-- 위 막대 -->
   <header id="top">
     <div class="brand">
-      <svg id="logo" class="logo" viewBox="66 36 168 160" width="40" height="40" role="img" aria-label="노캣">
-        <g class="face logoIdle">
-          <path class="lw" d="M86 96 L80 44 L130 62"/><path class="lw" d="M214 96 L220 44 L170 62"/>
-          <path class="lw" d="M76 124 C72 78 108 54 150 54 C192 54 228 78 224 124 C222 168 190 188 150 188 C110 188 78 168 76 124 Z"/>
-          <g transform="translate(116 70) rotate(-28)"><rect class="lw" x="-17" y="-7" width="34" height="14" rx="7"/><path class="ln" style="stroke-width:5" d="M-5 -7 V7 M5 -7 V7"/></g>
-          <circle class="eye" cx="122" cy="112" r="7"/><circle class="eye" cx="178" cy="112" r="7"/>
-          <path class="ln fbL" style="stroke-width:7" d="M108 97 L132 102"/><path class="ln fbR" style="stroke-width:7" d="M192 97 L168 102"/>
-          <path class="ln" style="stroke-width:6" d="M100 130 L74 122 M200 130 L226 122"/>
-          <path class="lw" d="M100 126 H200 V172 H100 Z"/>
-          <path class="ln" style="stroke-width:11" d="M118 164 V134 L136 164 V134"/><ellipse class="ln" style="stroke-width:11" cx="166" cy="149" rx="12" ry="15"/>
-        </g>
-      </svg>
+      <div id="logo" class="logo" title="노캣 (누르면 멈춤 · 다시 누르면 움직임)"></div>
       <b>NO FRAME CAT</b>
       <span id="projName" class="mute">· 새 프로젝트</span><span id="dirty" class="dot" title="저장하지 않은 편집이 있습니다" hidden></span>
     </div>
@@ -41,7 +30,7 @@
   <!-- 가운데 -->
   <main id="mid">
     <section id="pool" class="panel">
-      <div class="phead"><b>소재</b><span id="poolCount" class="mute">0</span>
+      <div class="phead"><b>미디어</b><span id="poolCount" class="mute">0</span>
         <button id="bImport" class="small" title="영상 불러오기 (Ctrl+I)">+ 불러오기</button></div>
       <div id="poolList"></div>
       <div id="poolEmpty" class="poolEmpty"><div>영상을 여기에 끌어다 놓거나<br><u>눌러서 불러오세요</u></div></div>
@@ -84,10 +73,10 @@
       <button data-cmd="delete" title="지우기 (Delete)"><kbd>Del</kbd>지우기</button>
       <button data-cmd="ripple_delete" title="지우고 당겨 붙이기 (Ctrl+Delete)"><kbd>Ctrl+Del</kbd>당겨 붙이기</button>
       <button data-cmd="silence" title="고른 구간 무음으로 (Shift+S)"><kbd>Shift+S</kbd>무음</button>
-      <button data-cmd="mark_in" title="구간 시작 (I)"><kbd>I</kbd></button>
+      <button data-cmd="insert_media" title="미디어 목록에서 고른 영상을 재생 위치에서 갈라 끼우기 (N)"><kbd>N</kbd>끼워 넣기</button>
+      <button data-cmd="mark_in" title="구간 시작 (I) · 눈금자를 Shift+끌기로도 고를 수 있습니다"><kbd>I</kbd></button>
       <button data-cmd="mark_out" title="구간 끝 (O)"><kbd>O</kbd>구간</button>
       <span id="hint" class="hint"></span>
-      <span class="grow"></span>
       <button id="bSnap" class="toggle on" aria-pressed="true" title="가장자리·재생 위치에 붙기">자석</button>
       <button data-cmd="zoom_out" class="icon" title="좁게 (Ctrl+-)">－</button>
       <input id="zoom" type="range" min="0" max="1000" value="400" title="확대 (Ctrl+휠)">
@@ -116,12 +105,13 @@
     <button disabled title="다음 단계에서 열립니다">소리</button>
     <button disabled title="다음 단계에서 열립니다">내보내기</button>
     <span class="grow"></span>
-    <span id="status" class="mute"></span>
+    <span id="jobs" class="jobs"></span><span id="status" class="mute"></span>
   </nav>
 </div>
 
 <div id="toasts"></div>
 <div id="modal" hidden><div class="card"><div id="mBody"></div><div id="mBtns"></div></div></div>
+<script src="nocat-icon.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

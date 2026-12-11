@@ -14,13 +14,15 @@ import threading
 import time
 from dataclasses import replace
 
-from nfcore import keymap, ops, project as projfile
+from nfcore import keymap, ops, project as projfile, resolve
+from nfcore.jobs import Queue
 from nfcore.editor import Editor
 from nfcore.model import new_project, to_dict
 from nfcore.time import TPS, parse_tc
 
 from . import log as logmod
 from . import media as mediamod
+from . import prep
 from .player import NullViewer
 
 AUTOSAVE_SEC = 60
@@ -44,7 +46,6 @@ def safe(fn):
 class Api:
     def __init__(self, data_dir, notify=None, dialogs=None):
         self._data = data_dir
-        self._cache = os.path.join(data_dir, "cache")
         self._auto = os.path.join(data_dir, "autosave")
         self._notify = notify or (lambda e: None)
         self._dialogs = dialogs                      # 파일 고르기 창 (창 프로그램이 넣어 준다)
@@ -52,6 +53,11 @@ class Api:
         self._engine = {"state": "준비 중", "detail": ""}
         self._layout_seen = None
         self._settings = self._load_settings()
+        self._cache = self._settings.get("cache_root") or os.path.join(data_dir, "cache")
+        self._q = Queue(on_event=self._job_event)
+        self._waves = {}
+        self._last_load = None
+        self._job_note = ""
         self._ed = Editor(new_project("새 프로젝트", fps=tuple(self._settings["fps"])))
         self._viewer = NullViewer(self._on_view_event, self._ed.timeline.frame)
         self._gap = ""
@@ -65,13 +71,32 @@ class Api:
         self._closed = threading.Event()
         threading.Thread(target=self._autosave_loop, daemon=True).start()
         threading.Thread(target=self._prepare_black, daemon=True).start()
+        threading.Thread(target=self._setup_cache, daemon=True).start()
+
+    def _setup_cache(self):
+        """처음 한 번 캐시 위치를 고르고(빠르고 여유 있는 드라이브), 한도(20GB)를 넘으면 오래된 것부터 정리."""
+        if not self._settings.get("cache_root"):
+            root = prep.choose_root(os.path.join(self._data, "cache"))
+            self._settings["cache_root"] = root
+            self._save_settings()
+            if root != self._cache:
+                self._cache = root
+                self._log.info("캐시 위치: %s", root)
+                self._schedule_reload(0)
+        try:
+            freed = prep.cleanup(self._cache)
+            if freed:
+                self._log.info("캐시 정리 %d MB", freed // 2**20)
+        except OSError:
+            pass
 
     # ── 설정 ──────────────────────────────────────────────
     def _settings_path(self):
         return os.path.join(self._data, "editor_settings.json")
 
     def _load_settings(self):
-        d = {"theme": "dark", "fps": [24, 1], "recent": [], "last_dir": "", "keys": {}, "compare": False}
+        d = {"theme": "dark", "fps": [24, 1], "recent": [], "last_dir": "", "keys": {}, "compare": False,
+             "cache_root": "", "logo": "red"}
         try:
             with open(self._settings_path(), encoding="utf-8") as f:
                 d.update(json.load(f))
@@ -91,7 +116,7 @@ class Api:
 
     @safe
     def set_setting(self, key, value):
-        if key not in ("theme", "fps", "compare", "keys"):
+        if key not in ("theme", "fps", "compare", "keys", "logo"):
             raise ValueError("알 수 없는 설정입니다")
         self._settings[key] = value
         self._save_settings()
@@ -99,7 +124,8 @@ class Api:
 
     def _public_settings(self):
         s = self._settings
-        return {"theme": s["theme"], "fps": s["fps"], "compare": s["compare"],
+        return {"theme": s["theme"], "fps": s["fps"], "compare": s["compare"], "logo": s.get("logo", "red"),
+                "cache_root": self._cache,
                 "recent": [r for r in s["recent"] if os.path.exists(r)][:8]}
 
     # ── 상태 ──────────────────────────────────────────────
@@ -145,7 +171,7 @@ class Api:
 
     @safe
     def thumbs(self):
-        """소재 썸네일 (바뀔 때만 화면이 가져간다)."""
+        """미디어 썸네일 (바뀔 때만 화면이 가져간다)."""
         return {"media_rev": self.media_rev, "thumbs": {m.id: self._thumbs.get(m.sig, "") for m in self._ed.project.media}}
 
     def _changed(self, extra=None):
@@ -204,7 +230,7 @@ class Api:
     def parse_tc(self, text):
         return {"t": parse_tc(text, self._ed.timeline.fps)}
 
-    # ── 소재 ──────────────────────────────────────────────
+    # ── 미디어 ──────────────────────────────────────────────
     @safe
     def import_media(self, paths=None, to_timeline=True):
         if paths is None:
@@ -251,8 +277,9 @@ class Api:
         self._notify({"type": "media", "media_rev": self.media_rev})
 
     @safe
-    def add_to_timeline(self, media_ids, at=None, track=None):
-        """소재를 타임라인에. at이 없으면 끝에 붙이고, 있으면 그 자리에 끼워 넣는다 (뒤는 밀림)."""
+    def add_to_timeline(self, media_ids, at=None, track=None, split=False):
+        """미디어를 타임라인에. at이 없으면 끝에 붙인다.
+        at이 있으면: split=False → 가까운 클립 경계에 끼워 넣기, split=True → 바로 그 자리에서 갈라 끼우기 (뒤는 밀림)."""
         by = self._ed.project.media_by_id()
         tl = self._ed.timeline
         with self._lock:
@@ -268,11 +295,11 @@ class Api:
                         items.append((track or tl.first("video").id, Clip(new_id("c"), 0, m.dur, media=m.id, link=link)))
                     if m.audio:
                         items.append((tl.first("audio").id, Clip(new_id("c"), 0, m.dur, media=m.id, link=link)))
-                    at = self._edge_near(tl, at)
+                    at = (at + tl.frame // 2) // tl.frame * tl.frame if split else self._edge_near(tl, at)
                     tl = ops.insert(tl, at, items)
                     at += m.dur
             ops.check(tl, self._ed.media_dur())
-            self._ed.history.commit(replace(self._ed.project, timeline=tl), "타임라인에 넣기")
+            self._ed.history.commit(replace(self._ed.project, timeline=tl), "갈라 끼워 넣기" if split else "타임라인에 넣기")
         return self._changed()
 
     @staticmethod
@@ -426,6 +453,7 @@ class Api:
             self.pos = e["t"]
         elif e.get("type") == "play":
             self.playing = e["playing"]
+            (self._q.hold if self.playing else self._q.release)("heavy")
         self._notify(e)
 
     def _schedule_reload(self, delay=0.15):
@@ -437,20 +465,130 @@ class Api:
         self._reload_timer.start()
 
     def _reload(self):
+        """지금 타임라인을 재생 화면에 넣는다. 사본·섞은 소리가 준비된 만큼 쓰고, 모자란 것은 뒤에서 만든다."""
         try:
             if not self._gap:
                 self._prepare_black()
             p = self._ed.project
-            self._viewer.frame = p.timeline.frame
-            self._viewer.load(p.timeline, p.media_by_id(), {m.id: m.sig for m in p.media}, self._gap,
-                             keep=min(self.pos, p.timeline.end))
+            tl, by = p.timeline, p.media_by_id()
+            sigs = {m.id: m.sig for m in p.media}
+            self._queue_prep(p)
+            segs = resolve.video_segments(tl, sigs)
+
+            def path_of(g):
+                m = by[g.ref]
+                px = prep.proxy_path(self._cache, m)
+                return px if prep.needs_proxy(m) and os.path.exists(px) else m.path
+            video = resolve.mpv_edl(segs, path_of, self._gap) if segs else None
+            audio = self._audio_edl(tl, by, sigs)
+            key = (video, audio)
+            if key == self._last_load:
+                return
+            self._last_load = key
+            self._viewer.frame = tl.frame
+            self._viewer.load(tl.end, video, audio, keep=min(self.pos, tl.end))
         except Exception as e:      # noqa: BLE001  재생 문제로 편집이 막히지 않게
+            self._last_load = None
             self._log.exception("재생 목록 다시 넣기 실패")
             self._notify({"type": "error", "text": f"재생 화면을 새로 고치지 못했습니다: {e}"})
+
+    def _audio_edl(self, tl, by, sigs):
+        """섞은 소리 조각이 모두 준비됐으면 그 목록, 아니면 None (영상에 든 원래 소리로 재생)."""
+        lay = resolve.audio_layout(tl)
+        if not lay or not tl.end:
+            return None
+        parts = []
+        for _, t0, n in prep.chunks(tl.end):
+            segs = prep.chunk_segs(lay, t0, n)
+            path = prep.chunk_path(self._cache, prep.chunk_key(segs, t0, n, sigs))
+            if not os.path.exists(path):
+                return None
+            parts.append((path, n))
+        return prep.audio_edl(parts)
+
+    def _queue_prep(self, p):
+        """모자란 준비물을 대기열에 넣는다. 재생 위치에 가까운 소리 조각부터."""
+        tl, by = p.timeline, p.media_by_id()
+        sigs = {m.id: m.sig for m in p.media}
+        root = self._cache
+        used = {c.media for _, c in tl.clips() if c.media}
+        for m in p.media:
+            if m.id not in used or not os.path.exists(m.path):
+                continue
+            if prep.needs_proxy(m) and not os.path.exists(prep.proxy_path(root, m)):
+                self._q.add("proxy", lambda ctx, m=m: prep.make_proxy(root, m, ctx), lane="heavy", prio=5,
+                            key=prep.proxy_path(root, m), label=os.path.basename(m.path))
+            if m.audio and m.sig not in self._waves:
+                self._q.add("wave", lambda ctx, m=m: (m.sig, prep.make_wave(root, m)), lane="light", prio=3,
+                            key=prep.wave_path(root, m), label=os.path.basename(m.path))
+        lay = resolve.audio_layout(tl)
+        if lay:
+            for _, t0, n in prep.chunks(tl.end):
+                segs = prep.chunk_segs(lay, t0, n)
+                k = prep.chunk_key(segs, t0, n, sigs)
+                if not os.path.exists(prep.chunk_path(root, k)):
+                    near = 10 if t0 <= self.pos < t0 + n else 8
+                    self._q.add("mix", lambda ctx, segs=segs, t0=t0, n=n, k=k: prep.mix_chunk(root, segs, t0, n, by, k),
+                                lane="light", prio=near, key=k)
+
+    def _job_event(self, job, what):
+        if what == "error":
+            self._log.warning("준비 작업 실패 %s %s: %s", job.kind, job.label, job.error)
+            if job.kind == "proxy":
+                self._notify({"type": "error", "text": f"가벼운 사본을 만들지 못했습니다 ({job.label}). 원본으로 재생합니다."})
+        if what == "done":
+            if job.kind == "wave":
+                sig, data = job.result
+                self._waves[sig] = prep.wave_b64(data)
+                self._notify({"type": "waves"})
+            else:
+                self._schedule_reload(0.6)
+        if what in ("add", "done", "error", "cancel"):
+            self._push_jobs()
+
+    def _push_jobs(self):
+        pend = self._q.pending()
+        proxy = sum(j.kind == "proxy" for j in pend)
+        mix = sum(j.kind == "mix" for j in pend)
+        parts = []
+        if proxy:
+            parts.append(f"가벼운 사본 만드는 중 ({proxy}개 남음)")
+        if mix:
+            parts.append("소리 섞는 중")
+        note = " · ".join(parts)
+        if note != self._job_note:
+            self._job_note = note
+            self._notify({"type": "jobs", "text": note, "busy": bool(pend)})
+
+    @safe
+    def waves(self):
+        """소리 파형 (미디어 id → base64, 1초 100칸)."""
+        return {"waves": {m.id: self._waves[m.sig] for m in self._ed.project.media if m.sig in self._waves}}
+
+    @safe
+    def cache_info(self):
+        return {"root": self._cache, "used_mb": prep.usage(self._cache) // 2**20, "limit_gb": prep.LIMIT // 2**30}
+
+    @safe
+    def change_cache(self):
+        got = self._dialogs.pick_folder(self._cache) if self._dialogs else None
+        if not got:
+            return {"root": self._cache}
+        self._cache = os.path.join(got, "NoFrameCat_cache") if os.path.basename(got) != "NoFrameCat_cache" else got
+        self._settings["cache_root"] = self._cache
+        self._save_settings()
+        self._waves.clear()
+        self._last_load = None
+        self._schedule_reload(0)
+        return {"root": self._cache, "settings": self._public_settings()}
 
     @safe
     def play(self, on=None):
         r = self._viewer.play(on)
+        if r:
+            self._q.hold("heavy")               # 재생하는 동안은 무거운 준비 작업을 쉬게 한다
+        else:
+            self._q.release("heavy")
         self._log.info("재생 %s → %s (목록 들어감: %s)", on, r, getattr(self._viewer, "_loaded", None))
         return {"playing": r}
 
@@ -480,6 +618,7 @@ class Api:
 
     def _close(self):
         self._closed.set()
+        self._q.close()
         if self._ed.history.dirty:
             self._autosave_now()            # 저장하지 않고 닫으면 다음에 복구할 수 있게 남긴다
         else:
