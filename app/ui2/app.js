@@ -22,6 +22,7 @@ const S = {
   sel: new Set(), range: null, pos: 0, playing: false,
   pps: 60, snap: true, drag: null, busy: 0, modal: false, scrub: false,
   poolSel: null, waves: {}, jobsBusy: false, cat: null, focus: "timeline", selSeam: null, trDrag: null, ptab: "media",
+  vz: { p: "fit", px: 0, py: 0 }, stage: null, stageFrame: "", stageFrameT: null, imgs: {}, dropView: false, mediaDrag: null, hdrag: null,
 };
 const LANE_H = { video: 64, audio: 46, text: 34 };
 const SNAP_PX = 8;
@@ -131,10 +132,18 @@ function renderPool() {
   }).join("");
 }
 
-function trackOrder() {
-  const t = S.v.tracks;
-  return [...t.filter(x => x.kind === "text").reverse(), ...t.filter(x => x.kind === "video").reverse(), ...t.filter(x => x.kind === "audio")];
+function trackOrder() { return [...S.v.tracks].reverse(); }   // 목록 뒤쪽이 위 (캠타시아처럼 아래에서부터 쌓임)
+// 트랙 묶음을 타임라인 아래쪽에 붙인다 (위로 쌓여 감)
+function alignLanes() {
+  const sc = $("scroller"), lanes = $("lanes");
+  lanes.style.marginTop = "0px";
+  const gap = Math.max(0, sc.clientHeight - 26 - lanes.offsetHeight);
+  lanes.style.marginTop = gap + "px";
+  $("headList").style.paddingTop = gap + "px";
+  $("headList").style.paddingBottom = (sc.offsetHeight - sc.clientHeight) + "px";
+  $("headList").scrollTop = sc.scrollTop;
 }
+new ResizeObserver(() => alignLanes()).observe($("scroller"));
 
 function renderTimeline() {
   if (!S.v) return;
@@ -146,7 +155,7 @@ function renderTimeline() {
   $("headList").innerHTML = order.map(tr => {
     const eye = tr.kind === "audio" ? (tr.mute ? "🔇" : "🔊") : (tr.hide ? "◌" : "◉");
     const eyeOn = tr.kind === "audio" ? tr.mute : tr.hide;
-    return `<div class="thead" style="height:${LANE_H[tr.kind]}px" data-tid="${tr.id}">
+    return `<div class="thead" style="height:${LANE_H[tr.kind]}px" data-tid="${tr.id}" title="끌어서 위아래 순서 바꾸기 (위 트랙이 화면에서 앞에 보입니다)">
       <span class="tn" title="${esc(tr.name)}">${esc(tr.name)}</span>
       <button data-tact="${tr.kind === "audio" ? "mute" : "hide"}" class="${eyeOn ? "on" : ""}" title="${tr.kind === "audio" ? "소리 끄기" : "화면에서 숨기기"}">${eye}</button>
       <button data-tact="lock" class="${tr.lock ? "on" : ""}" title="잠그기 (잠근 트랙은 편집해도 바뀌지 않습니다)">${tr.lock ? "🔒" : "🔓"}</button>
@@ -160,7 +169,8 @@ function renderTimeline() {
     const bands = tr.kind === "video" ? S.v.seams.filter(x => TR_NAMES[x.kind] && trackOfSeam(x) === tr.id).map(bandHtml).join("") : "";
     return `<div class="lane ${tr.lock ? "locked" : ""}" style="height:${LANE_H[tr.kind]}px" data-tid="${tr.id}" data-kind="${tr.kind}">${clips}${bands}</div>`;
   }).join("");
-  renderRuler(); renderRange(); renderPlayhead(); drawWaves();
+  renderRuler(); renderRange(); renderPlayhead(); drawWaves(); alignLanes();
+  updateStage();
 }
 
 // ── 전환 ─────────────────────────────────────────────────
@@ -195,7 +205,8 @@ function setPtab(k) {
 }
 // 끌어 놓을 자리: 포인터 아래(없으면 맨 위) 영상 트랙에서 가장 가까운 클립 경계
 function trTarget(clientX, clientY) {
-  const vids = S.v.tracks.filter(t => t.kind === "video" && t.clips.length && !t.lock);
+  // 전환은 맨 아래 영상 트랙에서만 (위에 겹친 이미지의 페이드는 다음 판에서)
+  const vids = S.v.tracks.filter(t => t.kind === "video").slice(0, 1).filter(t => t.clips.length && !t.lock);
   if (!vids.length) return null;
   let tr = null;
   for (const el of document.querySelectorAll('.lane[data-kind="video"]')) {
@@ -234,23 +245,28 @@ function trGhost(tg, kind) {
 function dropTransition(kind, tg) {
   if (!tg) return toast("전환을 놓을 클립이 없습니다");
   S.selSeam = null;
+  S.focus = "timeline";               // 놓은 뒤 바로 Delete로 지울 수 있게
   doOp("set_transition", { left: tg.left, right: tg.right, kind }).then(r => {
     if (r.ok) {
       const x = S.v.seams.find(y => y.left === tg.left && y.right === tg.right && TR_NAMES[y.kind]);
       if (x) { S.selSeam = x.id; renderTimeline(); }
       status(!tg.left ? "페이드 인을 넣었습니다. 노란 영역 끝을 끌어 길이를 바꿉니다"
         : !tg.right ? "페이드 아웃을 넣었습니다. 노란 영역 끝을 끌어 길이를 바꿉니다"
-        : "전환을 넣었습니다. 노란 영역 양 끝을 끌어 시작과 끝 타이밍을 고르세요");
+        : "전환을 넣었습니다. 노란 영역 끝을 끌어 길이를 바꾸고, Delete로 지웁니다");
     }
   });
 }
 function dragBand(e, d) {
+  // 캠타시아처럼 한쪽 끝을 끌면 양쪽이 같이 늘고 준다 (클립 맨 앞·뒤 페이드는 한쪽만)
   const x = d.seam, z = seamZone(x);
-  let pre = x.pre, post = x.post;
   const t = tAt(e.clientX);
-  if (d.edge === "l") pre = Math.max(0, Math.min(z.l.dur, fsnap(z.cut - t)));
-  else post = Math.max(0, Math.min(z.r.dur, fsnap(t - z.cut)));
-  if (pre + post < F()) { if (d.edge === "l") pre = F() - post; else post = F() - pre; }
+  let delta = fsnap(d.edge === "l" ? (z.z0 - t) : (t - z.z1));
+  const both = !!(z.l && z.r);
+  const room = Math.min(z.l ? z.l.dur - x.pre : Infinity, z.r ? z.r.dur - x.post : Infinity);
+  const shrink = both ? Math.min(x.pre, x.post) : (z.l ? x.pre : x.post);
+  delta = Math.max(-shrink, Math.min(room, delta));
+  let pre = z.l ? x.pre + delta : 0, post = z.r ? x.post + delta : 0;
+  if (pre + post < F()) { if (z.l) pre = F() - post; else post = F() - pre; }
   d.pre = pre; d.post = post;
   const el = document.querySelector(`.trband[data-sid="${x.id}"]`);
   if (el) {
@@ -258,8 +274,223 @@ function dragBand(e, d) {
     const c = el.querySelector(".cut"); if (c) c.style.left = t2x(pre) + "px";
   }
   seek(d.edge === "l" ? z.cut - pre : Math.max(z.cut - pre, z.cut + post - F()));
-  $("status").textContent = `전환 ${secsText(pre + post)} · 경계 앞 ${secsText(pre)} · 뒤 ${secsText(post)} (${Math.round((pre + post) / F())}프레임)`;
+  $("status").textContent = `전환 ${secsText(pre + post)} (${Math.round((pre + post) / F())}프레임)`;
 }
+
+// ── 오른쪽 클릭 메뉴 ──────────────────────────────────────
+function showMenu(x, y, items) {
+  hideMenu();
+  const m = document.createElement("div");
+  m.id = "ctxmenu";
+  m.innerHTML = items.map((it, i) => it === "-" ? '<hr>' : `<button data-i="${i}"${it[2] ? " disabled" : ""}>${esc(it[0])}</button>`).join("");
+  document.body.appendChild(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.min(x, innerWidth - r.width - 4) + "px";
+  m.style.top = Math.min(y, innerHeight - r.height - 4) + "px";
+  m.addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; hideMenu(); items[+b.dataset.i][1](); });
+}
+function hideMenu() { const m = $("ctxmenu"); if (m) m.remove(); }
+document.addEventListener("pointerdown", e => { if (!e.target.closest("#ctxmenu")) hideMenu(); }, true);
+
+// ── 이미지: 위치·크기 ─────────────────────────────────────
+function isImageClip(c) { return c && (mediaOf(c.media) || {}).kind === "image"; }
+function canvasSize() { return S.v.size || [1920, 1080]; }
+function defaultXf(m, cx, cy) {
+  const [W, H] = canvasSize(), [w0, h0] = m.size || [W, H];
+  const k = Math.min(1, W / w0, H / h0), w = Math.max(1, Math.round(w0 * k)), h = Math.max(1, Math.round(h0 * k));
+  const x = cx === undefined ? (W - w) / 2 : cx - w / 2, y = cy === undefined ? (H - h) / 2 : cy - h / 2;
+  return { x: Math.round(x), y: Math.round(y), w, h };
+}
+function xfOf(c) { return (c.data && c.data.xf) || defaultXf(mediaOf(c.media)); }
+function presetXf(c, mode) {
+  const m = mediaOf(c.media), [W, H] = canvasSize(), [w0, h0] = m.size || [W, H];
+  let k = 1;
+  if (mode === "fit") k = Math.min(W / w0, H / h0);
+  else if (mode === "fill") k = Math.max(W / w0, H / h0);
+  const w = Math.round(w0 * k), h = Math.round(h0 * k);
+  return { x: Math.round((W - w) / 2), y: Math.round((H - h) / 2), w, h };
+}
+function imageMenu(c, x, y) {
+  showMenu(x, y, [
+    ["원본 크기", () => doOp("set_xform", { clip_ids: [c.id], xf: presetXf(c, "orig") })],
+    ["화면에 맞추기 (전체가 보이게)", () => doOp("set_xform", { clip_ids: [c.id], xf: presetXf(c, "fit") })],
+    ["화면 채우기 (넘치는 곳은 잘림)", () => doOp("set_xform", { clip_ids: [c.id], xf: presetXf(c, "fill") })],
+    "-",
+    ["지우기", () => { S.sel = new Set([c.id]); CMD.delete(); }],
+  ]);
+}
+
+// ── 가운데 화면: 크기(확대)와 편집용 정지 화면 ─────────────
+// 재생 화면은 재생 엔진이 직접 그리는 창이라 그 위에 손잡이를 띄울 수 없다.
+// 이미지를 고르면(멈춘 상태) 그 장면의 정지 화면을 웹 화면으로 띄우고, 그 위에서 끌고 키운다.
+const VZ = ["fit", 0.5, 0.75, 1, 1.5, 2];
+function viewGeom() {
+  const r = $("vbox").getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  const [W, H] = canvasSize();
+  const bw = r.width - 2, bh = r.height - 2;
+  const fit = 0.94 * Math.min(bw * dpr / W, bh * dpr / H);       // 화면 픽셀 / 캔버스 픽셀 (캠타시아처럼 둘레에 여백)
+  const sc = S.vz.p === "fit" ? fit : S.vz.p;
+  const vw = W * sc, vh = H * sc;                                 // 화면 픽셀
+  const ox = Math.max(0, (vw - bw * dpr) / 2), oy = Math.max(0, (vh - bh * dpr) / 2);
+  const panx = ox ? S.vz.px * ox / vw : 0, pany = oy ? S.vz.py * oy / vh : 0;
+  return { r, dpr, W, H, bw, bh, fit, sc, vw, vh, ox, oy, panx, pany,
+           // 캔버스 좌표 → vbox 안 CSS 좌표
+           left: (bw - vw / dpr) / 2 - S.vz.px * ox / dpr, top: (bh - vh / dpr) / 2 - S.vz.py * oy / dpr, k: sc / dpr };
+}
+function applyZoom() {
+  if (!S.v) return;
+  const g = viewGeom();
+  api.view_zoom(Math.log2(g.sc / (g.fit / 0.94)), -g.panx, -g.pany);
+  $("vpan").hidden = !(g.ox || g.oy);
+  $("vpanX").disabled = !g.ox; $("vpanY").disabled = !g.oy;
+  if (S.stage) renderStageNow();
+}
+function stageClip() {
+  if (S.playing || S.sel.size !== 1) return null;
+  const [, c] = findClip([...S.sel][0]);
+  return isImageClip(c) ? c : null;
+}
+function updateStage() {
+  let c = stageClip();
+  let t = S.pos;
+  if (c && S.stageFor !== c.id) {             // 이미지를 처음 고르면: 재생 위치가 밖이면 그 이미지 처음으로
+    S.stageFor = c.id;
+    if (!(c.start <= t && t < c.start + c.dur)) { t = c.start; S.pos = t; seek(t); }
+  }
+  if (!c) S.stageFor = null;
+  if (c && !(c.start <= t && t < c.start + c.dur)) c = null;   // 재생 위치를 밖으로 옮기면 평소 화면으로
+  if (!c && !S.dropView) { if (S.stage) { S.stage = null; $("stage").hidden = true; sendLayout(); } return; }
+  const fresh = !S.stage;
+  S.stage = { clip: c ? c.id : null, t };
+  $("stage").hidden = false;
+  if (fresh) sendLayout();
+  renderStageNow();
+  if (S.stageFrameT !== t) {
+    S.stageFrameT = t;
+    clearTimeout(S.stageTimer);
+    S.stageTimer = setTimeout(() => api.frame_image(t).then(r => {
+      if (r && r.ok && S.stage && S.stageFrameT === t) { S.stageFrame = r.src; renderStageNow(); }
+    }), fresh ? 0 : 120);
+  }
+}
+function visibleImages(t) {
+  // 그 시간에 보이는 이미지들 (아래 → 위). 영상 클립이 나오면 그 아래는 가려진다.
+  let out = [];
+  for (const tr of S.v.tracks) {
+    if (tr.kind !== "video" || tr.hide) continue;
+    for (const c of tr.clips) if (c.start <= t && t < c.start + c.dur) out = isImageClip(c) ? [...out, c] : [];
+  }
+  return out;
+}
+function loadImg(mid) {
+  if (S.imgs[mid] !== undefined) return S.imgs[mid];
+  S.imgs[mid] = "";
+  api.image_data(mid).then(r => { if (r && r.ok) { S.imgs[mid] = r.src; if (S.stage) renderStageNow(); } });
+  return "";
+}
+function renderStageNow() {
+  if (!S.stage) return;
+  const g = viewGeom(), st = $("stage");
+  const cv = `left:${g.left}px;top:${g.top}px;width:${g.W * g.k}px;height:${g.H * g.k}px`;
+  const imgs = visibleImages(S.stage.t).map(c => {
+    const f = S.drag && S.drag.type === "xf" && S.drag.cid === c.id ? S.drag.xf : xfOf(c);
+    const sel = c.id === S.stage.clip;
+    return `<div class="simg${sel ? " sel" : ""}" data-cid="${c.id}" style="left:${f.x * g.k}px;top:${f.y * g.k}px;width:${f.w * g.k}px;height:${f.h * g.k}px">
+      ${loadImg(c.media) ? `<img src="${S.imgs[c.media]}" draggable="false">` : ""}
+      ${sel ? '<i class="hd nw"></i><i class="hd ne"></i><i class="hd sw"></i><i class="hd se"></i>' : ""}</div>`;
+  }).join("");
+  st.innerHTML = `<div class="canvas" style="${cv}">${S.stageFrame ? `<img class="base" src="${S.stageFrame}" draggable="false">` : ""}${imgs}</div>
+    ${S.stage.clip ? '<div class="stageNote">이미지를 끌어 옮기고, 모서리를 끌어 크기를 바꿉니다 (Shift: 비율 무시) · 재생하면 돌아갑니다</div>' : '<div class="stageNote">여기에 놓으면 재생 위치에서 영상 위에 겹쳐 들어갑니다</div>'}`;
+}
+$("stage").addEventListener("pointerdown", e => {
+  const el = e.target.closest(".simg"); if (!el) return;
+  const [tr, c] = findClip(el.dataset.cid); if (!c) return;
+  e.preventDefault();
+  if (e.button === 2) return;
+  if (!S.sel.has(c.id) || S.sel.size !== 1) { S.sel = new Set([c.id]); renderTimeline(); renderInspector(); }
+  if (tr.lock) return toast("잠긴 트랙입니다. 트랙 머리의 자물쇠를 눌러 풀어 주세요");
+  const h = e.target.closest(".hd");
+  S.drag = { type: "xf", cid: c.id, corner: h ? [...h.classList].find(k => k.length === 2) : null, x0: e.clientX, y0: e.clientY,
+             start: { ...xfOf(c) }, xf: { ...xfOf(c) }, moved: false };
+  $("stage").setPointerCapture(e.pointerId);
+});
+$("stage").addEventListener("pointermove", e => {
+  const d = S.drag; if (!d || d.type !== "xf") return;
+  const k = viewGeom().k, dx = (e.clientX - d.x0) / k, dy = (e.clientY - d.y0) / k, s0 = d.start;
+  if (Math.abs(e.clientX - d.x0) + Math.abs(e.clientY - d.y0) > 2) d.moved = true;
+  if (!d.corner) d.xf = { ...s0, x: Math.round(s0.x + dx), y: Math.round(s0.y + dy) };
+  else {
+    const left = d.corner[1] === "w", top = d.corner[0] === "n";
+    let w = Math.max(8, s0.w + (left ? -dx : dx)), h = Math.max(8, s0.h + (top ? -dy : dy));
+    if (!e.shiftKey) { const r = s0.w / s0.h; if (w / s0.w > h / s0.h) h = w / r; else w = h * r; }
+    w = Math.round(w); h = Math.round(h);
+    d.xf = { x: left ? s0.x + s0.w - w : s0.x, y: top ? s0.y + s0.h - h : s0.y, w, h };
+  }
+  renderStageNow();
+  $("status").textContent = `이미지 ${d.xf.w}×${d.xf.h} · 위치 ${d.xf.x}, ${d.xf.y}`;
+});
+$("stage").addEventListener("pointerup", () => {
+  const d = S.drag; if (!d || d.type !== "xf") return;
+  S.drag = null;
+  if (d.moved) doOp("set_xform", { clip_ids: [d.cid], xf: d.xf }); else renderStageNow();
+});
+$("stage").addEventListener("contextmenu", e => {
+  e.preventDefault();
+  const el = e.target.closest(".simg"); if (!el) return;
+  const [, c] = findClip(el.dataset.cid); if (c) imageMenu(c, e.clientX, e.clientY);
+});
+// 미디어 목록에서 이미지를 끌어 가운데 화면에 놓기
+$("stage").addEventListener("dragover", e => {
+  if (!S.dropView) return;
+  e.preventDefault(); e.dataTransfer.dropEffect = "copy";
+});
+$("stage").addEventListener("drop", e => {
+  const mid = e.dataTransfer.getData("text/nfc-media"); if (!mid) return;
+  e.preventDefault();
+  const m = mediaOf(mid), g = viewGeom(), br = $("vbox").getBoundingClientRect();
+  const cx = (e.clientX - br.left - 1 - g.left) / g.k, cy = (e.clientY - br.top - 1 - g.top) / g.k;
+  endDropView();
+  api.add_to_timeline([mid], S.pos, null, false, defaultXf(m, cx, cy)).then(r => {
+    apply(r);
+    if (r.ok) { S.focus = "timeline"; status("영상 위에 이미지를 겹쳐 넣었습니다. 타임라인에서 막대 끝을 끌어 길이를 바꿉니다"); }
+  });
+});
+function endDropView() { if (S.dropView) { S.dropView = false; updateStage(); } }
+$("vpanX").addEventListener("input", e => { S.vz.px = +e.target.value; applyZoom(); });
+$("vpanY").addEventListener("input", e => { S.vz.py = +e.target.value; applyZoom(); });
+$("vzoom").addEventListener("change", e => { const v = e.target.value; S.vz = { p: v === "fit" ? "fit" : +v, px: 0, py: 0 }; $("vpanX").value = 0; $("vpanY").value = 0; applyZoom(); });
+new ResizeObserver(() => { if (S.v) applyZoom(); }).observe($("vbox"));
+
+// ── 트랙 머리 끌어 순서 바꾸기 ─────────────────────────────
+$("headList").addEventListener("pointerdown", e => {
+  const h = e.target.closest(".thead"); if (!h || e.target.closest("button")) return;
+  S.hdrag = { tid: h.dataset.tid, y0: e.clientY, moved: false, slot: null };
+  $("headList").setPointerCapture(e.pointerId);
+});
+$("headList").addEventListener("pointermove", e => {
+  const d = S.hdrag; if (!d) return;
+  if (Math.abs(e.clientY - d.y0) > 4) d.moved = true;
+  if (!d.moved) return;
+  const heads = [...document.querySelectorAll(".thead")].filter(x => x.dataset.tid !== d.tid);
+  let slot = heads.length, y = 0;
+  for (let i = 0; i < heads.length; i++) {
+    const r = heads[i].getBoundingClientRect();
+    if (e.clientY < r.top + r.height / 2) { slot = i; y = r.top; break; }
+    y = r.bottom;
+  }
+  d.slot = slot;
+  let ln = $("headDrop");
+  if (!ln) { ln = document.createElement("div"); ln.id = "headDrop"; document.body.appendChild(ln); }
+  const hr = $("headList").getBoundingClientRect();
+  ln.style.cssText = `left:${hr.left}px;top:${y - 1}px;width:${hr.width}px`;
+});
+$("headList").addEventListener("pointerup", () => {
+  const d = S.hdrag; S.hdrag = null;
+  const ln = $("headDrop"); if (ln) ln.remove();
+  if (!d || !d.moved || d.slot === null) return;
+  const n = S.v.tracks.length;
+  doOp("move_track", { track_id: d.tid, index: (n - 1) - d.slot });
+});
 
 function decodeWave(b64) { const s = atob(b64), a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return a; }
 function drawWaves() {
@@ -286,6 +517,7 @@ function clipHtml(tr, c, isSel, isPartner, seamLeft) {
   const k = tr.kind === "video" ? "v" : tr.kind === "audio" ? "a" : "t";
   const w = Math.max(2, t2x(c.dur)), x = t2x(c.start);
   const th = k === "v" ? S.thumbs[c.media] : "";
+  const isImg = k === "v" && (mediaOf(c.media) || {}).kind === "image";
   let extra = "";
   if (k === "a") {
     const m = c.fx.find(f => f.kind === "mute" && f.on);
@@ -297,7 +529,7 @@ function clipHtml(tr, c, isSel, isPartner, seamLeft) {
   if (k === "a" && S.waves[c.media]) extra += `<canvas class="wave" data-media="${c.media}" data-src="${c.src_in}" data-dur="${c.dur}"></canvas>`;
   const seam = seamLeft ? S.v.seams.find(s => s.right === c.id) : null;
   const seamEl = seam ? `<div class="seam" style="left:0" title="이음매 처리: ${esc(seam.kind)}"></div>` : "";
-  const cls = ["clip", k, isSel ? "sel" : "", isPartner ? "partner" : "", c.mute ? "muted" : ""].join(" ");
+  const cls = ["clip", k, isImg ? "img" : "", isSel ? "sel" : "", isPartner ? "partner" : "", c.mute ? "muted" : ""].join(" ");
   return `<div class="${cls}" data-cid="${c.id}" style="left:${x}px;width:${w}px;${th ? `background-image:url('${th}')` : ""}" title="${esc(c.name)}\n${tc(c.start)} ~ ${tc(c.start + c.dur)} (${secsText(c.dur)})">
     ${seamEl}${extra}<div class="cn">${esc(c.name)}</div>${w > 90 && k !== "t" ? `<div class="cd">${secsText(c.dur)}</div>` : ""}
     ${c.link ? '<span class="lk" title="영상과 소리가 함께 움직입니다">🔗</span>' : ""}
@@ -355,15 +587,21 @@ function renderInspector() {
       const m = mediaOf(c.media);
       const fpsNote = m && m.fps && Math.abs(m.fps[0] / m.fps[1] - v.fps[0] / v.fps[1]) > 0.01
         ? `<div class="note">이 영상은 ${Math.round(m.fps[0] / m.fps[1] * 100) / 100}fps라서 ${base()}fps 타임라인에서는 프레임이 고르지 않게 보일 수 있습니다. 다음 단계의 <b>프레임 정리</b>로 고르게 맞춰 드립니다.</div>` : "";
-      $("insTitle").textContent = tr.kind === "audio" ? "소리 클립" : tr.kind === "text" ? "자막" : "영상 클립";
+      $("insTitle").textContent = tr.kind === "audio" ? "소리 클립" : tr.kind === "text" ? "자막" : isImageClip(c) ? "이미지 클립" : "영상 클립";
       body.innerHTML = `<div class="prop"><span class="k">이름</span><span class="v">${esc(c.name)}</span>
         <span class="k">트랙</span><span class="v">${esc(tr.name)}</span>
         <span class="k">위치</span><span class="v mono">${tc(c.start)} ~ ${tc(c.start + c.dur)}</span>
         <span class="k">길이</span><span class="v">${secsText(c.dur)} · ${Math.round(c.dur / F())}프레임</span>
-        ${m ? `<span class="k">원본 구간</span><span class="v mono">${tc(c.src_in)} ~ ${tc(c.src_in + c.dur)}</span>
+        ${m && m.kind === "image" ? `<span class="k">원본</span><span class="v">이미지 ${m.size ? m.size.join("×") : ""}</span>
+        <span class="k">화면 크기</span><span class="v mono">${xfOf(c).w}×${xfOf(c).h}</span>
+        <span class="k">화면 위치</span><span class="v mono">${xfOf(c).x}, ${xfOf(c).y}</span>` : ""}
+        ${m && m.kind !== "image" ? `<span class="k">원본 구간</span><span class="v mono">${tc(c.src_in)} ~ ${tc(c.src_in + c.dur)}</span>
         <span class="k">원본</span><span class="v">${m.size ? m.size.join("×") + " · " : ""}${m.fps ? Math.round(m.fps[0] / m.fps[1] * 100) / 100 + "fps · " : ""}${secsText(m.dur)}</span>` : ""}
         <span class="k">연결</span><span class="v">${c.link ? "영상과 소리가 함께 움직임" : "따로 움직임"}</span></div>
         ${fpsNote}
+        ${m && m.kind === "image" ? `<div class="note">가운데 화면에서 이미지를 끌어 옮기고, 모서리를 끌어 크기를 바꿉니다 (Shift: 비율 무시).</div>
+        <div class="btnCol"><button data-act="xf_orig">원본 크기</button><button data-act="xf_fit">화면에 맞추기</button>
+        <button data-act="xf_fill">화면 채우기 (넘치는 곳은 잘림)</button></div>` : ""}
         <div class="btnCol"><button data-cmd="split"><kbd>S</kbd>재생 위치에서 나누기</button>
         <button data-cmd="delete"><kbd>Del</kbd>지우기 (빈자리 남김)</button>
         <button data-cmd="ripple_delete"><kbd>Ctrl+Del</kbd>지우고 당겨 붙이기</button>
@@ -432,7 +670,7 @@ function sendLayout() {
   layoutRaf = requestAnimationFrame(() => {
     if (!S.v) return;
     const r = $("vbox").getBoundingClientRect();
-    api.layout({ x: r.left + 1, y: r.top + 1, w: r.width - 2, h: r.height - 2, show: hasClips() && !S.modal }, window.devicePixelRatio || 1);
+    api.layout({ x: r.left + 1, y: r.top + 1, w: r.width - 2, h: r.height - 2, show: hasClips() && !S.modal && !S.stage }, window.devicePixelRatio || 1);
   });
 }
 new ResizeObserver(sendLayout).observe($("vbox"));
@@ -514,8 +752,8 @@ function follow() {
 window.nfc = {
   onEvent(e) {
     if (!S.v) return;
-    if (e.type === "pos" && !S.scrub) { S.pos = Math.min(e.t, S.v.end); renderPlayhead(); if (S.playing) follow(); }
-    else if (e.type === "play") { S.playing = e.playing; renderPlayhead(); }
+    if (e.type === "pos" && !S.scrub) { S.pos = Math.min(e.t, S.v.end); renderPlayhead(); if (S.playing) follow(); else if (S.stage || S.stageFor) updateStage(); }
+    else if (e.type === "play") { S.playing = e.playing; renderPlayhead(); updateStage(); }
     else if (e.type === "media") { if (e.media_rev !== S.mediaRev) loadThumbs(); }
     else if (e.type === "error") toast(e.text, { err: true });
     else if (e.type === "refresh") api.state().then(apply);
@@ -571,7 +809,10 @@ const CMD = {
   redo() { api.redo().then(apply); },
   save() { save(false); },
   copy() { toast("복사·붙여넣기는 다음 단계에서 넣습니다"); }, cut() { CMD.copy(); }, paste() { CMD.copy(); },
-  play_pause() { api.play(null).then(r => { if (r && r.ok) { S.playing = r.playing; renderPlayhead(); } }); },
+  play_pause() {
+    if (S.stage && !S.playing) { S.stage = null; $("stage").hidden = true; sendLayout(); }
+    api.play(null).then(r => { if (r && r.ok) { S.playing = r.playing; renderPlayhead(); updateStage(); } });
+  },
   "step_-1"() { api.step(-1); }, "step_+1"() { api.step(1); },
   "step_-10"() { api.step(-10); }, "step_+10"() { api.step(10); },
   mark_in() { const t1 = S.range ? S.range.t1 : S.v.end; S.range = { t0: S.pos, t1: Math.max(t1, S.pos + F()) }; renderRange(); renderInspector(); },
@@ -602,6 +843,8 @@ const CMD = {
   trim_view() { toast("트림 화면은 다음 단계에서 넣습니다"); },
   insert_media() {
     if (!S.poolSel || !mediaOf(S.poolSel)) return toast("미디어 목록에서 넣을 영상을 먼저 눌러 고르세요");
+    if (mediaOf(S.poolSel).kind === "image")
+      return api.add_to_timeline([S.poolSel], S.pos, null, false).then(r => { apply(r); if (r.ok) status("재생 위치에서 영상 위로 이미지를 겹쳐 넣었습니다"); });
     api.add_to_timeline([S.poolSel], S.pos, null, true).then(r => { apply(r); if (r.ok) status("재생 위치에 갈라 끼워 넣었습니다"); });
   },
   zoom_in() { zoomTo(S.pps * 1.5); }, zoom_out() { zoomTo(S.pps / 1.5); },
@@ -894,6 +1137,20 @@ function startScrub(e) {
 }
 $("ruler").addEventListener("pointerdown", startScrub);
 document.querySelector(".phHead").addEventListener("pointerdown", startScrub);
+$("scroller").addEventListener("contextmenu", e => {
+  const band = e.target.closest(".trband:not(.ghost)");
+  if (band) {
+    e.preventDefault();
+    const x = S.v.seams.find(y => y.id === band.dataset.sid); if (!x) return;
+    S.selSeam = x.id; S.focus = "timeline"; renderTimeline();
+    return showMenu(e.clientX, e.clientY, [["전환 지우기", () => { S.selSeam = null; doOp("remove_seam", { seam_id: x.id }); }]]);
+  }
+  const ce = e.target.closest(".clip");
+  if (ce) {
+    const [, c] = findClip(ce.dataset.cid);
+    if (isImageClip(c)) { e.preventDefault(); S.sel = new Set([c.id]); renderTimeline(); renderInspector(); imageMenu(c, e.clientX, e.clientY); }
+  }
+});
 $("ruler").addEventListener("contextmenu", e => {
   const mk = e.target.closest(".marker"); if (!mk) return;
   e.preventDefault();
@@ -954,7 +1211,13 @@ $("poolList").addEventListener("dragstart", e => {
   const it = e.target.closest(".mitem"); if (!it) return;
   e.dataTransfer.setData("text/nfc-media", it.dataset.mid);
   e.dataTransfer.effectAllowed = "copy";
+  S.mediaDrag = it.dataset.mid;
+  if ((mediaOf(it.dataset.mid) || {}).kind === "image" && hasClips()) {
+    if (S.playing) api.play(false).then(r => { if (r && r.ok) { S.playing = r.playing; renderPlayhead(); } });
+    S.playing = false; S.dropView = true; updateStage();
+  }
 });
+$("poolList").addEventListener("dragend", () => { S.mediaDrag = null; endDropView(); });
 $("poolList").addEventListener("dblclick", e => {
   const it = e.target.closest(".mitem"); if (!it) return;
   api.add_to_timeline([it.dataset.mid], null).then(apply);
@@ -990,7 +1253,13 @@ $("scroller").addEventListener("dragover", e => {
     return;
   }
   if (![...e.dataTransfer.types].includes("text/nfc-media")) return;
-  e.preventDefault(); dropLine(e.ctrlKey ? fsnap(tAt(e.clientX)) : edgeNear(tAt(e.clientX)));
+  e.preventDefault();
+  if ((mediaOf(S.mediaDrag) || {}).kind === "image" && !e.ctrlKey) {
+    dropLine(fsnap(tAt(e.clientX)));
+    $("status").textContent = "놓으면 이 시간에 영상 위로 겹쳐 들어갑니다 (Ctrl: 같은 트랙에 갈라 끼우기)";
+    return;
+  }
+  dropLine(e.ctrlKey ? fsnap(tAt(e.clientX)) : edgeNear(tAt(e.clientX)));
   $("status").textContent = e.ctrlKey ? "놓으면 이 자리에서 갈라 끼웁니다" : "놓으면 가까운 클립 경계에 끼웁니다 (Ctrl: 이 자리에서 갈라 끼우기)";
 });
 $("scroller").addEventListener("dragleave", e => { if (!$("scroller").contains(e.relatedTarget)) { dropLine(null); trGhost(null); } });
@@ -1001,6 +1270,17 @@ $("scroller").addEventListener("drop", e => {
   if (!mid) return;
   e.preventDefault();
   const split = e.ctrlKey;
+  endDropView();
+  if ((mediaOf(mid) || {}).kind === "image" && !split) {
+    let tid = null;
+    for (const el of document.querySelectorAll(".lane")) {
+      const r = el.getBoundingClientRect();
+      if (e.clientY >= r.top && e.clientY < r.bottom) tid = el.dataset.tid;
+    }
+    return api.add_to_timeline([mid], fsnap(tAt(e.clientX)), tid, false).then(r => {
+      apply(r); renderStatus(); if (r.ok) { S.focus = "timeline"; status("영상 위에 이미지를 겹쳐 넣었습니다. 막대 끝을 끌어 길이를 바꿉니다"); }
+    });
+  }
   api.add_to_timeline([mid], split ? fsnap(tAt(e.clientX)) : edgeNear(tAt(e.clientX)), null, split).then(r => { apply(r); renderStatus(); });
 });
 
@@ -1018,6 +1298,7 @@ document.addEventListener("click", e => {
     else if (act === "cache") api.change_cache().then(r => { if (r.ok && r.settings) { S.settings = r.settings; renderInspector(); status("캐시 위치를 바꿨습니다. 준비물을 새 위치에 다시 만듭니다"); } });
     else if (act === "logo") { S.settings.logo = (S.settings.logo || "red") === "red" ? "white" : "red"; api.set_setting("logo", S.settings.logo); renderTop(); renderInspector(); }
     else if (act === "unlink") doOp("unlink", { clip_ids: [...partners(S.sel)] });
+    else if (act.startsWith("xf_")) { const [, c] = findClip([...S.sel][0]); if (c) doOp("set_xform", { clip_ids: [c.id], xf: presetXf(c, act.slice(3)) }); }
     return;
   }
   const o = e.target.closest("[data-open]"); if (o) { openProject(o.dataset.open); return; }

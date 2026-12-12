@@ -126,9 +126,9 @@ with sync_playwright() as p:
     lane = page.locator('.lane[data-kind="video"]').bounding_box()
     alane = page.locator('.lane[data-kind="audio"]').bounding_box()
     c2 = clip_box(page, s["clips"][0][1][1][0])
-    page.mouse.move(c2["x"] + 5, alane["y"] + alane["height"] + 30)       # 소리 트랙 아래 빈 곳에서
+    page.mouse.move(c2["x"] + 5, alane["y"] - 30)       # 트랙은 아래에서부터 쌓이므로 맨 위 트랙 위 빈 곳에서
     page.mouse.down()
-    page.mouse.move(page.viewport_size["width"] - 40, lane["y"] + 10, steps=8)
+    page.mouse.move(page.viewport_size["width"] - 40, lane["y"] + lane["height"] - 10, steps=8)
     page.screenshot(path=f"{OUT}/05_box.png")
     page.mouse.up()
     s = st(page)
@@ -260,8 +260,8 @@ with sync_playwright() as p:
     # 트랙 추가·지우기
     page.locator("#addA").click()
     page.wait_for_function("window.__nfcState.v.tracks.length === 3")
-    page.locator('.thead').last.hover()
-    page.locator('.thead').last.locator('button.del').click()
+    page.locator('.thead').first.hover()                   # 새 트랙은 맨 위에 생긴다
+    page.locator('.thead').first.locator('button.del').click()
     page.wait_for_function("window.__nfcState.v.tracks.length === 2")
     check("빈 트랙 지우기", True)
     page.locator('.thead[data-tid="a1"]').hover()

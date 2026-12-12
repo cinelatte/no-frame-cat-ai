@@ -305,6 +305,48 @@ class OpsTest(unittest.TestCase):
         ops.check(tl, md)
         self.assertEqual(vclips(tl)[0].dur, 600 * F)
 
+    def test_image_above_video(self):
+        ed = editor(2)
+        tl = ed.timeline
+        a, b = vclips(tl)
+        img = Media(id="i1", path="C:/a.png", kind="image", dur=ops.IMAGE_DUR, size=(4000, 1000), sig="img")
+        small = Media(id="i2", path="C:/b.png", kind="image", dur=ops.IMAGE_DUR, size=(300, 200), sig="img2")
+        # 영상 위에 놓으면 바로 위에 새 트랙 (소리 트랙 아래)
+        tl1 = ops.place_image(tl, img, 30 * F, track_id="v1", clip_id="im1")
+        self.assertEqual([t.id for t in tl1.tracks][0], "v1")
+        self.assertEqual(tl1.tracks[1].kind, "video")
+        self.assertEqual(tl1.tracks[-1].id, "a1")
+        c = tl1.tracks[1].clips[0]
+        self.assertEqual((c.start, c.dur), (30 * F, ops.IMAGE_LEN))
+        self.assertEqual(c.data["xf"], {"x": 0, "y": 300, "w": 1920, "h": 480})      # 큰 이미지는 화면 안으로
+        self.assertEqual(ops.default_xf(small, (1920, 1080)), {"x": 810, "y": 440, "w": 300, "h": 200})  # 작으면 원본
+        # 같은 시간에 하나 더 → 위 트랙이 차 있으니 그 위에 또 새 트랙
+        tl2 = ops.place_image(tl1, small, 32 * F, track_id="v1", clip_id="im2")
+        self.assertEqual([t.kind for t in tl2.tracks], ["video", "video", "video", "audio"])
+        # 비어 있는 시간이면 이미 있는 위 트랙의 빈자리에
+        tl3 = ops.place_image(tl2, small, 200 * F, track_id="v1", clip_id="im3")
+        self.assertEqual(len(tl3.tracks), 4)
+        self.assertIn("im3", [x.id for x in tl3.tracks[1].clips])
+        # 가운데 화면에 놓기 (트랙 없음) → 그 시간 맨 위 위에
+        tl4 = ops.place_image(tl3, small, 31 * F, clip_id="im4")
+        self.assertEqual(tl4.tracks[3].kind, "video")
+        self.assertIn("im4", [x.id for x in tl4.tracks[3].clips])
+        ops.check(tl4, {**ed.media_dur(), "i1": ops.IMAGE_DUR, "i2": ops.IMAGE_DUR})
+        # 합성 조각: 겹친 구간은 comp, 10초 눈금으로 나뉨
+        segs = resolve.video_segments(tl1, {}, images={"i1", "i2"})
+        comp = [g for g in segs if g.kind == "comp"]
+        self.assertEqual(sum(g.dur for g in comp), ops.IMAGE_LEN)
+        self.assertEqual(comp[0].clip, a.id)
+        self.assertEqual(comp[0].over, ("im1",))
+        self.assertEqual(sum(g.dur for g in segs), tl1.end)
+        # 크기·위치
+        tl5 = ops.set_xform(tl1, ["im1"], {"x": 10, "y": 20, "w": 400, "h": 100})
+        self.assertEqual(tl5.tracks[1].clips[0].data["xf"]["w"], 400)
+        # 트랙 순서 바꾸기
+        tl6 = ops.move_track(tl2, tl2.tracks[2].id, 0)
+        self.assertEqual(tl6.tracks[0].id, tl2.tracks[2].id)
+        self.assertIs(ops.move_track(tl2, "v1", 0), tl2)
+
     def test_remove_track(self):
         tl0 = ops.add_track(editor().timeline, "audio", track_id="a2")
         tl0 = ops.place(tl0, "a2", Clip("bgm", 0, 100 * F, media="m9"))

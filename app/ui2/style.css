@@ -130,8 +130,8 @@ h4 { margin: 0; font-size: 12px; color: var(--mute); font-weight: 600; }
 .thead button.del { visibility: hidden; }
 .thead:hover button.del { visibility: visible; }
 .thead button.del:hover { color: var(--accent); }
-.addTrack { display: flex; gap: 4px; padding: 6px; border-top: 1px solid var(--line); }
-.addTrack button { flex: 1; white-space: nowrap; padding: 0 4px; }
+.addTrack { display: flex; gap: 3px; padding: 2px 4px; align-items: center; }
+.addTrack button { flex: 1; white-space: nowrap; padding: 0 2px; height: 20px; font-size: 10.5px; }
 #scroller { flex: 1; overflow: auto; position: relative; min-width: 0; }
 #content { position: relative; min-height: 100%; }
 #ruler { position: sticky; top: 0; height: 26px; background: var(--panel); border-bottom: 1px solid var(--line); z-index: 4; cursor: pointer; }
@@ -240,3 +240,42 @@ body.scrubbing, body.scrubbing * { cursor: grabbing !important; }
 .trband .bh { position: absolute; top: 0; bottom: 0; width: 8px; cursor: ew-resize; background: rgba(255, 209, 102, .9); }
 .trband .bh.l { left: 0; } .trband .bh.r { right: 0; }
 .trband.wait::after { content: "준비 중"; position: absolute; right: 10px; bottom: 1px; font-size: 9px; color: #2b2410; }
+
+/* 탭·단추 글자가 줄바꿈되지 않게 */
+.phead { flex-wrap: nowrap; white-space: nowrap; gap: 2px; }
+.phead .ptab, .phead #bImport { white-space: nowrap; flex: none; }
+.phead .ptab { padding: 0 8px; }
+.phead #bImport { padding: 0 8px; }
+
+/* 트랙 머리: 끌어서 순서 바꾸기 */
+.thead { cursor: grab; }
+.thead button { cursor: pointer; }
+#headDrop { position: fixed; height: 2px; background: var(--accent); z-index: 50; pointer-events: none; }
+
+/* 이미지 클립 */
+.clip.v.img { background-size: auto 100%; background-repeat: repeat-x; }
+
+/* 오른쪽 클릭 메뉴 */
+#ctxmenu { position: fixed; z-index: 100; background: var(--popup); border: 1px solid var(--line2); border-radius: 7px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.35); padding: 4px; min-width: 190px; display: flex; flex-direction: column; }
+#ctxmenu button { border: 0; background: transparent; text-align: left; padding: 6px 10px; height: auto; border-radius: 5px; font-size: 12px; }
+#ctxmenu button:hover { background: var(--lane); }
+#ctxmenu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
+
+/* 가운데 화면: 크기 고르기와 편집용 정지 화면 */
+#vzoom { margin-left: 8px; height: 26px; background: var(--field); color: var(--text); border: 1px solid var(--line); border-radius: 5px; }
+#vpan { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; }
+#vpan[hidden] { display: none; }
+#vpan input { width: 80px; accent-color: var(--accent); }
+#stage { position: absolute; inset: 0; overflow: hidden; background: #000; z-index: 3; }
+#stage[hidden] { display: none; }
+#stage .canvas { position: absolute; background: #000; outline: 1px solid rgba(255,255,255,.15); }
+#stage .canvas > img.base { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; user-select: none; }
+#stage .simg { position: absolute; cursor: move; }
+#stage .simg img { width: 100%; height: 100%; display: block; pointer-events: none; user-select: none; }
+#stage .simg.sel { outline: 1px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.6); }
+#stage .hd { position: absolute; width: 10px; height: 10px; background: #fff; border: 1px solid #333; border-radius: 2px; }
+#stage .hd.nw { left: -6px; top: -6px; cursor: nwse-resize; } #stage .hd.se { right: -6px; bottom: -6px; cursor: nwse-resize; }
+#stage .hd.ne { right: -6px; top: -6px; cursor: nesw-resize; } #stage .hd.sw { left: -6px; bottom: -6px; cursor: nesw-resize; }
+#stage .stageNote { position: absolute; left: 8px; bottom: 6px; font-size: 11px; color: #ddd; background: rgba(0,0,0,.55);
+  padding: 3px 8px; border-radius: 4px; pointer-events: none; }

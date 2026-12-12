@@ -101,6 +101,32 @@ def thumbnail(path, cache_dir, sig, at=1.0, width=192):
         return "data:image/jpeg;base64," + base64.b64encode(f.read()).decode()
 
 
+def frame_jpeg(path, at, width=1280):
+    """영상 한 장을 data URI로 (편집용 정지 화면)."""
+    ffmpeg, _ = tools()
+    r = subprocess.run([ffmpeg, "-v", "error", "-ss", f"{max(0.0, at):.4f}", "-i", path, "-frames:v", "1",
+                        "-vf", f"scale='min({width},iw)':-2", "-q:v", "3", "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
+                       capture_output=True, **_NOWIN)
+    if r.returncode or not r.stdout:
+        return ""
+    return "data:image/jpeg;base64," + base64.b64encode(r.stdout).decode()
+
+
+def image_preview(path, cache_dir, sig, size=1600):
+    """이미지 미리보기 PNG를 data URI로 (투명한 곳 그대로)."""
+    out = os.path.join(cache_dir, f"{sig}_img{size}.png")
+    if not os.path.exists(out):
+        os.makedirs(cache_dir, exist_ok=True)
+        ffmpeg, _ = tools()
+        subprocess.run([ffmpeg, "-v", "error", "-y", "-i", path, "-frames:v", "1", "-vf",
+                        f"format=rgba,scale='min({size},iw)':'min({size},ih)':force_original_aspect_ratio=decrease", out],
+                       capture_output=True, **_NOWIN)
+        if not os.path.exists(out):
+            return ""
+    with open(out, "rb") as f:
+        return "data:image/png;base64," + base64.b64encode(f.read()).decode()
+
+
 def black_clip(cache_dir, fps):
     """빈자리에 틀 검은 화면 (10분짜리). 화면에서 늘려 보이므로 작게 만들어 금방 끝난다."""
     size = (128, 72)

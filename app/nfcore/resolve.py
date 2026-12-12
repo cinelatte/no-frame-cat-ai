@@ -11,6 +11,8 @@ import hashlib
 import json
 from dataclasses import dataclass, replace
 
+from .time import TPS
+
 from . import CORE_VERSION
 from .time import secs
 
@@ -55,35 +57,58 @@ class Seg:
     src_in: int = 0
     clip: str = ""
     wait: str = ""       # 아직 못 만든 캐시 열쇠 (있으면 '준비 중'으로 가공 전 화면을 튼다)
+    over: tuple = ()     # comp: 위에 겹칠 이미지 클립 id (아래에서 위 순서). clip은 밑에 깔린 영상 클립(없으면 "")
 
     @property
     def end(self):
         return self.start + self.dur
 
 
-def _top_clips(tl):
-    """시간 구간마다 맨 위에 보이는 영상 클립. [(시작, 끝, 클립 또는 None)]"""
+COMP_CHUNK = 10 * TPS     # 겹친 구간은 10초 눈금으로 나눠 만든다 (고친 곳만 다시 만들게)
+
+
+def _stacks(tl, images=frozenset()):
+    """시간 구간마다 보이는 것: (시작, 끝, 밑에 깔린 영상 클립 또는 None, 위에 겹친 이미지 클립들).
+    트랙은 목록 뒤쪽이 위. 영상 클립은 화면 전체를 덮어 그 아래를 가리고, 이미지는 위에 겹친다."""
     tracks = [t for t in tl.tracks if t.kind == "video" and not t.hide]
     cuts = sorted({0, tl.end} | {x for t in tracks for c in t.clips for x in (c.start, c.end)})
     out = []
     for a, b in zip(cuts, cuts[1:]):
-        top = None
-        for t in tracks:                       # 뒤에 있는 트랙이 위
+        base, over = None, []
+        for t in tracks:
             for c in t.clips:
                 if c.start <= a and b <= c.end:
-                    top = c
-        if out and out[-1][2] is top and out[-1][1] == a:
-            out[-1] = (out[-1][0], b, top)
+                    if c.media in images:
+                        over.append(c)
+                    else:
+                        base, over = c, []
+        over = tuple(over)
+        if out and out[-1][2] is base and out[-1][3] == over and out[-1][1] == a:
+            out[-1] = (out[-1][0], b, base, over)
         else:
-            out.append((a, b, top))
+            out.append((a, b, base, over))
     return out
 
 
-def video_segments(tl, sigs=None, cached=lambda key: False):
-    """화면에 틀 영상 조각을 시간 순으로. sigs: {소재 id: 파일 지문}"""
+def _top_clips(tl):
+    """(옛 이름) 시간 구간마다 맨 위에 보이는 영상 클립."""
+    return [(a, b, over[-1] if over else base) for a, b, base, over in _stacks(tl)]
+
+
+def video_segments(tl, sigs=None, cached=lambda key: False, images=frozenset()):
+    """화면에 틀 영상 조각을 시간 순으로. sigs: {소재 id: 파일 지문}. images: 이미지 소재 id들.
+    이미지가 겹친 구간은 kind="comp" 조각으로 돌려준다 (부르는 쪽이 만들어 둔 합성 화면으로 바꾼다)."""
     sigs = sigs or {}
     segs = []
-    for a, b, c in _top_clips(tl):
+    for a, b, c, over in _stacks(tl, images):
+        if over:
+            t = a
+            while t < b:
+                n = min(b, (t // COMP_CHUNK + 1) * COMP_CHUNK) - t
+                segs.append(Seg(t, n, "comp", c.media if c else "", (c.src_in + t - c.start) if c else 0,
+                                c.id if c else "", over=tuple(x.id for x in over)))
+                t += n
+            continue
         if c is None:
             segs.append(Seg(a, b - a, "gap"))
             continue
@@ -104,8 +129,7 @@ def video_segments(tl, sigs=None, cached=lambda key: False):
         if cached(key):
             segs = _cover(segs, Seg(z0, z1 - z0, "cache", key, 0, s.id))
         else:
-            segs = [Seg(g.start, g.dur, g.kind, g.ref, g.src_in, g.clip, g.wait or key)
-                    if g.start < z1 and z0 < g.end else g for g in segs]
+            segs = [replace(g, wait=g.wait or key) if g.start < z1 and z0 < g.end else g for g in segs]
     return segs
 
 
@@ -117,10 +141,10 @@ def _cover(segs, new):
             out.append(g)
             continue
         if g.start < new.start:
-            out.append(Seg(g.start, new.start - g.start, g.kind, g.ref, g.src_in, g.clip, g.wait))
+            out.append(replace(g, dur=new.start - g.start))
         if new.end < g.end:
             d = new.end - g.start
-            out.append(Seg(new.end, g.end - new.end, g.kind, g.ref, g.src_in + d, g.clip, g.wait))
+            out.append(replace(g, start=new.end, dur=g.end - new.end, src_in=g.src_in + d))
     out.append(new)
     return sorted(out, key=lambda g: g.start)
 

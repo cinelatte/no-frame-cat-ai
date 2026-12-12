@@ -182,6 +182,13 @@ class MpvViewer(_Base):
             self.log.info("소리만 바꿈: 섞은 소리 %s", "예" if audio else "아니오")
             return True
 
+    def set_zoom(self, zoom, pan_x=0.0, pan_y=0.0):
+        """가운데 화면 확대: zoom은 맞춤 대비 log2 배율, pan은 화면 크기 대비 이동."""
+        with self.lock:                        # 파일을 바꿔 넣어도 그대로 남는 설정이라 언제든 넣어 둔다
+            self.p["video-zoom"] = float(zoom)
+            self.p["video-pan-x"] = float(pan_x)
+            self.p["video-pan-y"] = float(pan_y)
+
     def _target(self, t):
         return max(0.0, (self.snap(t) - self.frame / 4) / TPS)   # 목표 프레임 시작보다 조금 앞 (재생 시험 결과)
 
@@ -232,6 +239,9 @@ class NullViewer(_Base):
 
     def set_audio(self, audio):
         return True
+
+    def set_zoom(self, zoom, pan_x=0.0, pan_y=0.0):
+        self.zoom = (zoom, pan_x, pan_y)
 
     def seek(self, t):
         self.t = self.snap(t)

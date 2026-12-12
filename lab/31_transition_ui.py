@@ -79,7 +79,7 @@ with sync_playwright() as p:
     page.mouse.up()
     page.wait_for_function("window.__nfcState.v.seams[0].post / window.__nfcState.v.frame > 12", timeout=5000)
     s2 = seams(page)
-    check("오른쪽 끝 끌기: 뒤쪽만 길어짐", s2[0][3] == 12 and s2[0][4] > 12, str(s2))
+    check("오른쪽 끝 끌기: 양쪽이 같이 길어짐 (캠타시아)", s2[0][3] > 12 and s2[0][3] == s2[0][4], str(s2))
     # 왼쪽 끝을 끌어 앞쪽 줄이기
     bh = page.locator(".trband .bh.l").bounding_box()
     page.mouse.move(bh["x"] + 3, bh["y"] + bh["height"] / 2)
@@ -88,7 +88,7 @@ with sync_playwright() as p:
     page.mouse.up()
     time.sleep(0.4)
     s3 = seams(page)
-    check("왼쪽 끝 끌기: 앞쪽만 짧아짐", s3[0][3] < 12 and s3[0][4] == s2[0][4], str(s3))
+    check("왼쪽 끝 끌기: 양쪽이 같이 짧아짐", s3[0][3] < s2[0][3] and s3[0][3] == s3[0][4], str(s3))
 
     # 다른 효과를 같은 자리에 놓으면 효과만 바뀜
     page.drag_and_drop('.tritem[data-kind="tr_white"]', "#scroller",
@@ -108,6 +108,25 @@ with sync_playwright() as p:
     s5 = seams(page)
     fo = [x for x in s5 if x[2] == ""]
     check("맨 뒤에 놓기: 페이드 아웃 1초", fo and fo[0][0] == "tr_black" and fo[0][3:] == [24, 0], str(s5))
+
+    # 놓자마자 Delete → 지워짐 (전에는 왼쪽 탭을 보고 있어서 안 지워졌음)
+    n_before = len(seams(page))
+    first = vc[0]
+    fb = page.locator(f'.clip[data-cid="{first[0]}"]').bounding_box()
+    page.drag_and_drop('.tritem[data-kind="tr_black"]', "#scroller",
+                       target_position={"x": fb["x"] + 4 - page.locator("#scroller").bounding_box()["x"],
+                                        "y": lane["y"] + lane["height"] / 2 - page.locator("#scroller").bounding_box()["y"]})
+    page.wait_for_function(f"window.__nfcState.v.seams.length === {n_before + 1}", timeout=5000)
+    page.keyboard.press("Delete")
+    time.sleep(0.5)
+    check("전환을 놓자마자 Delete로 지우기", len(seams(page)) == n_before, str(seams(page)))
+    # 우클릭 → 전환 지우기
+    page.locator(".trband").first.click(button="right")
+    page.locator("#ctxmenu button", has_text="전환 지우기").click()
+    time.sleep(0.5)
+    check("우클릭 메뉴로 전환 지우기", len(seams(page)) == n_before - 1, str(seams(page)))
+    page.keyboard.press("Control+z")
+    time.sleep(0.4)
 
     # 고르고 Delete → 지워짐, Ctrl+Z → 돌아옴
     page.locator(".trband").first.click()

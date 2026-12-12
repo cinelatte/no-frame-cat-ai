@@ -65,6 +65,7 @@ class Api:
         self.playing = False
         self.media_rev = 0
         self._thumbs = {}
+        self._frames, self._imgs = {}, {}
         self._auto_rev = 0
         self._reload_timer = None
         self._lock = threading.RLock()
@@ -277,9 +278,11 @@ class Api:
         self._notify({"type": "media", "media_rev": self.media_rev})
 
     @safe
-    def add_to_timeline(self, media_ids, at=None, track=None, split=False):
+    def add_to_timeline(self, media_ids, at=None, track=None, split=False, xf=None):
         """미디어를 타임라인에. at이 없으면 끝에 붙인다.
-        at이 있으면: split=False → 가까운 클립 경계에 끼워 넣기, split=True → 바로 그 자리에서 갈라 끼우기 (뒤는 밀림)."""
+        at이 있으면: split=False → 가까운 클립 경계에 끼워 넣기, split=True → 바로 그 자리에서 갈라 끼우기 (뒤는 밀림).
+        이미지(split=False)는 캠타시아처럼 놓은 시간에 영상 위로 겹쳐 놓는다 (track이 없으면 가운데 화면에 놓은 것).
+        xf: 이미지 위치·크기 (가운데 화면에 놓을 때)."""
         by = self._ed.project.media_by_id()
         tl = self._ed.timeline
         with self._lock:
@@ -287,6 +290,9 @@ class Api:
                 m = by[mid]
                 if at is None:
                     tl = ops.append_media(tl, m)
+                elif m.kind == "image" and not split:
+                    tl = ops.place_image(tl, m, at, track_id=track, xf=xf)
+                    at += ops.IMAGE_LEN
                 else:
                     from nfcore.model import Clip, new_id
                     link = new_id("l") if m.kind == "video" and m.audio else None
@@ -300,7 +306,8 @@ class Api:
                     tl = ops.insert(tl, at, items)
                     at += dur
             ops.check(tl, self._ed.media_dur())
-            self._ed.history.commit(replace(self._ed.project, timeline=tl), "갈라 끼워 넣기" if split else "타임라인에 넣기")
+            label = "갈라 끼워 넣기" if split else "이미지 넣기" if all(by[i].kind == "image" for i in media_ids) else "타임라인에 넣기"
+            self._ed.history.commit(replace(self._ed.project, timeline=tl), label)
         return self._changed()
 
     @safe
@@ -493,14 +500,14 @@ class Api:
             sigs = {m.id: m.sig for m in p.media}
             self._queue_prep(p)
             root = self._cache
-            segs = resolve.video_segments(tl, sigs, cached=lambda k: os.path.exists(prep.render_path(root, k)))
-            segs = self._still_pieces(segs, by, tl)
+            images = frozenset(m.id for m in p.media if m.kind == "image")
+            segs = resolve.video_segments(tl, sigs, cached=lambda k: os.path.exists(prep.render_path(root, k)),
+                                          images=images)
+            segs = self._comp_pieces(segs, tl, by, sigs)
 
             def path_of(g):
                 if g.kind == "cache":
                     return prep.render_path(root, g.ref)
-                if g.kind == "still":
-                    return g.ref
                 m = by[g.ref]
                 px = prep.proxy_path(root, m)
                 return px if prep.needs_proxy(m) and os.path.exists(px) else m.path
@@ -519,23 +526,31 @@ class Api:
             self._log.exception("재생 목록 다시 넣기 실패")
             self._notify({"type": "error", "text": f"재생 화면을 새로 고치지 못했습니다: {e}"})
 
-    def _still_pieces(self, segs, by, tl):
-        """이미지 조각 → 10초짜리 정지 화면을 이어 튼다. 아직 안 만들어졌으면 검은 화면."""
-        out = []
+    def _comp_pieces(self, segs, tl, by, sigs):
+        """이미지가 겹친 조각 → 만들어 둔 합성 화면. 아직이면 밑 영상(없으면 검은 화면)으로 틀고 뒤에서 만든다."""
+        if not any(g.kind == "comp" for g in segs):
+            return segs
+        root = self._cache
+        by_clip = {c.id: c for _, c in tl.clips()}
+        out, todo = [], []
         for g in segs:
-            m = by.get(g.ref) if g.kind == "media" else None
-            if not m or m.kind != "image":
+            if g.kind != "comp":
                 out.append(g)
                 continue
-            path = prep.render_path(self._cache, prep.still_key(m, tl.size, tl.fps))
-            if not os.path.exists(path):
-                out.append(resolve.Seg(g.start, g.dur, "gap"))
+            if any(by_clip[c].media not in by or not os.path.exists(by[by_clip[c].media].path) for c in g.over):
+                out.append(resolve.Seg(g.start, g.dur, "media", g.ref, g.src_in, g.clip) if g.ref else
+                           resolve.Seg(g.start, g.dur, "gap"))
                 continue
-            t = 0
-            while t < g.dur:
-                n = min(prep.STILL_LEN, g.dur - t)
-                out.append(resolve.Seg(g.start + t, n, "still", path, 0, g.clip))
-                t += n
+            k = prep.comp_key(g, by_clip, by, sigs, tl.size, tl.fps)
+            if os.path.exists(prep.render_path(root, k)):
+                out.append(resolve.Seg(g.start, g.dur, "cache", k, 0, g.clip))
+                continue
+            out.append(resolve.Seg(g.start, g.dur, "media", g.ref, g.src_in, g.clip, wait=k) if g.ref else
+                       resolve.Seg(g.start, g.dur, "gap", wait=k))
+            todo.append((abs(g.start - self.pos), k, prep.comp_spec(g, by_clip, by, tl.size, tl.fps)))
+        for i, (_, k, spec) in enumerate(sorted(todo, key=lambda x: x[0])):
+            self._q.add("comp", lambda ctx, k=k, spec=spec: prep.render_comp(root, k, spec, ctx), lane="light",
+                        prio=8 if i < 2 else 6, key=k, label="이미지 겹치기")
         return out
 
     def _audio_edl(self, tl, by, sigs):
@@ -567,12 +582,6 @@ class Api:
             if m.audio and m.sig not in self._waves:
                 self._q.add("wave", lambda ctx, m=m: (m.sig, prep.make_wave(root, m)), lane="light", prio=3,
                             key=prep.wave_path(root, m), label=os.path.basename(m.path))
-        for m in p.media:
-            if m.kind == "image" and m.id in used and os.path.exists(m.path):
-                k = prep.still_key(m, tl.size, tl.fps)
-                if not os.path.exists(prep.render_path(root, k)):
-                    self._q.add("still", lambda ctx, m=m: prep.make_still(root, m, tl.size, tl.fps, ctx), lane="light",
-                                prio=7, key=k, label=os.path.basename(m.path))
         pos = {c.id: c for _, c in tl.clips()}
         for s in tl.seams:
             if s.kind not in ops.TRANSITIONS:
@@ -601,7 +610,7 @@ class Api:
             self._log.warning("준비 작업 실패 %s %s: %s", job.kind, job.label, job.error)
             if job.kind == "proxy":
                 self._notify({"type": "error", "text": f"가벼운 사본을 만들지 못했습니다 ({job.label}). 원본으로 재생합니다."})
-            elif job.kind in ("tr", "still"):
+            elif job.kind in ("tr", "comp"):
                 self._notify({"type": "error", "text": f"{'전환' if job.kind == 'tr' else '이미지'}을(를) 준비하지 못했습니다 ({job.label}). 기록 폴더의 editor.log를 봐 주세요."})
         if what == "done":
             if job.kind == "wave":
@@ -617,7 +626,7 @@ class Api:
         pend = self._q.pending()
         proxy = sum(j.kind == "proxy" for j in pend)
         mix = sum(j.kind == "mix" for j in pend)
-        tr = sum(j.kind in ("tr", "still") for j in pend)
+        tr = sum(j.kind in ("tr", "comp") for j in pend)
         parts = []
         if tr:
             parts.append(f"전환·이미지 준비 중 ({tr}개)")
@@ -674,6 +683,43 @@ class Api:
         return {}
 
     @safe
+    @safe
+    def view_zoom(self, zoom, pan_x=0.0, pan_y=0.0):
+        """가운데 화면 크기 (맞춤·50%·75%·100%…). zoom: 맞춤 대비 log2 배율."""
+        z = getattr(self._viewer, "set_zoom", None)
+        if z:
+            z(zoom, pan_x, pan_y)
+        return {}
+
+    @safe
+    def frame_image(self, t, width=1280):
+        """편집용 정지 화면: 그 시간에 밑에 깔린 영상 한 장 (이미지는 화면에서 따로 그린다). 없으면 검은 화면."""
+        p = self._ed.project
+        tl, by = p.timeline, p.media_by_id()
+        t = max(0, min(int(t), max(0, tl.end - tl.frame)))
+        images = frozenset(m.id for m in p.media if m.kind == "image")
+        base = next((c for a, b, c, _ in resolve._stacks(tl, images) if a <= t < b), None)
+        if base is None or base.media not in by or not os.path.exists(by[base.media].path):
+            return {"src": "", "t": t}
+        m = by[base.media]
+        px = prep.proxy_path(self._cache, m)
+        path = px if prep.needs_proxy(m) and os.path.exists(px) else m.path
+        at = (base.src_in + t - base.start) / TPS
+        key = (path, round(at * 1000), width)
+        if key not in self._frames:
+            if len(self._frames) > 40:
+                self._frames.clear()
+            self._frames[key] = mediamod.frame_jpeg(path, at, width)
+        return {"src": self._frames[key], "t": t}
+
+    @safe
+    def image_data(self, media_id):
+        """이미지 미리보기 (투명한 곳 그대로, 긴 쪽 1600까지)."""
+        m = self._ed.project.media_by_id()[media_id]
+        if m.id not in self._imgs:
+            self._imgs[m.id] = mediamod.image_preview(m.path, os.path.join(self._cache, "thumb"), m.sig)
+        return {"src": self._imgs[m.id]}
+
     def layout(self, rect, dpr=1.0):
         host = getattr(self._viewer, "host", None)
         key = (round(rect.get("w", 0)), round(rect.get("h", 0)), bool(rect.get("show")), dpr)

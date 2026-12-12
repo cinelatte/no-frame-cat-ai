@@ -46,7 +46,7 @@
     <section id="viewers">
       <div class="vwrap" id="vwL">
         <div class="vcap">원본</div>
-        <div class="vbox" id="vbox"><div id="welcome" class="welcome"></div></div>
+        <div class="vbox" id="vbox"><div id="welcome" class="welcome"></div><div id="stage" hidden></div></div>
       </div>
       <div class="vwrap" id="vwR" hidden>
         <div class="vcap">수정 예시</div>
@@ -62,6 +62,10 @@
           <button id="tEnd" class="icon" title="끝으로 (End)">⏭</button>
         </div>
         <span id="tcEnd" class="mute tcEnd">/ 00:00:00:00</span>
+        <span id="vpan" hidden title="확대했을 때 보는 곳 옮기기"><span class="mute">↔</span><input id="vpanX" type="range" min="-1" max="1" step="0.01" value="0">
+          <span class="mute">↕</span><input id="vpanY" type="range" min="-1" max="1" step="0.01" value="0"></span>
+        <select id="vzoom" title="가운데 화면 크기"><option value="fit">맞춤</option><option value="0.5">50%</option>
+          <option value="0.75">75%</option><option value="1">100%</option><option value="1.5">150%</option><option value="2">200%</option></select>
       </div>
     </section>
 
@@ -91,8 +95,8 @@
       <button data-cmd="zoom_fit" title="전체 보기 (Shift+Z)">전체</button>
     </div>
     <div id="tlBody">
-      <div id="heads"><div class="rulerHead"></div><div id="headList"></div>
-        <div class="addTrack"><button id="addV" class="small">+ 영상</button><button id="addA" class="small">+ 소리</button></div></div>
+      <div id="heads"><div class="rulerHead addTrack"><button id="addV" class="small" title="맨 위에 영상 트랙 추가">+ 영상</button><button id="addA" class="small" title="맨 위에 소리 트랙 추가">+ 소리</button></div>
+        <div id="headList"></div></div>
       <div id="scroller">
         <div id="content">
           <div id="ruler"></div>

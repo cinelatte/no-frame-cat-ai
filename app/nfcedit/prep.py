@@ -4,7 +4,7 @@
 - 섞은 소리: 타임라인을 10초 조각으로 나눠 섞는다. 편집하면 바뀐 조각만 다시 섞는다.
 - 파형: 1초에 100칸, 칸마다 가장 큰 소리 (0~255).
 - 전환: 전환이 덮는 구간만 결과 화면 크기로 만들어 둔다. 여분 프레임이 모자라면 끝 장면을 잠깐 멈춘 채로 섞는다.
-- 이미지: 화면을 꽉 채우고 가운데를 기준으로 자른 10초짜리 정지 화면을 만들어, 클립 길이만큼 이어 튼다.
+- 이미지: 영상 위에 겹친 구간을 10초 눈금으로 미리 합성해 둔다 (위치·크기는 클립의 xf). 밑에 영상이 없으면 한 장을 이어 붙인다.
 - 캐시 위치: 빠르고(NVMe > SSD) 여유 있는 드라이브를 처음에 한 번 고른다. 한도 20GB, 넘으면 오래된 것부터 지운다.
 """
 from __future__ import annotations
@@ -30,7 +30,6 @@ PROXY_VER = 1
 LIMIT = 20 * 2**30
 WAVE_RATE = 100                 # 파형 칸 / 초
 FOLDERS = ("proxy", "mix", "wave", "thumb", "render")
-STILL_LEN = 10 * TPS            # 이미지 정지 화면 한 조각
 
 
 # ── 캐시 위치 ─────────────────────────────────────────────
@@ -196,40 +195,99 @@ def render_path(root, key):
     return os.path.join(root, "render", key + ".mp4")
 
 
-def still_key(media, size, fps):
-    return cache_key("still", media.sig, list(view_size(size)), list(fps), STILL_LEN)
+def image_xf(clip, media, canvas):
+    from nfcore.ops import default_xf
+    xf = (clip.data or {}).get("xf") if clip is not None else None
+    return dict(xf) if xf else default_xf(media, canvas)
 
 
-def make_still(root, media, size, fps, ctx=None):
-    """이미지 → 10초짜리 정지 화면 (투명한 곳은 검게). 소리 자리는 조용한 소리로 채운다.
-    크기 맞추기는 한 장만 먼저 해 두고, 그 한 장을 이어 붙인다 (빠름)."""
-    out = render_path(root, still_key(media, size, fps))
+def _scaled(xf, canvas, view):
+    k = view[0] / canvas[0]
+    w, h = max(2, round(xf["w"] * k)), max(2, round(xf["h"] * k))
+    return {"x": round(xf["x"] * k), "y": round(xf["y"] * k), "w": w, "h": h}
+
+
+def comp_key(seg, by_clip, by, sigs, canvas, fps):
+    """이미지가 겹친 조각의 열쇠: 밑 영상 구간 + 이미지들의 파일·위치·크기 + 결과 규격."""
+    over = []
+    for cid in seg.over:
+        c = by_clip[cid]
+        over.append([sigs.get(c.media), image_xf(c, by[c.media], canvas)])
+    return cache_key("comp", list(view_size(canvas)), list(fps), seg.dur, sigs.get(seg.ref) if seg.ref else None,
+                     seg.src_in if seg.ref else 0, over)
+
+
+def comp_spec(seg, by_clip, by, canvas, fps):
+    view = view_size(canvas)
+    f = TPS * fps[1] // fps[0]
+    n = seg.dur // f
+    base = None
+    if seg.ref:
+        m = by[seg.ref]
+        at = seg.src_in
+        avail = max(1, min(n, (m.dur - at) // f))
+        base = {"path": m.path, "at": at / TPS, "avail": avail}
+    over = []
+    for cid in seg.over:
+        c = by_clip[cid]
+        m = by[c.media]
+        over.append({"path": m.path, **_scaled(image_xf(c, m, canvas), canvas, view)})
+    return {"size": list(view), "fps": list(fps), "n": n, "base": base, "over": over}
+
+
+def render_comp(root, key, spec, ctx=None):
+    """이미지를 겹친 조각 만들기. 밑에 영상이 없으면 한 장을 만들어 이어 붙인다 (빠름)."""
+    out = render_path(root, key)
     if os.path.exists(out):
         return out
-    w, h = view_size(size)
-    sec = STILL_LEN / TPS
+    w, h = spec["size"]
+    fps = tuple(spec["fps"])
+    rate = _rate(fps)
+    n = spec["n"]
+    sec = n * fps[1] / fps[0]
     ffmpeg, _ = tools()
-    frame = out + ".frame.png"
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    r = subprocess.run([ffmpeg, "-v", "error", "-y", "-i", media.path, "-filter_complex",
-                        f"color=c=black:s={w}x{h}[bg];[0:v]format=rgba,{_fill(w, h)}[fg];"
-                        f"[bg][fg]overlay=shortest=1:format=auto,format=rgb24[v]", "-map", "[v]", "-frames:v", "1", frame],
-                       capture_output=True, **NOWIN)
-    if r.returncode or not os.path.exists(frame):
-        raise RuntimeError(f"이미지를 읽지 못했습니다: {os.path.basename(media.path)} "
-                           f"{r.stderr.decode('utf-8', 'replace')[-200:]}")
-    cmd = [ffmpeg, "-v", "error", "-y", "-loop", "1", "-framerate", _rate(fps), "-t", f"{sec}", "-i", frame,
-           "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v", "-map", "1:a",
-           "-t", f"{sec}", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "stillimage", "-crf", "16",
-           "-g", "6", "-keyint_min", "6", "-pix_fmt", "yuv420p", "-r", _rate(fps), "-c:a", "aac", "-b:a", "32k",
-           "-movflags", "+faststart"]
-    try:
-        return _run(cmd, out, ctx, f"이미지를 준비하지 못했습니다: {os.path.basename(media.path)}")
-    finally:
+    enc = ["-c:v", "libx264", "-g", "6", "-keyint_min", "6", "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-r", rate,
+           "-c:a", "aac", "-b:a", "32k", "-movflags", "+faststart"]
+
+    def overlays(first, start):
+        ins, chain, cur = [], [], first
+        for i, o in enumerate(spec["over"]):
+            k = start + i
+            ins += ["-loop", "1", "-framerate", rate, "-t", f"{sec + 1:.3f}", "-i", o["path"]]
+            chain.append(f"[{k}:v]format=rgba,scale={o['w']}:{o['h']}[o{i}];"
+                         f"{cur}[o{i}]overlay={o['x']}:{o['y']}:format=auto:shortest=1[c{i}]")
+            cur = f"[c{i}]"
+        return ins, chain, cur
+
+    if spec["base"] is None:
+        frame = out + ".frame.png"
+        ins, chain, cur = overlays("[bg]", 0)
+        graph = f"color=c=black:s={w}x{h}:r={rate}:d=1[bg];" + ";".join(chain) + f";{cur}format=rgb24[v]"
+        r = subprocess.run([ffmpeg, "-v", "error", "-y", *ins, "-filter_complex", graph, "-map", "[v]",
+                            "-frames:v", "1", frame], capture_output=True, **NOWIN)
+        if r.returncode or not os.path.exists(frame):
+            raise RuntimeError("이미지를 겹치지 못했습니다. " + r.stderr.decode("utf-8", "replace")[-300:])
+        cmd = [ffmpeg, "-v", "error", "-y", "-loop", "1", "-framerate", rate, "-t", f"{sec:.6f}", "-i", frame,
+               "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v", "-map", "1:a",
+               "-frames:v", str(n), "-t", f"{sec:.6f}", "-preset", "ultrafast", "-tune", "stillimage", "-crf", "16", *enc]
         try:
-            os.remove(frame)
-        except OSError:
-            pass
+            return _run(cmd, out, ctx, "이미지를 겹치지 못했습니다.")
+        finally:
+            try:
+                os.remove(frame)
+            except OSError:
+                pass
+    b = spec["base"]
+    ins, chain, cur = overlays("[b]", 1)
+    graph = (f"[0:v]fps={rate},{_fill(w, h)},format=yuv420p,trim=end_frame={b['avail']},setpts=N/({rate})/TB,"
+             f"tpad=stop_mode=clone:stop={n},trim=end_frame={n},setpts=N/({rate})/TB[b];" + ";".join(chain) +
+             f";{cur}format=yuv420p[v]")
+    na = 1 + len(spec["over"])
+    cmd = [ffmpeg, "-v", "error", "-y", "-ss", f"{b['at']:.6f}", "-i", b["path"], *ins,
+           "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-filter_complex", graph, "-map", "[v]", "-map", f"{na}:a",
+           "-frames:v", str(n), "-t", f"{sec:.6f}", "-preset", "veryfast", "-crf", "18", *enc]
+    return _run(cmd, out, ctx, "이미지를 겹치지 못했습니다.")
 
 
 def seam_spec(s, left, right, by, fps, size):
@@ -243,7 +301,8 @@ def seam_spec(s, left, right, by, fps, size):
     def side(c, at, need):
         m = by[c.media]
         if m.kind == "image":
-            return {"path": m.path, "image": True, "at": 0.0, "hold": 0, "avail": need, "need": need}
+            return {"path": m.path, "image": True, "at": 0.0, "hold": 0, "avail": need, "need": need,
+                    "xf": _scaled(image_xf(c, m, size), size, view_size(size))}
         hold = 0
         if at < 0:
             hold, at = -at // f, 0
@@ -279,8 +338,9 @@ def render_seam(root, key, spec, ctx=None):
         i = len(labels)
         if side["image"]:
             inputs += ["-loop", "1", "-framerate", rate, "-t", f"{sec + 1:.3f}", "-i", side["path"]]
-            chains.append(f"color=c=black:s={w}x{h}:r={rate}[bg{i}];[{i}:v]format=rgba,{_fill(w, h)}[fg{i}];"
-                          f"[bg{i}][fg{i}]overlay=shortest=1:format=auto,format=yuv420p,setsar=1,"
+            o = side["xf"]
+            chains.append(f"color=c=black:s={w}x{h}:r={rate}[bg{i}];[{i}:v]format=rgba,scale={o['w']}:{o['h']}[fg{i}];"
+                          f"[bg{i}][fg{i}]overlay={o['x']}:{o['y']}:shortest=1:format=auto,format=yuv420p,setsar=1,"
                           f"trim=end_frame={side['need']},setpts=N/({rate})/TB[s{i}]")
         else:
             inputs += ["-ss", f"{side['at']:.6f}", "-i", side["path"]]

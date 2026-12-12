@@ -24,6 +24,16 @@ IMAGE_IN = 2 * 3600 * _TPS
 IMAGE_LEN = 5 * _TPS
 
 
+def default_xf(media, canvas):
+    """이미지를 처음 놓을 때의 위치·크기 (캔버스 픽셀). 화면보다 작으면 원본 크기, 크면 화면 안에 들어오게 줄인다.
+    가운데에 놓는다. (캠타시아 방식)"""
+    cw, ch = canvas
+    w, h = media.size or canvas
+    k = min(1.0, cw / w, ch / h)
+    w, h = max(1, round(w * k)), max(1, round(h * k))
+    return {"x": round((cw - w) / 2), "y": round((ch - h) / 2), "w": w, "h": h}
+
+
 def media_span(media):
     """타임라인에 처음 놓을 때의 (원본 시작, 길이)."""
     return (IMAGE_IN, IMAGE_LEN) if media.kind == "image" else (0, media.dur)
@@ -131,11 +141,26 @@ def _no_overlap(tl):
 
 # ── 트랙 ──────────────────────────────────────────────────
 
-def add_track(tl, kind, name="", track_id=None):
+def add_track(tl, kind, name="", track_id=None, at=None):
+    """트랙 추가. 트랙은 아래에서부터 쌓인다 (목록의 뒤쪽이 위, 위 트랙이 아래 트랙을 덮는다).
+    at: 넣을 자리 (0이 맨 아래). 없으면 맨 위."""
     n = sum(t.kind == kind for t in tl.tracks) + 1
     label = {"video": "영상", "audio": "소리", "text": "글자"}[kind]
     tr = Track(id=track_id or new_id("t"), kind=kind, name=name or f"{label} {n}")
-    return replace(tl, tracks=tl.tracks + (tr,))
+    ts = list(tl.tracks)
+    ts.insert(len(ts) if at is None else max(0, min(at, len(ts))), tr)
+    return replace(tl, tracks=tuple(ts))
+
+
+def move_track(tl, track_id, index):
+    """트랙 순서 바꾸기 (0이 맨 아래). 화면에서 겹치는 순서도 바뀐다."""
+    tr = tl.track(track_id)
+    ts = [t for t in tl.tracks if t.id != track_id]
+    index = max(0, min(int(index), len(ts)))
+    ts.insert(index, tr)
+    if [t.id for t in ts] == [t.id for t in tl.tracks]:
+        return tl
+    return replace(tl, tracks=tuple(ts))
 
 
 def remove_track(tl, track_id):
@@ -174,8 +199,10 @@ def append_media(tl, media: Media, v=None, a=None, at=None):
     start = at if at is not None else max((t.clips[-1].end for t in used if t.clips), default=0)
     link = new_id("l") if len(used) == 2 else None
     src, dur = media_span(media)
+    data = {"xf": default_xf(media, tl.size)} if media.kind == "image" else {}
     for t in used:
-        tl = place(tl, t.id, Clip(id=new_id("c"), start=start, dur=dur, media=media.id, src_in=src, link=link))
+        tl = place(tl, t.id, Clip(id=new_id("c"), start=start, dur=dur, media=media.id, src_in=src, link=link,
+                                  data=dict(data)))
     return tl
 
 
@@ -678,6 +705,55 @@ def remove_seam(tl, seam_id):
     return replace(tl, seams=keep)
 
 
+def _free(tr, t0, t1, skip=()):
+    return not any(c.start < t1 and t0 < c.end for c in tr.clips if c.id not in skip)
+
+
+def place_image(tl, media, at, track_id=None, xf=None, clip_id=None):
+    """이미지를 영상 위에 놓는다 (캠타시아 방식).
+    track_id: 놓은 트랙. 그 자리가 비어 있으면 거기에, 아니면 그 위 트랙 중 그 시간이 빈 곳에,
+    없으면 바로 위에 새 트랙을 만든다. track_id가 없으면(가운데 화면에 놓기) 그 시간에 보이는 맨 위 영상 위에."""
+    src, dur = IMAGE_IN, IMAGE_LEN
+    f = tl.frame
+    at = max(0, (int(at) + f // 2) // f * f)
+    t0, t1 = at, at + dur
+    vids = [i for i, t in enumerate(tl.tracks) if t.kind == "video"]
+    if track_id:
+        base = next(i for i, t in enumerate(tl.tracks) if t.id == track_id)
+        if tl.tracks[base].kind != "video":
+            base = max([i for i in vids if i < base] or vids[:1])
+    else:
+        hit = [i for i in vids if any(c.start <= at < c.end for c in tl.tracks[i].clips)]
+        base = hit[-1] if hit else vids[0]
+        if not hit and _free(tl.tracks[base], t0, t1) and not tl.tracks[base].lock:
+            track_id = tl.tracks[base].id
+    clip = Clip(id=clip_id or new_id("c"), start=at, dur=dur, media=media.id, src_in=src,
+                data={"xf": dict(xf or default_xf(media, tl.size))})
+    order = [base] if track_id else []
+    order += [i for i in vids if i > base]
+    for i in order:
+        tr = tl.tracks[i]
+        if not tr.lock and _free(tr, t0, t1):
+            return place(tl, tr.id, clip)
+    tid = new_id("t")
+    tl = add_track(tl, "video", track_id=tid, at=base + 1)
+    return place(tl, tid, clip)
+
+
+def set_xform(tl, clip_ids, xf):
+    """이미지의 위치·크기 (캔버스 픽셀: x, y, w, h)."""
+    xf = {k: round(float(xf[k])) for k in ("x", "y", "w", "h")}
+    if xf["w"] < 1 or xf["h"] < 1:
+        raise EditError("크기가 너무 작습니다")
+    ids = set(clip_ids)
+    if not ids:
+        raise EditError("고른 클립이 없습니다")
+    _need(tl, ids)
+    tracks = [replace(t, clips=tuple(replace(c, data={**c.data, "xf": xf}) if c.id in ids else c for c in t.clips))
+              for t in tl.tracks]
+    return replace(tl, tracks=tuple(tracks))
+
+
 def set_markers(tl, markers):
     return replace(tl, markers=tuple(markers))
 
@@ -692,6 +768,7 @@ OPS = {
     "set_clip": set_clip, "set_fx": set_fx, "del_fx": del_fx, "unlink": unlink, "silence": silence,
     "set_seam": set_seam, "set_markers": set_markers,
     "set_transition": set_transition, "remove_seam": remove_seam,
+    "move_track": move_track, "set_xform": set_xform,
 }
 
 # 되돌리기 목록에 보일 이름
@@ -701,4 +778,5 @@ LABELS = {
     "trim": "다듬기", "move": "옮기기", "drop_clips": "옮기기", "set_clip": "클립 설정", "set_fx": "효과", "del_fx": "효과 지우기",
     "unlink": "연결 풀기", "silence": "무음으로", "set_seam": "이음매 처리", "set_markers": "표시",
     "set_transition": "전환", "remove_seam": "전환 지우기",
+    "move_track": "트랙 순서 바꾸기", "set_xform": "이미지 크기·위치",
 }

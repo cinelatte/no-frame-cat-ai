@@ -68,8 +68,11 @@ def main():
 
     data = data_dir()
     api = Api(data, notify=push, dialogs=Dialogs())
+    import inspect
+    extra = {"maximized": True} if "maximized" in inspect.signature(webview.create_window).parameters else {}
     window = webview.create_window("NO FRAME CAT", url=str(UI), js_api=api, width=1440, height=900,
-                                   min_size=(1100, 700), background_color="#141518", text_select=False, zoomable=False)
+                                   min_size=(1100, 700), background_color="#141518", text_select=False, zoomable=False,
+                                   **extra)
     holder["w"] = window
 
     def on_closing():
@@ -96,6 +99,11 @@ def main():
             window.events.shown.wait(15)
         except Exception:       # noqa: BLE001
             pass
+        if not extra:                       # 옛 pywebview: 뜬 뒤 최대화
+            try:
+                window.maximize()
+            except Exception:   # noqa: BLE001
+                pass
         log = api._log
         try:
             folder = os.path.join(data, "libmpv")
