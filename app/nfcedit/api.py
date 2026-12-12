@@ -457,6 +457,7 @@ class Api:
                 os.remove(f)
             return {"recover": self._recoverable()}
         p = projfile.load(path)
+        p = replace(p, timeline=ops.pin_base(p.timeline))     # 영상·소리 트랙을 맨 아래에 붙여 둔다
         self._ed = Editor(p)
         self._ed.path = p.notes.get("saved_path") or None
         self._ed.history.saved_rev = -1          # 저장 전 상태로 표시

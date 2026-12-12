@@ -59,13 +59,13 @@ with sync_playwright() as p:
                        target_position={"x": c0["x"] + c0["width"] * 0.4 - sb["x"], "y": lb["y"] + lb["height"] / 2 - sb["y"]})
     page.wait_for_function("window.__nfcState.v.tracks.length === 3", timeout=8000)
     tr1 = tracks(page)
-    check("영상 위에 놓으면 바로 위에 새 트랙 (소리 트랙은 맨 위 그대로)",
-          [t[1] for t in tr1] == ["video", "video", "audio"] and len(tr1[1][2]) == 1, str([(t[0], t[1], len(t[2])) for t in tr1]))
-    ic = tr1[1][2][0]
+    check("영상 위에 놓으면 영상·소리 트랙 위에 새 트랙",
+          [t[1] for t in tr1] == ["video", "audio", "video"] and len(tr1[2][2]) == 1, str([(t[0], t[1], len(t[2])) for t in tr1]))
+    ic = tr1[2][2][0]
     check("이미지 막대: 놓은 시간, 처음 5초", ic[2] == 120 and abs(ic[1] - v1[0][2] * 0.4) < 12, str(ic))
     check("이미지는 원본 크기(화면보다 작으면)로 가운데", ic[4] and ic[4]["w"] <= 1920, str(ic[4]))
     order = page.evaluate("[...document.querySelectorAll('.thead')].map(h => h.dataset.tid)")
-    check("화면에서도 새 트랙은 영상 바로 위", order[-1] == "v1" and order[0] == "a1", str(order))
+    check("화면: 영상·소리는 맨 아래에 붙어 있고 이미지 트랙은 그 위", order[-2:] == ["a1", "v1"] and len(order) == 3, str(order))
 
     # 막대 끝을 끌어 길이 늘이기
     ib = page.locator(f'.clip[data-cid="{ic[0]}"]').bounding_box()
@@ -74,7 +74,7 @@ with sync_playwright() as p:
     page.mouse.move(ib["x"] + ib["width"] - 3 + 80, ib["y"] + ib["height"] / 2, steps=6)
     page.mouse.up()
     time.sleep(0.4)
-    ic2 = [c for c in tracks(page)[1][2] if c[0] == ic[0]][0]
+    ic2 = [c for c in tracks(page)[2][2] if c[0] == ic[0]][0]
     check("이미지 막대 끝 끌어 길게", ic2[2] > 120, str(ic2))
 
     # 이미지를 고르면 가운데 화면에 정지 화면 + 손잡이
@@ -91,7 +91,7 @@ with sync_playwright() as p:
     page.mouse.move(sel["x"] + sel["width"] / 2 + 60, sel["y"] + sel["height"] / 2 + 20, steps=6)
     page.mouse.up()
     time.sleep(0.5)
-    xf = [c for c in tracks(page)[1][2] if c[0] == ic[0]][0][4]
+    xf = [c for c in tracks(page)[2][2] if c[0] == ic[0]][0][4]
     check("가운데 화면에서 끌어 옮기기", xf["x"] > x0 and xf["w"] == ic[4]["w"], str(xf))
     # 모서리 끌어 키우기 (비율 유지)
     hd = page.locator("#stage .hd.se").bounding_box()
@@ -100,13 +100,13 @@ with sync_playwright() as p:
     page.mouse.move(hd["x"] + 5 + 50, hd["y"] + 5 + 10, steps=6)
     page.mouse.up()
     time.sleep(0.5)
-    xf2 = [c for c in tracks(page)[1][2] if c[0] == ic[0]][0][4]
+    xf2 = [c for c in tracks(page)[2][2] if c[0] == ic[0]][0][4]
     check("모서리 끌어 키우기 (비율 유지)", xf2["w"] > xf["w"] and abs(xf2["w"] / xf2["h"] - xf["w"] / xf["h"]) < 0.02, str(xf2))
     # 우클릭 → 화면 채우기
     page.locator("#stage .simg.sel").click(button="right")
     page.locator("#ctxmenu button", has_text="화면 채우기").click()
     time.sleep(0.5)
-    xf3 = [c for c in tracks(page)[1][2] if c[0] == ic[0]][0][4]
+    xf3 = [c for c in tracks(page)[2][2] if c[0] == ic[0]][0][4]
     check("우클릭 '화면 채우기'", xf3["w"] >= 1920 and xf3["h"] >= 1080, str(xf3))
     page.locator("#stage .simg.sel").click(button="right")
     page.locator("#ctxmenu button", has_text="원본 크기").click()
@@ -149,9 +149,8 @@ with sync_playwright() as p:
         check("가운데 화면에 놓기: 놓은 자리(왼쪽 위 1/4쯤)", cx < 960 and cy < 540, str(f))
     page.screenshot(path=f"{OUT}/04_canvas_drop.png")
 
-    # 트랙 순서 바꾸기: 이미지 트랙 머리를 맨 아래로 끌기
-    order = page.evaluate("[...document.querySelectorAll('.thead')].map(h => h.dataset.tid)")
-    img_tid = tracks(page)[1][0]
+    # 트랙 순서 바꾸기: 위쪽 이미지 트랙끼리 (맨 위 트랙을 맨 아래로 끌어도 영상·소리 위에 멈춤)
+    img_tid = tracks(page)[-1][0]
     h = page.locator(f'.thead[data-tid="{img_tid}"] .tn').bounding_box()
     last = page.locator(".thead").last.bounding_box()
     page.mouse.move(h["x"] + 10, h["y"] + 5)
@@ -159,7 +158,16 @@ with sync_playwright() as p:
     page.mouse.move(h["x"] + 10, last["y"] + last["height"] - 3, steps=8)
     page.mouse.up()
     time.sleep(0.5)
-    check("트랙 머리를 끌어 맨 아래로", tracks(page)[0][0] == img_tid, str([t[0] for t in tracks(page)]))
+    ids = [t[0] for t in tracks(page)]
+    check("트랙 머리를 끌어 순서 바꾸기 (영상·소리 위까지만)", ids[:3] == ["v1", "a1", img_tid], str(ids))
+    # 기본 트랙은 끌리지 않음
+    h = page.locator('.thead[data-tid="v1"] .tn').bounding_box()
+    page.mouse.move(h["x"] + 10, h["y"] + 5)
+    page.mouse.down()
+    page.mouse.move(h["x"] + 10, h["y"] - 120, steps=6)
+    page.mouse.up()
+    time.sleep(0.4)
+    check("기본 영상 트랙은 옮겨지지 않음", [t[0] for t in tracks(page)][:2] == ["v1", "a1"])
     page.screenshot(path=f"{OUT}/05_final.png")
     check("화면 스크립트 오류 없음", not errors, "; ".join(errors))
     b.close()

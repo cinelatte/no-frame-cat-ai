@@ -249,6 +249,7 @@ body.scrubbing, body.scrubbing * { cursor: grabbing !important; }
 
 /* 트랙 머리: 끌어서 순서 바꾸기 */
 .thead { cursor: grab; }
+.thead.pin { cursor: default; }
 .thead button { cursor: pointer; }
 #headDrop { position: fixed; height: 2px; background: var(--accent); z-index: 50; pointer-events: none; }
 

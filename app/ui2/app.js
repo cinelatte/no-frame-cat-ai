@@ -133,6 +133,11 @@ function renderPool() {
 }
 
 function trackOrder() { return [...S.v.tracks].reverse(); }   // 목록 뒤쪽이 위 (캠타시아처럼 아래에서부터 쌓임)
+// 맨 아래에 붙어 있는 기본 영상·소리 트랙 (옮길 수 없음)
+function basePair() {
+  const v = S.v.tracks.find(t => t.kind === "video"), a = S.v.tracks.find(t => t.kind === "audio");
+  return [v, a].filter(Boolean).map(t => t.id);
+}
 // 트랙 묶음을 타임라인 아래쪽에 붙인다 (위로 쌓여 감)
 function alignLanes() {
   const sc = $("scroller"), lanes = $("lanes");
@@ -155,7 +160,8 @@ function renderTimeline() {
   $("headList").innerHTML = order.map(tr => {
     const eye = tr.kind === "audio" ? (tr.mute ? "🔇" : "🔊") : (tr.hide ? "◌" : "◉");
     const eyeOn = tr.kind === "audio" ? tr.mute : tr.hide;
-    return `<div class="thead" style="height:${LANE_H[tr.kind]}px" data-tid="${tr.id}" title="끌어서 위아래 순서 바꾸기 (위 트랙이 화면에서 앞에 보입니다)">
+    const pin = basePair().includes(tr.id);
+    return `<div class="thead${pin ? " pin" : ""}" style="height:${LANE_H[tr.kind]}px" data-tid="${tr.id}" title="${pin ? "기본 영상·소리 트랙 (맨 아래에 붙어 있습니다)" : "끌어서 위아래 순서 바꾸기 (위 트랙이 화면에서 앞에 보입니다)"}">
       <span class="tn" title="${esc(tr.name)}">${esc(tr.name)}</span>
       <button data-tact="${tr.kind === "audio" ? "mute" : "hide"}" class="${eyeOn ? "on" : ""}" title="${tr.kind === "audio" ? "소리 끄기" : "화면에서 숨기기"}">${eye}</button>
       <button data-tact="lock" class="${tr.lock ? "on" : ""}" title="잠그기 (잠근 트랙은 편집해도 바뀌지 않습니다)">${tr.lock ? "🔒" : "🔓"}</button>
@@ -463,7 +469,7 @@ new ResizeObserver(() => { if (S.v) applyZoom(); }).observe($("vbox"));
 
 // ── 트랙 머리 끌어 순서 바꾸기 ─────────────────────────────
 $("headList").addEventListener("pointerdown", e => {
-  const h = e.target.closest(".thead"); if (!h || e.target.closest("button")) return;
+  const h = e.target.closest(".thead"); if (!h || e.target.closest("button") || h.classList.contains("pin")) return;
   S.hdrag = { tid: h.dataset.tid, y0: e.clientY, moved: false, slot: null };
   $("headList").setPointerCapture(e.pointerId);
 });
@@ -471,7 +477,7 @@ $("headList").addEventListener("pointermove", e => {
   const d = S.hdrag; if (!d) return;
   if (Math.abs(e.clientY - d.y0) > 4) d.moved = true;
   if (!d.moved) return;
-  const heads = [...document.querySelectorAll(".thead")].filter(x => x.dataset.tid !== d.tid);
+  const heads = [...document.querySelectorAll(".thead")].filter(x => x.dataset.tid !== d.tid && !x.classList.contains("pin"));
   let slot = heads.length, y = 0;
   for (let i = 0; i < heads.length; i++) {
     const r = heads[i].getBoundingClientRect();
@@ -488,8 +494,8 @@ $("headList").addEventListener("pointerup", () => {
   const d = S.hdrag; S.hdrag = null;
   const ln = $("headDrop"); if (ln) ln.remove();
   if (!d || !d.moved || d.slot === null) return;
-  const n = S.v.tracks.length;
-  doOp("move_track", { track_id: d.tid, index: (n - 1) - d.slot });
+  const n = S.v.tracks.length;                 // 기본 두 트랙 위에서만 (화면 위에서부터 센 자리 → 아래에서부터 센 번호)
+  doOp("move_track", { track_id: d.tid, index: Math.max(basePair().length, (n - 1) - d.slot) });
 });
 
 function decodeWave(b64) { const s = atob(b64), a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return a; }

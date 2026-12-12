@@ -93,7 +93,23 @@ def _links(tl, clip_ids):
 
 
 def _set_tracks(tl, tracks):
-    return _prune(replace(tl, tracks=tuple(tracks)))
+    return _prune(pin_base(replace(tl, tracks=tuple(tracks))))
+
+
+def base_pair(tl):
+    """맨 아래에 붙어 있는 기본 영상·소리 트랙 id (첫 영상 트랙, 첫 소리 트랙)."""
+    v = next((t.id for t in tl.tracks if t.kind == "video"), None)
+    a = next((t.id for t in tl.tracks if t.kind == "audio"), None)
+    return tuple(x for x in (v, a) if x)
+
+
+def pin_base(tl):
+    """기본 영상 트랙을 맨 아래, 그 바로 위에 기본 소리 트랙. 나머지(이미지 등)는 그 위로 순서 그대로."""
+    pair = base_pair(tl)
+    ts = [tl.track(i) for i in pair] + [t for t in tl.tracks if t.id not in pair]
+    if [t.id for t in ts] == [t.id for t in tl.tracks]:
+        return tl
+    return replace(tl, tracks=tuple(ts))
 
 
 def problems(tl, media_dur=None):
@@ -148,15 +164,19 @@ def add_track(tl, kind, name="", track_id=None, at=None):
     label = {"video": "영상", "audio": "소리", "text": "글자"}[kind]
     tr = Track(id=track_id or new_id("t"), kind=kind, name=name or f"{label} {n}")
     ts = list(tl.tracks)
-    ts.insert(len(ts) if at is None else max(0, min(at, len(ts))), tr)
-    return replace(tl, tracks=tuple(ts))
+    low = len(base_pair(tl))                 # 기본 영상·소리 트랙 사이나 아래로는 넣지 않는다
+    ts.insert(len(ts) if at is None else max(low, min(at, len(ts))), tr)
+    return pin_base(replace(tl, tracks=tuple(ts)))
 
 
 def move_track(tl, track_id, index):
     """트랙 순서 바꾸기 (0이 맨 아래). 화면에서 겹치는 순서도 바뀐다."""
     tr = tl.track(track_id)
+    pair = base_pair(tl)
+    if track_id in pair:
+        raise EditError("맨 아래 영상·소리 트랙은 옮길 수 없습니다")
     ts = [t for t in tl.tracks if t.id != track_id]
-    index = max(0, min(int(index), len(ts)))
+    index = max(len(pair), min(int(index), len(ts)))
     ts.insert(index, tr)
     if [t.id for t in ts] == [t.id for t in tl.tracks]:
         return tl
@@ -710,33 +730,24 @@ def _free(tr, t0, t1, skip=()):
 
 
 def place_image(tl, media, at, track_id=None, xf=None, clip_id=None):
-    """이미지를 영상 위에 놓는다 (캠타시아 방식).
-    track_id: 놓은 트랙. 그 자리가 비어 있으면 거기에, 아니면 그 위 트랙 중 그 시간이 빈 곳에,
-    없으면 바로 위에 새 트랙을 만든다. track_id가 없으면(가운데 화면에 놓기) 그 시간에 보이는 맨 위 영상 위에."""
+    """이미지를 영상 위에 놓는다. 영상·소리 트랙은 맨 아래에 붙어 있고, 이미지는 그 위로 쌓인다.
+    track_id: 놓은 트랙. 위쪽(이미지) 트랙이면 거기서부터, 기본 영상·소리 트랙이면 소리 트랙 위부터
+    그 시간이 빈 트랙을 찾고, 없으면 맨 위에 새 트랙을 만든다. track_id가 없으면(가운데 화면에 놓기) 소리 트랙 위부터."""
     src, dur = IMAGE_IN, IMAGE_LEN
     f = tl.frame
     at = max(0, (int(at) + f // 2) // f * f)
     t0, t1 = at, at + dur
-    vids = [i for i, t in enumerate(tl.tracks) if t.kind == "video"]
-    if track_id:
-        base = next(i for i, t in enumerate(tl.tracks) if t.id == track_id)
-        if tl.tracks[base].kind != "video":
-            base = max([i for i in vids if i < base] or vids[:1])
-    else:
-        hit = [i for i in vids if any(c.start <= at < c.end for c in tl.tracks[i].clips)]
-        base = hit[-1] if hit else vids[0]
-        if not hit and _free(tl.tracks[base], t0, t1) and not tl.tracks[base].lock:
-            track_id = tl.tracks[base].id
+    tl = pin_base(tl)
+    low = len(base_pair(tl))
+    ids = [t.id for t in tl.tracks]
+    start = max(low, ids.index(track_id)) if track_id in ids else low
     clip = Clip(id=clip_id or new_id("c"), start=at, dur=dur, media=media.id, src_in=src,
                 data={"xf": dict(xf or default_xf(media, tl.size))})
-    order = [base] if track_id else []
-    order += [i for i in vids if i > base]
-    for i in order:
-        tr = tl.tracks[i]
-        if not tr.lock and _free(tr, t0, t1):
+    for tr in tl.tracks[start:]:
+        if tr.kind == "video" and not tr.lock and _free(tr, t0, t1):
             return place(tl, tr.id, clip)
     tid = new_id("t")
-    tl = add_track(tl, "video", track_id=tid, at=base + 1)
+    tl = add_track(tl, "video", name=f"이미지 {sum(t.kind == 'video' for t in tl.tracks)}", track_id=tid)
     return place(tl, tid, clip)
 
 
