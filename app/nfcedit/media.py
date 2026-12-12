@@ -140,3 +140,41 @@ def black_clip(cache_dir, fps):
                         "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage", "-g", str(2 * fps[0] // fps[1]),
                         "-c:a", "aac", "-b:a", "32k", out], capture_output=True, **_NOWIN)
     return out
+
+
+def _beside(src, suffix, ext):
+    """원본과 같은 폴더에 '원본이름_suffix.ext' (겹치면 번호)."""
+    folder = os.path.dirname(os.path.abspath(src))
+    stem = os.path.splitext(os.path.basename(src))[0]
+    out, n = os.path.join(folder, f"{stem}_{suffix}{ext}"), 2
+    while os.path.exists(out):
+        out = os.path.join(folder, f"{stem}_{suffix}_{n}{ext}")
+        n += 1
+    return out
+
+
+def save_frame(path, at, is_end=False):
+    """at초의 프레임을 원본 크기 PNG로. 영상 맨 끝이면 실제 마지막 프레임을 쓴다."""
+    ffmpeg, _ = tools()
+    out = _beside(path, "lastframe", ".png")
+    if is_end:
+        cmd = [ffmpeg, "-v", "error", "-y", "-sseof", "-3", "-i", path, "-update", "1", "-q:v", "1", out]
+    else:
+        cmd = [ffmpeg, "-v", "error", "-y", "-ss", f"{max(0.0, at):.6f}", "-i", path, "-frames:v", "1", out]
+    r = subprocess.run(cmd, capture_output=True, **_NOWIN)
+    if r.returncode or not os.path.exists(out):
+        raise ValueError("마지막 프레임을 저장하지 못했습니다")
+    return out
+
+
+def save_tail(path, start, seconds):
+    """start초부터 seconds초를 영상으로 (화질을 거의 그대로, 소리 포함)."""
+    ffmpeg, _ = tools()
+    out = _beside(path, "tail", ".mp4")
+    cmd = [ffmpeg, "-v", "error", "-y", "-ss", f"{start:.6f}", "-i", path, "-t", f"{seconds:.6f}",
+           "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "medium", "-crf", "14",
+           "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", out]
+    r = subprocess.run(cmd, capture_output=True, **_NOWIN)
+    if r.returncode or not os.path.exists(out):
+        raise ValueError("끝부분 영상을 저장하지 못했습니다")
+    return out

@@ -121,17 +121,35 @@ def usage(root):
 # ── 가벼운 사본 ───────────────────────────────────────────
 
 def proxy_path(root, media):
-    return os.path.join(root, "proxy", cache_key("proxy", media.sig, PROXY_H, PROXY_VER) + ".mp4")
+    return os.path.join(root, "proxy", cache_key("proxy", media.sig, PROXY_H, PROXY_VER,
+                                                 "conform" if needs_conform(media) else "") + ".mp4")
 
 
 def needs_proxy(media):
     return media.kind == "video"
 
 
+def needs_conform(media):
+    """24fps가 아닌 영상은 엔진 방식으로 24fps로 정리한 사본을 쓴다 (엔진이 있을 때)."""
+    if media.kind != "video" or not media.fps:
+        return False
+    if abs(media.fps[0] / media.fps[1] - 24) < 0.01:
+        return False
+    from . import seamwork
+    return seamwork.ready()
+
+
 def make_proxy(root, media, ctx=None):
     out = proxy_path(root, media)
     if os.path.exists(out):
         return out
+    if needs_conform(media):
+        from . import seamwork
+        try:
+            return seamwork.render_conform(out, media.path, ctx)
+        except Exception:      # noqa: BLE001  정리에 실패하면 보통 사본으로
+            if ctx:
+                ctx.check()
     ffmpeg, _ = tools()
     cmd = [ffmpeg, "-v", "error", "-y", "-i", media.path, "-map", "0:v:0", "-map", "0:a:0?",
            "-vf", f"scale=-2:'min({PROXY_H},ih)'", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
@@ -221,7 +239,7 @@ def _fades(seg, ramp):
     return out
 
 
-def comp_key(seg, by_clip, by, sigs, canvas, fps, ramps=None):
+def comp_key(seg, by_clip, by, sigs, canvas, fps, ramps=None, base_sig=None):
     """이미지가 겹친 조각의 열쇠: 밑 영상 구간 + 이미지들의 파일·위치·크기·나타남/사라짐 + 결과 규격."""
     ramps = ramps or {}
     over = []
@@ -229,11 +247,12 @@ def comp_key(seg, by_clip, by, sigs, canvas, fps, ramps=None):
         c = by_clip[cid]
         fades = [[k, a - seg.start, n] for k, a, n in _fades(seg, ramps.get(cid))]
         over.append([sigs.get(c.media), image_xf(c, by[c.media], canvas), fades])
-    return cache_key("comp", list(view_size(canvas)), list(fps), seg.dur, sigs.get(seg.ref) if seg.ref else None,
+    return cache_key("comp", list(view_size(canvas)), list(fps), seg.dur,
+                     (base_sig or sigs.get(seg.ref)) if seg.ref else None,
                      seg.src_in if seg.ref else 0, over)
 
 
-def comp_spec(seg, by_clip, by, canvas, fps, ramps=None):
+def comp_spec(seg, by_clip, by, canvas, fps, ramps=None, base_path=None):
     view = view_size(canvas)
     f = TPS * fps[1] // fps[0]
     n = seg.dur // f
@@ -242,7 +261,7 @@ def comp_spec(seg, by_clip, by, canvas, fps, ramps=None):
         m = by[seg.ref]
         at = seg.src_in
         avail = max(1, min(n, (m.dur - at) // f))
-        base = {"path": m.path, "at": at / TPS, "avail": avail}
+        base = {"path": base_path or m.path, "at": at / TPS, "avail": avail}
     over = []
     for cid in seg.over:
         c = by_clip[cid]
@@ -420,7 +439,8 @@ def chunk_segs(layout, t0, length):
 
 
 def chunk_key(segs, t0, length, sigs):
-    return cache_key("mix", t0, length, [(sigs.get(s.media, s.media), s.start, s.dur, s.src_in, s.fx) for s in segs])
+    return cache_key("mix", t0, length, [(sigs.get(s.media, s.media), s.start, s.dur, s.src_in, s.fx, s.fin, s.fout, s.src_len)
+                                         for s in segs])
 
 
 def chunk_path(root, key):
@@ -453,9 +473,20 @@ def mix_chunk(root, segs, t0, length, media_by_id, key):
         if not m or not m.audio or not os.path.exists(m.path):
             continue
         a, b = max(s.start, t0), min(s.start + s.dur, t0 + length)
-        src = s.src_in + (a - s.start)
-        cmd += ["-ss", f"{src / TPS:.6f}", "-t", f"{(b - a) / TPS:.6f}", "-i", m.path]
-        f = ["aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"] + _mute_filters(s, src, b - a)
+        k = s.src_len / s.dur if s.src_len else 1.0           # 속도 맞춤: 소재 k초를 1초에
+        src = s.src_in + int((a - s.start) * k)
+        n_src = int((b - a) * k)
+        cmd += ["-ss", f"{src / TPS:.6f}", "-t", f"{n_src / TPS:.6f}", "-i", m.path]
+        f = ["aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"] + _mute_filters(s, src, n_src)
+        if abs(k - 1.0) > 1e-3:
+            f.append(f"atempo={min(max(k, 0.5), 2.0):.6f}")
+        if s.fin and a < s.start + s.fin:
+            x0 = (s.start - a) / TPS
+            f.append(f"volume=volume='min(1,max(0,(t-({x0:.6f}))/{s.fin / TPS:.6f}))':eval=frame")
+        if s.fout and s.end - s.fout < b:
+            x1 = (s.end - a) / TPS
+            f.append(f"volume=volume='min(1,max(0,({x1:.6f}-t)/{s.fout / TPS:.6f}))':eval=frame")
+        f.append(f"atrim=0:{(b - a) / TPS:.6f}")
         f.append(f"adelay=delays={(a - t0) / TPS * 1000:.3f}:all=1")
         chains.append(f"[{n}:a:0]" + ",".join(f) + f"[a{n}]")
         n += 1

@@ -17,13 +17,14 @@ from dataclasses import replace
 from nfcore import keymap, ops, project as projfile, resolve
 from nfcore.jobs import Queue
 from nfcore.editor import Editor
-from nfcore.model import new_project, to_dict
+from nfcore.model import Fx, new_project, to_dict
 from nfcore.time import TPS, parse_tc
 
 from . import log as logmod
 from . import media as mediamod
 from . import prep
 from .player import NullViewer
+from .seams import SeamDesk
 
 AUTOSAVE_SEC = 60
 
@@ -66,10 +67,14 @@ class Api:
         self.media_rev = 0
         self._thumbs = {}
         self._frames, self._imgs = {}, {}
+        self._bypass = False                 # 처리 전 비교 (이음매 처리·색감 맞춤을 잠시 끔)
+        self._base_segs = []                 # 정지 화면용: 시간별 밑 영상 파일
         self._auto_rev = 0
         self._reload_timer = None
         self._lock = threading.RLock()
         self._closed = threading.Event()
+        self._after = {}                     # 작업 열쇠 → 끝나면 부를 함수
+        self._seams = SeamDesk(self)
         threading.Thread(target=self._autosave_loop, daemon=True).start()
         threading.Thread(target=self._prepare_black, daemon=True).start()
         threading.Thread(target=self._setup_cache, daemon=True).start()
@@ -150,6 +155,7 @@ class Api:
                        "fps": list(m.fps) if m.fps else None, "size": list(m.size) if m.size else None,
                        "audio": m.audio, "missing": not os.path.exists(m.path)} for m in p.media],
             "pos": self.pos, "playing": self.playing,
+            "seam_badges": self._seams.badges(tl, p.media_by_id()), "bypass": self._bypass,
         }
 
     @safe
@@ -190,6 +196,8 @@ class Api:
         kw = dict(kw or {})
         if op == "trim":
             kw.setdefault("media_dur", self._ed.media_dur())
+        if op == "set_fx" and isinstance(kw.get("fx"), dict):
+            kw["fx"] = Fx.load(kw["fx"])
         extra = {}
         if op == "ripple_delete_clips":
             extra["report"] = self._report(ops.span_report(self._ed.timeline, kw.get("clip_ids", [])))
@@ -500,10 +508,15 @@ class Api:
             tl, by = p.timeline, p.media_by_id()
             sigs = {m.id: m.sig for m in p.media}
             self._queue_prep(p)
+            try:
+                self._seams.scan(p)
+            except Exception:      # noqa: BLE001  이음매 일로 재생이 막히지 않게
+                self._log.exception("이음매 작업 넣기 실패")
             root = self._cache
             images = frozenset(m.id for m in p.media if m.kind == "image")
             segs = resolve.video_segments(tl, sigs, cached=lambda k: os.path.exists(prep.render_path(root, k)),
-                                          images=images)
+                                          images=images, bypass=self._bypass)
+            self._base_segs = [(g, self._base_file(g, tl, by, sigs)) for g in segs]
             segs = self._comp_pieces(segs, tl, by, sigs)
 
             def path_of(g):
@@ -527,6 +540,30 @@ class Api:
             self._log.exception("재생 목록 다시 넣기 실패")
             self._notify({"type": "error", "text": f"재생 화면을 새로 고치지 못했습니다: {e}"})
 
+    def _fx_file(self, clip_id, tl, sigs):
+        """그 클립의 효과(색감 맞춤 등)를 입혀 만들어 둔 파일 (없으면 None)."""
+        try:
+            _, c = tl.find(clip_id)
+        except KeyError:
+            return None, None
+        k = resolve.fx_key(sigs.get(c.media, c.media), c.fx, self._bypass) if c.kind == "media" else None
+        path = prep.render_path(self._cache, k) if k else None
+        return (path, k) if path and os.path.exists(path) else (None, None)
+
+    def _base_file(self, g, tl, by, sigs):
+        """조각을 틀 파일 (이미지 겹침은 빼고 밑 영상만). 정지 화면에 쓴다."""
+        if g.kind == "cache":
+            return prep.render_path(self._cache, g.ref)
+        if not g.ref or g.ref not in by:
+            return None
+        if g.kind == "comp" and g.clip:
+            f, _ = self._fx_file(g.clip, tl, sigs)
+            if f:
+                return f
+        m = by[g.ref]
+        px = prep.proxy_path(self._cache, m)
+        return px if prep.needs_proxy(m) and os.path.exists(px) else m.path
+
     def _comp_pieces(self, segs, tl, by, sigs):
         """이미지가 겹친 조각 → 만들어 둔 합성 화면. 아직이면 밑 영상(없으면 검은 화면)으로 틀고 뒤에서 만든다."""
         if not any(g.kind == "comp" for g in segs):
@@ -544,7 +581,8 @@ class Api:
                 out.append(resolve.Seg(g.start, g.dur, "media", g.ref, g.src_in, g.clip) if g.ref else
                            resolve.Seg(g.start, g.dur, "gap"))
                 continue
-            k = prep.comp_key(g, by_clip, by, sigs, tl.size, tl.fps, ramps)
+            fxf, fxk = self._fx_file(g.clip, tl, sigs) if g.clip else (None, None)
+            k = prep.comp_key(g, by_clip, by, sigs, tl.size, tl.fps, ramps, base_sig=fxk)
             if os.path.exists(prep.render_path(root, k)):
                 out.append(resolve.Seg(g.start, g.dur, "cache", k, 0, g.clip))
                 continue
@@ -556,7 +594,8 @@ class Api:
                 live[-1] = (live[-1][0], g.end, imgs)
             else:
                 live.append((g.start, g.end, imgs))
-            todo.append((abs(g.start - self.pos), k, prep.comp_spec(g, by_clip, by, tl.size, tl.fps, ramps)))
+            todo.append((abs(g.start - self.pos), k, prep.comp_spec(g, by_clip, by, tl.size, tl.fps, ramps,
+                                                                    base_path=fxf)))
         self._set_live(live, tl)
         for i, (_, k, spec) in enumerate(sorted(todo, key=lambda x: x[0])):
             self._q.add("comp", lambda ctx, k=k, spec=spec: prep.render_comp(root, k, spec, ctx), lane="light",
@@ -630,6 +669,33 @@ class Api:
                                 lane="light", prio=near, key=k)
 
     def _job_event(self, job, what):
+        if job.key in self._after and what in ("done", "error", "cancel"):
+            fn = self._after.pop(job.key)
+            if what == "done":
+                try:
+                    fn(job)
+                except Exception:      # noqa: BLE001
+                    self._log.exception("작업 뒤처리 실패")
+            elif what == "error":
+                self._notify({"type": "error", "text": f"{job.label}을(를) 하지 못했습니다: {job.error}"})
+        if job.kind in ("seam", "seamapply", "seamzone", "fxr"):
+            if what == "done":
+                try:
+                    self._seams.on_done(job)
+                except Exception:      # noqa: BLE001
+                    self._log.exception("이음매 적용 중 문제")
+            elif what in ("error", "cancel"):
+                self._log.warning("이음매 작업 %s %s: %s", what, job.kind, job.error)
+                if job.kind in ("seamzone", "fxr") and what == "error":
+                    self._seams.fails[job.key] = self._seams.fails.get(job.key, 0) + 1
+                    self._notify({"type": "error", "text": f"{job.label}을(를) 만들지 못했습니다. 기록 폴더의 editor.log를 봐 주세요."})
+                elif job.kind in ("seam", "seamapply"):
+                    if what == "error":
+                        self._seams.on_error(job)
+                    else:
+                        self._seams.busy = None
+                        self._seams.note.clear()
+                self._schedule_reload(0.3)
         if what == "error":
             self._log.warning("준비 작업 실패 %s %s: %s", job.kind, job.label, job.error)
             if job.kind == "proxy":
@@ -651,7 +717,10 @@ class Api:
         proxy = sum(j.kind == "proxy" for j in pend)
         mix = sum(j.kind == "mix" for j in pend)
         tr = sum(j.kind in ("tr", "comp") for j in pend)
+        sm = sum(j.kind in ("seam", "seamapply", "seamzone", "fxr", "colormatch") for j in pend)
         parts = []
+        if sm:
+            parts.append(f"이음매 처리 중 ({sm}개)")
         if tr:
             parts.append(f"전환·이미지 준비 중 ({tr}개)")
         if proxy:
@@ -722,19 +791,106 @@ class Api:
         tl, by = p.timeline, p.media_by_id()
         t = max(0, min(int(t), max(0, tl.end - tl.frame)))
         images = frozenset(m.id for m in p.media if m.kind == "image")
-        base = next((c for a, b, c, _ in resolve._stacks(tl, images) if a <= t < b), None)
-        if base is None or base.media not in by or not os.path.exists(by[base.media].path):
-            return {"src": "", "t": t}
-        m = by[base.media]
-        px = prep.proxy_path(self._cache, m)
-        path = px if prep.needs_proxy(m) and os.path.exists(px) else m.path
-        at = (base.src_in + t - base.start) / TPS
+        seg = next(((g, f) for g, f in self._base_segs if g.start <= t < g.end and f and os.path.exists(f)), None)
+        if seg:
+            g, path = seg
+            at = (g.src_in + t - g.start) / TPS
+        else:
+            base = next((c for a, b, c, _ in resolve._stacks(tl, images) if a <= t < b), None)
+            if base is None or base.media not in by or not os.path.exists(by[base.media].path):
+                return {"src": "", "t": t}
+            m = by[base.media]
+            px = prep.proxy_path(self._cache, m)
+            path = px if prep.needs_proxy(m) and os.path.exists(px) else m.path
+            at = (base.src_in + t - base.start) / TPS
         key = (path, round(at * 1000), width)
         if key not in self._frames:
             if len(self._frames) > 40:
                 self._frames.clear()
             self._frames[key] = mediamod.frame_jpeg(path, at, width)
         return {"src": self._frames[key], "t": t}
+
+    # ── 이음매 처리 ──────────────────────────────────────
+    def _changed_async(self):
+        """작업 일꾼이 편집을 바꿨을 때: 재생 목록과 화면을 새로."""
+        self._schedule_reload(0)
+        self._notify({"type": "refresh"})
+
+    @safe
+    def seam_detail(self, left, right):
+        return {"seam": self._seams.detail(left, right)}
+
+    @safe
+    def seam_choose(self, left, right, method, pick=None, opts=None):
+        r = self._seams.choose(left, right, method, pick, opts)
+        return self._changed(r)
+
+    @safe
+    def seam_reanalyze(self, left, right):
+        r = self._seams.reanalyze(left, right)
+        return self._changed(r)
+
+    @safe
+    def set_bypass(self, on):
+        """처리 전 비교: 켜면 이음매 처리·색감 맞춤 없이 틀고 보여 준다."""
+        self._bypass = bool(on)
+        self._frames.clear()
+        return self._changed()
+
+    @safe
+    def color_match(self, clip_id, ref_id, strength=1.0):
+        """색감만 맞추기: clip_id 클립의 색감을 ref_id 클립에 맞춘다 (뒤에서 계산한 뒤 적용, 되돌리기 한 번)."""
+        from . import seamwork as sw
+        from .seams import _Cancel
+        if not sw.ready():
+            raise ValueError("색감 맞춤 엔진을 찾지 못했습니다 (NO FRAME CAT 설치를 확인해 주세요)")
+        p = self._ed.project
+        tl, by = p.timeline, p.media_by_id()
+        (_, c), (_, r) = tl.find(clip_id), tl.find(ref_id)
+        tp, rp = by[c.media].path, by[r.media].path
+        cr, rr = [c.src_in, c.src_in + c.dur], [r.src_in, r.src_in + r.dur]
+        rname = os.path.basename(rp)
+        root = self._cache
+
+        def run(ctx):
+            cm = sw.color_match(rp, rr, tp, cr, _Cancel(ctx))
+            return {"ck": sw.save_obj(root, cm, "c"), "info": cm.info}
+
+        def done(job):
+            res = job.result
+            with self._lock:
+                try:
+                    _, cc = self._ed.timeline.find(clip_id)
+                except KeyError:
+                    return
+                old = next((x for x in cc.fx if x.kind == "color_match"), None)
+                self._ed.do("set_fx", clip_id=clip_id, fx=Fx("color_match", old.id if old else "colormatch",
+                                                             p={"ck": res["ck"], "strength": float(strength),
+                                                                "ref": rname, "info": sw._clean(res["info"])}))
+            i = res["info"]
+            de = f" (색 차이 {i.get('de_before')} → {i.get('de_after')})" if "de_before" in i else ""
+            self._notify({"type": "toast", "text": f"색감 맞춤 — 기준: {rname}{de}  (Ctrl+Z로 되돌리기)"})
+            self._changed_async()
+        self._after[f"cm-{clip_id}"] = done
+        self._q.add("colormatch", run, lane="heavy", prio=9, key=f"cm-{clip_id}", label="색감 맞추기")
+        self._push_jobs()
+        return {"pending": True}
+
+    @safe
+    def save_clip_frame(self, clip_id):
+        """클립에 보이는 마지막 프레임을 원본 크기 PNG로 (원본 영상 옆에 저장)."""
+        _, c = self._ed.timeline.find(clip_id)
+        m = self._ed.project.media_by_id()[c.media]
+        return {"path": mediamod.save_frame(m.path, (c.src_in + c.dur - self._ed.timeline.frame) / TPS,
+                                            m.dur <= c.src_in + c.dur)}
+
+    @safe
+    def save_clip_tail(self, clip_id, seconds=2.0):
+        """클립에 보이는 끝 seconds초를 영상으로 (소리 포함, 원본 영상 옆에 저장)."""
+        _, c = self._ed.timeline.find(clip_id)
+        m = self._ed.project.media_by_id()[c.media]
+        end = (c.src_in + c.dur) / TPS
+        return {"path": mediamod.save_tail(m.path, max(0.0, end - float(seconds)), min(float(seconds), end))}
 
     def ui_log(self, text):
         """화면에서 일어난 일을 기록에 남긴다 (문제를 찾을 때)."""

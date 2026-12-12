@@ -1,0 +1,439 @@
+"""이음매 처리 엔진(nfc)을 편집기에 잇는 곳.
+
+기존 NO FRAME CAT(0.1.13)의 엔진(nfc.engine.Job)을 그대로 쓴다. 여기서는
+  1) 맞닿은 두 클립을 엔진에 넣어 후보를 찾고 (analyze),
+  2) 고른 방법·후보로 계획을 세워, 타임라인에서 클립을 어디서 자를지와 처리 구간을 정하고 (decide),
+  3) 처리 구간(이음매 앞뒤)만 영상으로 만들어 재생에 끼우고 (render_zone),
+  4) 뒤 클립 전체에 걸리는 색감 맞춤을 소재 전체에 입혀 만들어 둔다 (render_fx).
+
+약속
+- 엔진은 24fps로 다룬다. 소재 시간 t(틱)의 24fps 번호 = t / FRAME.
+- 엔진의 프레임 번호 n은 '분석할 때의 클립 범위(orig)'의 시작부터 센다. 소재 번호 = 시작 번호 + n.
+- 엔진이 내보내는 순서: 앞 영상 0..a (끝 쪽 속도 맞춤이면 마지막 m장이 n장으로), 뒤 영상 b+1..끝
+  (앞쪽 속도 맞춤이면 처음 m장이 n장으로). 타임라인 길이도 이와 똑같이 맞춘다.
+- 처리 구간 밖은 원래 프레임 그대로(뒤 클립은 색감 맞춤만 입혀서) 튼다 → 0.1.13 저장 결과와 같은 화면.
+- 색감 맞춤(grade)은 뒤 클립 전체에 계속 걸린다 → 뒤 클립의 효과(Fx kind="grade")로 붙이고,
+  계산 결과는 캐시 폴더에 파일로 둔다. 파일이 없어지면 이음매 설정으로 다시 계산한다.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import pickle
+import subprocess
+import threading
+
+import numpy as np
+
+from nfcore.time import TPS
+
+FPS = 24
+FRAME = TPS // FPS
+_lock = threading.RLock()
+_cad = {}
+
+DEFAULT_OPTS = {"color": True, "align": True, "morph": True, "sharp": True, "speed": True, "blend": "auto"}
+METHOD_NAMES = {"auto": "자동", "morph": "모핑", "dissolve": "디졸브", "overlap": "멈춘 구간 겹치기",
+                "hardcut": "하드컷 (색감만)", "plain": "그냥 붙이기"}
+
+
+def ready():
+    try:
+        from nfc import engine  # noqa: F401
+        return True
+    except Exception:      # noqa: BLE001
+        return False
+
+
+def setup(tools_dir=None, ffmpeg=None, ffprobe=None):
+    """ffmpeg 위치와 RIFE(설치된 NO FRAME CAT의 tools/rife)를 엔진에 알려 준다. RIFE를 쓸 수 있으면 True."""
+    from nfc import io as nio, morph
+    if ffmpeg and ffprobe:
+        nio.set_tools(ffmpeg, ffprobe)
+    for base in filter(None, [os.environ.get("NOFRAMECAT_RIFE"), tools_dir and os.path.join(tools_dir, "rife")]):
+        exe = os.path.join(base, "rife-ncnn-vulkan.exe" if os.name == "nt" else "rife-ncnn-vulkan")
+        if os.path.exists(exe):
+            morph.set_rife(exe, os.path.join(base, "rife-v4.6"), gpu="0")
+            break
+    return morph.rife_ready()
+
+
+def best_method():
+    from nfc import morph
+    return "rife" if morph.rife_ready() else "opencv"
+
+
+def cadence_of(path):
+    """24fps로 되돌리는 계획 (영상마다 한 번만 검사)."""
+    from nfc import cadence, io as nio
+    with _lock:
+        if path not in _cad:
+            _cad[path] = cadence.analyze(path, nio.probe(path))
+        return _cad[path]
+
+
+def frames(t):
+    return int(round(t / FRAME))
+
+
+class SeamJob:
+    """맞닿은 두 클립(앞 a_rng, 뒤 b_rng: 소재 시간 틱 [시작, 끝)) 하나를 다루는 엔진 작업."""
+
+    def __init__(self, a_path, a_rng, b_path, b_rng, a_fx=None):
+        from nfc import engine
+        trims = [{"start": a_rng[0] / TPS, "end": a_rng[1] / TPS}, {"start": b_rng[0] / TPS, "end": b_rng[1] / TPS}]
+        self.job = engine.Job([a_path, b_path], trims=trims, cadences=[cadence_of(a_path), cadence_of(b_path)])
+        self.a0, self.b0 = frames(a_rng[0]), frames(b_rng[0])
+        self.a_fx = a_fx            # 앞 클립에 이미 걸린 효과 (앞 이음매의 색감 맞춤 등): f(frame, 소재 번호)
+        self.A, self.B = self.job.sources
+        self.media_n = (self.job.retimed[0].n, self.job.retimed[1].n)
+
+    def close(self):
+        for S in self.job.sources:
+            S.close()
+
+    def get_a(self, n):
+        f = self.A.get(n)
+        return self.a_fx(f, self.A.real(n)) if self.a_fx else f
+
+    # ── 1. 후보 ──
+    def analyze(self, cancel=None):
+        cands = self.job.analyze(cancel=cancel)[0]
+        keep = ("kind", "a", "b", "score", "grade", "cut_a_sec", "cut_b_sec", "lmax", "lmax_sec", "color_ok")
+        self.result = {"cands": [_clean({k: c[k] for k in keep if k in c}) for c in cands],
+                       "kind": _clean(self.job.kinds[0]), "n": [self.A.n, self.B.n]}
+        self._raw = cands
+        return self.result
+
+    # ── 2. 계획 ──
+    def plan(self, cand, opts=None, method="opencv"):
+        o = dict(DEFAULT_OPTS)
+        o.update(opts or {})
+        self.job._set_method(method)
+        return self.job._make(0, cand, o, self.get_a, self.B.get, method)
+
+    def decide(self, cand, opts=None, method="opencv"):
+        """고른 후보로 계획을 세우고 타임라인에 적용할 값.
+
+        a_end, b_start: 앞 클립 끝·뒤 클립 시작의 소재 시간(틱)
+        pre, post: 컷 앞뒤 처리 구간 (틱). a_pos/b_pos: 처리 구간에 나갈 엔진 위치들
+        ramp: 속도 맞춤 {"side","n","m"} 또는 None
+        """
+        o = dict(DEFAULT_OPTS)
+        o.update(opts or {})
+        p = self.plan(cand, o, method)
+        r = getattr(p, "ramp", None)
+        if r and not self._room(p, r):
+            o["speed"] = False                 # 소재에 여유가 없으면 속도 맞춤 없이
+            p = self.plan(cand, o, method)
+            r = None
+        if p.info.get("kind") == "hardcut":
+            return {"plan": p, "opts": o, "a_end": (self.a0 + self.A.n) * FRAME, "b_start": self.b0 * FRAME,
+                    "pre": 0, "post": 0, "a_pos": [], "b_pos": [], "ramp": None, "info": _clean(p.info)}
+        a_pos, b_pos = self._zone(p, r)
+        dn = (r["n"] - r["m"]) if r else 0
+        a_end = (self.a0 + p.a + 1 + (dn if r and r["side"] == "out" else 0)) * FRAME
+        b_start = (self.b0 + p.b + 1 - (dn if r and r["side"] == "in" else 0)) * FRAME
+        return {"plan": p, "opts": o, "a_end": a_end, "b_start": b_start,
+                "pre": len(a_pos) * FRAME, "post": len(b_pos) * FRAME, "a_pos": a_pos, "b_pos": b_pos,
+                "ramp": {"side": r["side"], "n": int(r["n"]), "m": int(r["m"])} if r else None,
+                "info": _clean(p.info)}
+
+    def _room(self, p, r):
+        dn = r["n"] - r["m"]
+        if r["side"] == "out":
+            return self.a0 + p.a + 1 + dn <= self.media_n[0]
+        return self.b0 + p.b + 1 - dn >= 0
+
+    def _zone(self, p, r):
+        """처리 구간: 컷 앞(앞 영상) 출력 위치들과 컷 뒤(뒤 영상) 출력 위치들.
+        보간 구간 + 뒤 영상 위치 맞춤·선명도 맞춤이 사라질 때까지 + 속도 맞춤 구간."""
+        from nfc import ramp, texture
+        w = p.window
+        pre = (1 - w[0]) if w and w[0] <= 0 else 0           # 앞 영상 쪽 보간: d = w0..0 → a+w0 .. a
+        post = w[1] if w and w[1] >= 1 else 0                 # 뒤 영상 쪽 보간: d = 1..w1 → b+1 .. b+w1
+        if p.T is not None and p.amt is not None:
+            nz = np.nonzero(np.abs(np.asarray(p.amt)) > 1e-4)[0]
+            post = max(post, int(nz[-1]) if len(nz) else 0)   # amt[k]: 뒤 영상 b+k 번 (k ≥ 1 이 결과에 나감)
+        if p.sharp:
+            k = 1
+            while texture.fade_weight(k, FPS) > 0 and k < 10 * FPS:
+                k += 1
+            post = max(post, k - 1)
+        if r and r["side"] == "out":
+            rp = ramp.positions(r, p.a)
+            lead = max(0, pre - r["m"])
+            a_pos = [float(x) for x in range(p.a - r["m"] - lead + 1, p.a - r["m"] + 1)] + list(rp)
+        else:
+            a_pos = [float(x) for x in range(p.a - pre + 1, p.a + 1)]
+        if r and r["side"] == "in":
+            rp = ramp.positions(r, p.b + 1)
+            more = max(0, post - r["m"])
+            b_pos = list(rp) + [float(x) for x in range(p.b + 1 + r["m"], p.b + 1 + r["m"] + more)]
+        else:
+            b_pos = [float(x) for x in range(p.b + 1, p.b + 1 + post)]
+        b_pos = [x for x in b_pos if x <= self.B.last]
+        return a_pos, b_pos
+
+    # ── 3. 처리 구간 프레임 ──
+    def proc(self, p):
+        return lambda kk, n: self.get_a(n) if kk == 0 else p.correct_b(self.B.get(n), n)
+
+    def zone_frames(self, dec, method="opencv"):
+        p = dec["plan"]
+        self.job._set_method(method)
+        proc = self.proc(p)
+        for x in dec["a_pos"]:
+            yield self.job._frame_at([p], proc, 0, x, method)
+        for x in dec["b_pos"]:
+            yield self.job._frame_at([p], proc, 1, x, method)
+
+    def b_grade(self, dec):
+        """뒤 클립 전체에 계속 걸 색감 맞춤 (없으면 None) → GradeFx."""
+        p = dec["plan"]
+        if p.grade is None:
+            return None
+        return GradeFx(p.grade, self.b0, p.b)
+
+
+def _clean(x):
+    if isinstance(x, dict):
+        return {str(k): _clean(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_clean(v) for v in x]
+    if isinstance(x, np.integer):
+        return int(x)
+    if isinstance(x, np.floating):
+        return round(float(x), 4)
+    if isinstance(x, np.bool_):
+        return bool(x)
+    if isinstance(x, np.ndarray):
+        return _clean(x.tolist())
+    return x
+
+
+# ── 효과 (소재 전체에 입히는 것) ───────────────────────────
+
+class GradeFx:
+    """뒤 클립 전체 색감 맞춤. base: 분석 범위 시작의 24fps 번호, b: 이음매 b (엔진 계획 기준)."""
+
+    def __init__(self, grade, base, b):
+        self.grade, self.base, self.b = grade, int(base), int(b)
+
+    def __call__(self, frame, f):
+        """소재의 24fps f번 프레임에 색감 맞춤."""
+        return self.grade.apply(frame, (f - self.base) - self.b)
+
+
+class MatchFx:
+    """색감만 맞추기 (colormatch.ColorMatch, 강도 0~1)."""
+
+    def __init__(self, cm, strength):
+        self.cm, self.strength = cm, float(strength)
+
+    def __call__(self, frame, f):
+        return self.cm.apply(frame, self.strength)
+
+
+def obj_path(root, key):
+    return os.path.join(root, "grade", key + ".pkl")
+
+
+def save_obj(root, obj, prefix="g"):
+    raw = pickle.dumps(obj, protocol=4)
+    key = f"{prefix}-" + hashlib.sha1(raw).hexdigest()[:20]
+    p = obj_path(root, key)
+    if not os.path.exists(p):
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p + ".part", "wb") as f:
+            f.write(raw)
+        os.replace(p + ".part", p)
+    return key
+
+
+def load_obj(root, key):
+    p = obj_path(root, key) if key else ""
+    if not key or not os.path.exists(p):
+        return None
+    try:
+        with open(p, "rb") as f:
+            return pickle.load(f)
+    except Exception:      # noqa: BLE001  깨진 파일은 다시 계산한다
+        return None
+
+
+def fx_chain(root, fx):
+    """클립 효과 목록 → 프레임 함수 (소재 번호를 받음). 계산 결과 파일이 없으면 KeyError(그 효과 id)."""
+    fns = []
+    for x in fx:
+        if not x.on:
+            continue
+        if x.kind == "grade":
+            g = load_obj(root, x.p.get("gk"))
+            if g is None:
+                raise KeyError(x.id)
+            fns.append(GradeFx(g, x.p["base"], x.p["b"]))
+        elif x.kind == "color_match":
+            cm = load_obj(root, x.p.get("ck"))
+            if cm is None:
+                raise KeyError(x.id)
+            fns.append(MatchFx(cm, x.p.get("strength", 1.0)))
+    if not fns:
+        return None
+
+    def run(frame, f):
+        for fn in fns:
+            frame = fn(frame, f)
+        return frame
+    return run
+
+
+# ── 만들기 ────────────────────────────────────────────────
+
+def view_size(W, H, max_h=1080):
+    if H > max_h:
+        return int(round(W * max_h / H / 2) * 2), max_h
+    return int(W) // 2 * 2, int(H) // 2 * 2
+
+
+def _encoder(out, w, h, n, audio_src=None):
+    from nfcedit.media import tools
+    from nfcedit.prep import NOWIN
+    ffmpeg, _ = tools()
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    cmd = [ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}", "-r", str(FPS),
+           "-i", "-"] + (["-i", audio_src, "-map", "0:v", "-map", "1:a:0?"] if audio_src else
+                         ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v", "-map", "1:a"]) + [
+           "-frames:v", str(n), "-t", f"{n / FPS:.6f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+           "-g", "6", "-keyint_min", "6", "-sc_threshold", "0", "-pix_fmt", "yuv420p",
+           "-c:a", "aac", "-b:a", "160k" if audio_src else "32k", "-movflags", "+faststart", out + ".part.mp4"]
+    return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **NOWIN)
+
+
+def _write_all(out, size, n, gen, ctx=None, audio_src=None):
+    import cv2
+    if os.path.exists(out):
+        return out
+    w, h = size
+    p = _encoder(out, w, h, n, audio_src)
+    try:
+        for i, f in enumerate(gen):
+            if ctx is not None:
+                ctx.check()
+                if i % 12 == 0:
+                    ctx.progress(i / max(n, 1))
+            if f.shape[1] != w or f.shape[0] != h:
+                f = cv2.resize(f, (w, h), interpolation=cv2.INTER_AREA)
+            p.stdin.write(np.ascontiguousarray(f).tobytes())
+        p.stdin.close()
+        err = p.stderr.read().decode("utf-8", "replace")
+        if p.wait() != 0:
+            raise RuntimeError("영상을 만들지 못했습니다. " + err[-300:])
+    except BaseException:
+        p.kill()
+        p.wait()
+        if os.path.exists(out + ".part.mp4"):
+            os.remove(out + ".part.mp4")
+        raise
+    os.replace(out + ".part.mp4", out)
+    return out
+
+
+def render_zone(out, sj, dec, method="opencv", ctx=None):
+    """처리 구간을 재생용 크기로 만든다."""
+    n = len(dec["a_pos"]) + len(dec["b_pos"])
+    if n == 0:
+        raise RuntimeError("처리할 구간이 없습니다")
+    return _write_all(out, view_size(sj.A.W, sj.A.H), n, sj.zone_frames(dec, method), ctx)
+
+
+def render_fx(out, path, fn, ctx=None):
+    """소재 전체에 효과를 입혀 재생용 크기로 만든다 (24fps, 소재와 같은 시간)."""
+    from nfc import cadence, io as nio
+    src = cadence.Retimed(nio.FrameSource(path), cadence_of(path))
+    src.method = "opencv"
+    try:
+        gen = (fn(src.get(f), f) for f in range(src.n))
+        return _write_all(out, view_size(src.W, src.H), src.n, gen, ctx)
+    finally:
+        if hasattr(src, "close"):
+            src.close()
+
+
+def render_conform(out, path, ctx=None):
+    """프레임 정리: 24fps가 아닌 영상(30fps 등)을 엔진과 같은 방식으로 24fps로 되돌린 가벼운 사본 (소리 포함).
+    이음매 처리 화면과 프레임이 똑같아 처리 구간 앞뒤에서 튀지 않는다."""
+    from nfc import cadence, io as nio
+    src = cadence.Retimed(nio.FrameSource(path), cadence_of(path))
+    src.method = "opencv"
+    try:
+        return _write_all(out, view_size(src.W, src.H), src.n, (src.get(f) for f in range(src.n)), ctx,
+                          audio_src=path)
+    finally:
+        if hasattr(src, "close"):
+            src.close()
+
+
+def color_match(ref_path, ref_rng, tgt_path, tgt_rng, cancel=None):
+    """색감만 맞추기: 맞출 클립 → 기준 클립 색감 (0.1.13의 색감만 맞추기와 같은 계산). 클립에 보이는 구간에서 본다."""
+    from nfc import cadence, colormatch, io as nio
+    from nfc.trim import Trimmed
+    srcs = []
+    try:
+        for path, rng in ((ref_path, ref_rng), (tgt_path, tgt_rng)):
+            r = cadence.Retimed(nio.FrameSource(path), cadence_of(path))
+            r.method = "opencv"
+            srcs.append(Trimmed(r, {"start": rng[0] / TPS, "end": rng[1] / TPS}))
+        return colormatch.ColorMatch(colormatch.sample(srcs[0]), colormatch.sample(srcs[1]), cancel)
+    finally:
+        for x in srcs:
+            x.close()
+
+
+# ── 방법 고르기 ───────────────────────────────────────────
+
+def methods(sj, result, method="opencv"):
+    """이음매를 잇는 방법들 (추천 순서). 각 항목: key, pick(후보 번호), opts, why."""
+    cands, kind = result["cands"], result.get("kind") or {}
+    raw = sj._raw
+    first = {}
+    for i, c in enumerate(cands):
+        first.setdefault(c["kind"], i)
+    out = []
+    if "hardcut" in first:
+        i = first["hardcut"]
+        ok = cands[i].get("color_ok")
+        out.append({"key": "hardcut", "pick": i, "opts": {},
+                    "why": "서로 다른 숏으로 보여 보간 없이 붙이고 " + ("색감만 맞춥니다" if ok else "색감은 그대로 둡니다 (같은 물체를 찾지 못함)")})
+    if "overlap" in first:
+        i = first["overlap"]
+        st = kind.get("still") or {}
+        out.append({"key": "overlap", "pick": i, "opts": {},
+                    "why": f"앞 영상 끝({st.get('a_sec', 0)}초)과 뒤 영상 앞({st.get('b_sec', 0)}초)이 멈춰 있어 "
+                           f"{cands[i].get('lmax_sec', 0)}초 동안 겹쳐 넘깁니다"})
+    if "cut" in first:
+        i = first["cut"]
+        c = cands[i]
+        ghost, rec = None, "morph"
+        try:
+            p = sj.plan(raw[i], {}, "opencv")
+            ghost, rec = p.info.get("ghost_px"), p.info.get("blend_rec", "morph")
+        except Exception:      # noqa: BLE001
+            pass
+        g = f" · 어긋남 {ghost}px" if ghost is not None else ""
+        cut = f"앞 {c['cut_a_sec']}초·뒤 {c['cut_b_sec']}초 잘라"
+        mo = {"key": "morph", "pick": i, "opts": {"blend": "morph"},
+              "why": f"움직임이 이어지는 지점({c.get('grade', '')})을 찾아 {cut} 모양을 옮겨 잇습니다{g}"}
+        di = {"key": "dissolve", "pick": i, "opts": {"blend": "dissolve"},
+              "why": f"같은 지점에서 {cut} 짧게 겹쳐 넘깁니다 (모핑하면 두 겹으로 비칠 때 낫습니다){g}"}
+        out += [di, mo] if rec == "dissolve" else [mo, di]
+    if "hardcut" not in first:
+        out.append({"key": "hardcut", "pick": None, "opts": {},
+                    "why": "자르지 않고 그대로 붙인 뒤 색감만 맞춥니다"})
+    out.append({"key": "plain", "pick": None, "opts": {}, "why": "아무 처리 없이 그냥 붙입니다"})
+    return out
+
+
+def hardcut_cand(sj):
+    return {"kind": "hardcut", "seam": 0, "a": sj.A.last, "b": -1, "score": None, "grade": "하드컷",
+            "cut_a_sec": 0.0, "cut_b_sec": 0.0}

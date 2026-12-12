@@ -673,6 +673,171 @@ def set_seam(tl, left, right, kind="cut", pre=0, post=0, p=None, info=None, cand
     return replace(tl, seams=rest + (s,))
 
 
+AUDIO_FADE = 21_168_000   # 이음매 처리한 자리의 소리 겹쳐 잇기 길이 (0.03초, 0.1.13과 같음)
+SEAM_GRADE = "seamgrade"  # 이음매 처리가 뒤 클립에 붙이는 색감 맞춤 효과의 id
+
+
+def _own_ends(tl, clip, edge):
+    """clip과 연결된 짝 중 같은 자리(edge='out'이면 끝, 'in'이면 시작)에 가장자리가 있는 것들."""
+    at = clip.end if edge == "out" else clip.start
+    ids = {clip.id}
+    if clip.link:
+        ids |= {c.id for _, c in tl.clips() if c.link == clip.link and (c.end if edge == "out" else c.start) == at}
+    return ids
+
+
+def seam_retrim(tl, left, right, a_end, b_start, media_dur=None):
+    """맞닿은 두 클립의 이음매 자리를 다시 자른다: 앞 클립 끝을 소재 시간 a_end, 뒤 클립 시작을 b_start로.
+    연결된 소리도 함께. 길이가 바뀐 만큼 모든 트랙(잠긴 트랙 제외)을 당기거나 민다 (Ctrl+Delete처럼)."""
+    (ta, a), (tb, b) = tl.find(left), tl.find(right)
+    if ta.id != tb.id or a.end != b.start:
+        raise EditError("맞닿은 클립이 아닙니다")
+    u = tl.frame
+    if a_end % u or b_start % u:
+        raise EditError("프레임 경계가 아닙니다")
+    da = a_end - (a.src_in + a.dur)
+    db = b.src_in - b_start
+    if a.dur + da < u or b.dur + db < u:
+        raise EditError("이음매 처리 뒤 클립이 너무 짧아집니다")
+    if b_start < 0:
+        raise EditError("뒤 영상 시작 전을 가리킵니다")
+    if media_dur and a.media in media_dur and a_end > media_dur[a.media]:
+        raise EditError("앞 영상 끝을 넘어갑니다")
+    if not da and not db:
+        return tl
+    cut, D = a.end, da + db
+    own_a, own_b = _own_ends(tl, a, "out"), _own_ends(tl, b, "in")
+    own = own_a | own_b
+    keep = {}
+    for tr, c in tl.clips():
+        if c.id in own:
+            if tr.lock:
+                raise EditError("잠긴 트랙입니다")
+            keep[c.id] = (tr.id, c)
+    rest = _set_tracks(tl, [replace(tr, clips=tuple(c for c in tr.clips if c.id not in own)) for tr in tl.tracks])
+    # 이미지만 있는 트랙은 자막처럼 길이만 줄이거나 늘린다 (이미지를 두 조각으로 나누지 않게)
+    soft = {tr.id for tr in _tracks(rest) if tr.kind == "text" or
+            (tr.kind == "video" and tr.clips and all(c.src_in >= IMAGE_IN for c in tr.clips))}
+    if D < 0:
+        before = {c.id: (tr.id, c) for tr, c in rest.clips()}
+        cut_ids = {tr.id for tr in _tracks(rest, kinds=("video", "audio"))} - soft
+        rest = delete_range(rest, cut, cut - D, track_ids=cut_ids, ripple=True)
+        rest = _shorten_text(rest, cut, cut - D, soft)
+        rest = _join_audio(rest, before, cut, cut - D)
+    elif D > 0:
+        grow = {c.id for tr, c in rest.clips() if tr.id in soft and c.start < cut < c.end}
+        rest = _shift_after(rest, cut, D)
+        rest = _set_tracks(rest, [replace(tr, clips=tuple(replace(c, dur=c.dur + D) if c.id in grow else c
+                                                          for c in tr.clips)) for tr in rest.tracks])
+    add = {}
+    for cid, (tid, c) in keep.items():
+        if cid in own_a:
+            c = replace(c, dur=c.dur + da)
+        if cid in own_b:
+            c = replace(c, start=cut + da, src_in=c.src_in - db, dur=c.dur + db)
+        add.setdefault(tid, []).append(c)
+    out = [replace(tr, clips=tuple(sorted(tr.clips + tuple(add.get(tr.id, ())), key=lambda c: c.start)))
+           for tr in rest.tracks]
+    # 잠시 빼 둔 클립에 걸린 이음매·전환은 되살린다 (다른 트랙에서 잘려 바뀐 것은 그대로)
+    have = {x.id for x in rest.seams}
+    back = tuple(x for x in tl.seams if x.id not in have and (x.left in own or x.right in own))
+    return _no_overlap(_set_tracks(replace(rest, seams=rest.seams + back), out))
+
+
+def _audio_pair(tl, left, right):
+    """이음매 양쪽 영상 클립에 연결된 소리 클립 중 같은 트랙에서 맞닿은 짝 (없으면 None)."""
+    _, a = tl.find(left)
+    _, b = tl.find(right)
+    if not a.link or not b.link:
+        return None
+    for tr in tl.tracks:
+        if tr.kind != "audio":
+            continue
+        for x, y in zip(tr.clips, tr.clips[1:]):
+            if x.link == a.link and y.link == b.link and x.end == y.start == a.end:
+                return x.id, y.id
+    return None
+
+
+def set_nfc_seam(tl, left, right, a_end, b_start, pre=0, post=0, p=None, info=None, cands=(), pick=-1,
+                 grade=None, media_dur=None):
+    """이음매 처리(엔진)를 적용한다 — 되돌리기 한 번에 모두 풀린다.
+    - 앞·뒤 클립을 고른 지점으로 다시 자르고 모든 트랙을 당기거나 민다
+    - 이음매(kind='nfc')에 처리 구간(pre/post)과 설정(p)을 적는다. 'plain'(그냥 붙이기)도 고른 것으로 남긴다
+    - 뒤 클립 전체 색감 맞춤 효과(grade: {'gk','base','b'})를 붙이거나 뗀다
+    - 연결된 소리는 이음매 자리에서 짧게 겹쳐 잇는다"""
+    p = dict(p or {})
+    tl = seam_retrim(tl, left, right, a_end, b_start, media_dur)
+    _, b = tl.find(right)
+    fx = [x for x in b.fx if x.id != SEAM_GRADE]
+    if grade:
+        fx.append(Fx("grade", SEAM_GRADE, p=dict(grade)))
+    tl = _map_clip(tl, right, lambda c: replace(c, fx=tuple(fx)))
+    p.update(a_end=a_end, b_start=b_start)
+    old = next((s for s in tl.seams if s.left == left and s.right == right), None)
+    if old:
+        tl = replace(tl, seams=tuple(s for s in tl.seams if s is not old))
+    tl = set_seam(tl, left, right, "nfc", pre=pre, post=post, p=p, info=info or {}, cands=cands, pick=pick)
+    ap = _audio_pair(tl, left, right)
+    if ap:
+        _, x = tl.find(ap[0])
+        _, y = tl.find(ap[1])
+        h = min(AUDIO_FADE // 2, x.dur, y.dur)
+        if h > 0:
+            tl = set_seam(tl, ap[0], ap[1], "xfade", pre=h, post=h)
+    return tl
+
+
+def unsilence(tl, t0, t1, track_ids=None):
+    """무음 풀기: 고른 구간의 무음 표시를 지운다 (일부만 고르면 그 부분만)."""
+    if t1 <= t0:
+        return tl
+    ids = {tr.id for tr in _tracks(tl, track_ids, kinds=("audio",))}
+    out, hit = [], False
+    for tr in tl.tracks:
+        if tr.id not in ids:
+            out.append(tr)
+            continue
+        clips = []
+        for c in tr.clips:
+            old = next((x for x in c.fx if x.kind == "mute"), None)
+            a, b = max(t0, c.start), min(t1, c.end)
+            if old and a < b:
+                s0, s1 = a - c.start + c.src_in, b - c.start + c.src_in
+                rs = []
+                for r0, r1 in old.p.get("ranges", []):
+                    if r1 <= s0 or s1 <= r0:
+                        rs.append([r0, r1])
+                        continue
+                    hit = True
+                    if r0 < s0:
+                        rs.append([r0, s0])
+                    if s1 < r1:
+                        rs.append([s1, r1])
+                fx = tuple(x for x in c.fx if x.kind != "mute")
+                c = replace(c, fx=fx + ((replace(old, p={"ranges": rs}),) if rs else ()))
+            clips.append(c)
+        out.append(replace(tr, clips=tuple(clips)))
+    return replace(tl, tracks=tuple(out)) if hit else tl
+
+
+def muted(tl, t0, t1, track_ids=None):
+    """고른 구간의 소리가 모두 무음 표시되어 있으면 True (소리가 있는 곳만 본다)."""
+    any_audio = False
+    for tr in _tracks(tl, track_ids, kinds=("audio",)):
+        for c in tr.clips:
+            a, b = max(t0, c.start), min(t1, c.end)
+            if a >= b:
+                continue
+            any_audio = True
+            s0, s1 = a - c.start + c.src_in, b - c.start + c.src_in
+            old = next((x for x in c.fx if x.kind == "mute"), None)
+            rs = _merge(old.p.get("ranges", [])) if old else []
+            if not any(r0 <= s0 and s1 <= r1 for r0, r1 in rs):
+                return False
+    return any_audio
+
+
 def set_transition(tl, left="", right="", kind="tr_dissolve", pre=None, post=None):
     """장면 전환을 놓거나 바꾼다. 두 클립 사이면 left·right 모두, 클립 맨 앞이면 right만(페이드 인),
     맨 뒤면 left만(페이드 아웃). pre/post: 경계 앞뒤로 전환이 덮는 길이 (없으면 처음 길이 1초,
@@ -780,6 +945,7 @@ OPS = {
     "set_seam": set_seam, "set_markers": set_markers,
     "set_transition": set_transition, "remove_seam": remove_seam,
     "move_track": move_track, "set_xform": set_xform,
+    "set_nfc_seam": set_nfc_seam, "unsilence": unsilence,
 }
 
 # 되돌리기 목록에 보일 이름
@@ -790,4 +956,5 @@ LABELS = {
     "unlink": "연결 풀기", "silence": "무음으로", "set_seam": "이음매 처리", "set_markers": "표시",
     "set_transition": "전환", "remove_seam": "전환 지우기",
     "move_track": "트랙 순서 바꾸기", "set_xform": "이미지 크기·위치",
+    "set_nfc_seam": "이음매 정리", "unsilence": "무음 풀기",
 }

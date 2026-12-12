@@ -26,10 +26,20 @@ def cache_key(kind, *parts):
     return f"{kind}-{hashlib.sha1(raw.encode()).hexdigest()[:20]}"
 
 
-def fx_key(media_sig, fx):
+SEAM_FX = ("grade",)       # 이음매 처리가 붙이는 효과 (처리 전 비교 때 끈다)
+
+
+def fx_key(media_sig, fx, bypass=False):
     """소재 하나에 효과를 입힌 결과의 열쇠. 소재 전체를 한 번 만들어 두므로 잘라도 다시 만들지 않는다."""
-    live = [(x.kind, x.p) for x in fx if x.on and x.kind in RENDER_FX]
+    live = [(x.kind, x.p) for x in fx if x.on and x.kind in RENDER_FX and not (bypass and x.kind in SEAM_FX)]
     return cache_key("fx", media_sig, live) if live else None
+
+
+def nfc_live(s, left, right):
+    """이음매 처리(nfc)가 지금 클립 자리와 맞는지. 가장자리를 손으로 옮겼으면 처리 구간을 덮지 않는다."""
+    if s.kind != "nfc":
+        return True
+    return bool(left and right and left.src_in + left.dur == s.p.get("a_end") and right.src_in == s.p.get("b_start"))
 
 
 def seam_key(seam, left, right, sigs, look=()):
@@ -135,7 +145,7 @@ def _top_clips(tl):
     return [(a, b, over[-1] if over else base) for a, b, base, over in _stacks(tl)]
 
 
-def video_segments(tl, sigs=None, cached=lambda key: False, images=frozenset()):
+def video_segments(tl, sigs=None, cached=lambda key: False, images=frozenset(), bypass=False):
     """화면에 틀 영상 조각을 시간 순으로. sigs: {소재 id: 파일 지문}. images: 이미지 소재 id들.
     이미지가 겹친 구간은 kind="comp" 조각으로 돌려준다 (부르는 쪽이 만들어 둔 합성 화면으로 바꾼다)."""
     sigs = sigs or {}
@@ -153,7 +163,7 @@ def video_segments(tl, sigs=None, cached=lambda key: False, images=frozenset()):
             segs.append(Seg(a, b - a, "gap"))
             continue
         off = c.src_in + a - c.start
-        key = fx_key(sigs.get(c.media, c.media), c.fx) if c.kind == "media" else None
+        key = fx_key(sigs.get(c.media, c.media), c.fx, bypass) if c.kind == "media" else None
         if key and cached(key):
             segs.append(Seg(a, b - a, "cache", key, off, c.id))
         else:
@@ -162,9 +172,13 @@ def video_segments(tl, sigs=None, cached=lambda key: False, images=frozenset()):
     pos = {c.id: c for _, c in tl.clips()}
     look = (tl.fps, tl.size)
     for s in tl.seams:
-        if s.kind == "cut" or not (s.pre or s.post) or is_image_seam(s, pos, images):
+        if s.kind in ("cut", "xfade") or not (s.pre or s.post) or is_image_seam(s, pos, images):
             continue                    # 이미지의 전환은 겹치기 합성에서 투명도로 처리한다
+        if s.kind == "nfc" and bypass:
+            continue
         left, right, z0, z1 = seam_zone(s, pos)
+        if not nfc_live(s, left, right):
+            continue
         key = seam_key(s, left, right, sigs, look)
         if cached(key):
             segs = _cover(segs, Seg(z0, z1 - z0, "cache", key, 0, s.id))
@@ -227,10 +241,82 @@ class ASeg:
     dur: int
     src_in: int
     fx: tuple = ()       # ((종류, 설정 JSON), …) 비교할 수 있게 문자열로
+    fin: int = 0         # 앞에서 서서히 커지는 길이 (겹쳐 잇기)
+    fout: int = 0        # 끝에서 서서히 작아지는 길이
+    src_len: int = 0     # 0이 아니면 소재 src_len 만큼을 dur 동안 튼다 (속도 맞춤 구간)
+
+    @property
+    def end(self):
+        return self.start + self.dur
+
+
+def _audio_edges(tl):
+    """소리 클립마다 이음매 자리의 겹쳐 잇기와 속도 맞춤 → {클립 id: {...}}."""
+    pos = {c.id: c for _, c in tl.clips()}
+    tr_of = {c.id: t for t, c in tl.clips()}
+    out = {}
+    for s in tl.seams:
+        if s.kind == "xfade":
+            a, b = pos.get(s.left), pos.get(s.right)
+            if not a or not b or a.end != b.start:
+                continue
+            h = min(s.pre, b.src_in)
+            out.setdefault(a.id, {})["after"] = s.post
+            out[a.id]["fout"] = h + s.post
+            out.setdefault(b.id, {})["before"] = h
+            out[b.id]["fin"] = h + s.post
+        elif s.kind == "nfc" and s.p.get("ramp"):
+            a, b = pos.get(s.left), pos.get(s.right)
+            if not nfc_live(s, a, b):
+                continue
+            r, f = s.p["ramp"], tl.frame
+            n, m = r["n"] * f, r["m"] * f
+            src = a if r["side"] == "out" else b
+            for t, c in tl.clips():
+                if t.kind != "audio" or not src.link or c.link != src.link:
+                    continue
+                if r["side"] == "out" and c.end == a.end and c.dur > n:
+                    out.setdefault(c.id, {})["ramp"] = ("out", n, m)
+                elif r["side"] == "in" and c.start == b.start and c.dur > n:
+                    out.setdefault(c.id, {})["ramp"] = ("in", n, m)
+    return out
+
+
+def _pieces(tid, c, fx, e):
+    """소리 클립 하나 → 조각들 (속도 맞춤 구간은 따로, 겹쳐 잇기는 앞뒤로 늘려서)."""
+    r = e.get("ramp")
+    if r and r[0] == "out":
+        n, m = r[1], r[2]
+        ps = [[c.start, c.dur - n, c.src_in, 0], [c.end - n, n, c.src_in + c.dur - n, m]]
+    elif r:
+        n, m = r[1], r[2]
+        ps = [[c.start, n, c.src_in + (n - m), m], [c.start + n, c.dur - n, c.src_in + n, 0]]
+    else:
+        ps = [[c.start, c.dur, c.src_in, 0]]
+    before, after = e.get("before", 0), e.get("after", 0)
+    if before:
+        p = ps[0]
+        k = p[3] / p[1] if p[3] else 1.0
+        p[0] -= before
+        p[1] += before
+        p[2] -= int(round(before * k))
+        p[3] += int(round(before * k)) if p[3] else 0
+    if after:
+        p = ps[-1]
+        k = p[3] / p[1] if p[3] else 1.0
+        p[1] += after
+        p[3] += int(round(after * k)) if p[3] else 0
+    segs = [ASeg(tid, c.media, a, d, max(0, s0), fx, src_len=sl) for a, d, s0, sl in ps if d > 0]
+    if e.get("fin"):
+        segs[0] = replace(segs[0], fin=e["fin"])
+    if e.get("fout"):
+        segs[-1] = replace(segs[-1], fout=e["fout"])
+    return segs
 
 
 def audio_layout(tl):
     """섞어야 할 소리 조각 전부. 끈 트랙·끈 클립은 뺀다."""
+    edges = _audio_edges(tl)
     out = []
     for t in tl.tracks:
         if t.kind != "audio" or t.mute:
@@ -239,13 +325,14 @@ def audio_layout(tl):
             if c.mute or c.kind != "media":
                 continue
             fx = tuple((x.kind, json.dumps(x.p, sort_keys=True)) for x in c.fx if x.on)
-            seg = ASeg(t.id, c.media, c.start, c.dur, c.src_in, fx)
-            last = out[-1] if out else None
-            if (last and last.track == seg.track and last.media == seg.media and last.fx == seg.fx
-                    and last.start + last.dur == seg.start and last.src_in + last.dur == seg.src_in):
-                out[-1] = replace(last, dur=last.dur + seg.dur)     # 나누기만 한 자리는 한 조각으로 (섞은 소리를 다시 만들지 않게)
-            else:
-                out.append(seg)
+            for seg in _pieces(t.id, c, fx, edges.get(c.id, {})):
+                last = out[-1] if out else None
+                if (last and last.track == seg.track and last.media == seg.media and last.fx == seg.fx
+                        and not (last.fout or seg.fin or last.src_len or seg.src_len)
+                        and last.start + last.dur == seg.start and last.src_in + last.dur == seg.src_in):
+                    out[-1] = replace(last, dur=last.dur + seg.dur, fout=seg.fout)   # 나누기만 한 자리는 한 조각으로
+                else:
+                    out.append(seg)
     return out
 
 

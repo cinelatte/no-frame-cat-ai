@@ -305,6 +305,59 @@ class OpsTest(unittest.TestCase):
         ops.check(tl, md)
         self.assertEqual(vclips(tl)[0].dur, 600 * F)
 
+    def test_nfc_seam_retrim(self):
+        ed = editor(3)
+        tl0 = ed.timeline
+        a, b, c = vclips(tl0)
+        img = Media(id="i1", path="C:/a.png", kind="image", dur=ops.IMAGE_DUR, size=(300, 200), sig="img")
+        tl = ops.place_image(tl0, img, 110 * F, track_id="v1", clip_id="im1")        # 컷(120F)에 걸친 이미지
+        tl = ops.set_transition(tl, right=a.id, kind="tr_black", post=12 * F)          # 앞 클립 맨 앞 페이드
+        md = {**ed.media_dur(), "i1": ops.IMAGE_DUR}
+        g = {"gk": "g-1", "base": 0, "b": 3}
+        t1 = ops.set_nfc_seam(tl, a.id, b.id, 114 * F, 4 * F, pre=3 * F, post=10 * F,
+                              p={"method": "morph"}, grade=g, media_dur=md)
+        ops.check(t1, md)
+        A, B, C = vclips(t1)
+        self.assertEqual((A.id, A.dur), (a.id, 114 * F))
+        self.assertEqual((B.id, B.start, B.src_in, B.dur), (b.id, 114 * F, 4 * F, 116 * F))
+        self.assertEqual(C.start, 230 * F)                                   # 뒤 클립 전체가 10프레임 당겨짐
+        self.assertEqual([(x.start, x.dur, x.src_in) for x in aclips(t1)][:3],
+                         [(0, 114 * F, 0), (114 * F, 116 * F, 4 * F), (230 * F, 120 * F, 0)])
+        im = t1.tracks[2].clips[0]
+        self.assertEqual((im.start, im.dur), (110 * F, ops.IMAGE_LEN - 10 * F))  # 위 트랙 이미지도 함께 당겨짐
+        kinds = sorted(x.kind for x in t1.seams)
+        self.assertEqual(kinds, ["nfc", "tr_black", "xfade"])
+        s = next(x for x in t1.seams if x.kind == "nfc")
+        self.assertEqual((s.pre, s.post, s.p["a_end"], s.p["b_start"]), (3 * F, 10 * F, 114 * F, 4 * F))
+        self.assertEqual([x.kind for x in B.fx], ["grade"])
+        # 늘리기: 처음 자리로 되돌리면(그냥 붙이기) 원래 배치와 같다
+        t2 = ops.set_nfc_seam(t1, a.id, b.id, 120 * F, 0, p={"method": "plain"}, media_dur=md)
+        self.assertEqual([(x.start, x.dur, x.src_in) for x in vclips(t2)], [(x.start, x.dur, x.src_in) for x in vclips(tl)])
+        self.assertEqual(t2.tracks[2].clips[0].start, 110 * F)
+        s2 = next(x for x in t2.seams if x.kind == "nfc")                 # 그냥 붙이기도 고른 것으로 남는다
+        self.assertEqual((s2.pre, s2.post, s2.p["method"]), (0, 0, "plain"))
+        self.assertEqual(vclips(t2)[1].fx, ())
+        # 소재 밖으로는 못 늘린다
+        with self.assertRaises(ops.EditError):
+            ops.seam_retrim(tl, a.id, b.id, 121 * F, 0, md)
+        # 되돌리기 한 번
+        ed2 = Editor(replace(ed.project, timeline=tl))
+        ed2.do("set_nfc_seam", left=a.id, right=b.id, a_end=114 * F, b_start=4 * F, pre=3 * F, post=10 * F,
+               p={"method": "morph"}, grade=g, media_dur=md)
+        self.assertEqual(vclips(ed2.timeline)[2].start, 230 * F)
+        ed2.undo()
+        self.assertEqual(ed2.timeline, tl)
+
+    def test_unsilence(self):
+        ed = editor(1)
+        tl = ops.silence(ed.timeline, 10 * F, 50 * F)
+        self.assertTrue(ops.muted(tl, 20 * F, 30 * F))
+        self.assertFalse(ops.muted(tl, 40 * F, 60 * F))
+        t1 = ops.unsilence(tl, 20 * F, 30 * F)                       # 일부만 풀면 그 부분만
+        self.assertEqual(aclips(t1)[0].fx[0].p["ranges"], [[10 * F, 20 * F], [30 * F, 50 * F]])
+        t2 = ops.unsilence(tl, 0, 120 * F)                           # 모두 풀면 표시가 사라짐
+        self.assertEqual(aclips(t2)[0].fx, ())
+
     def test_image_above_video(self):
         ed = editor(2)
         tl = ed.timeline

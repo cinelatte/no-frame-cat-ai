@@ -13,7 +13,7 @@ S=$(mktemp -d)/"NoFrameCat 편집미리보기"
 mkdir -p "$S/app/lib" "$S/app/ui"
 for w in "$W"/*.whl; do python3 -m zipfile -e "$w" "$S/app/lib/"; done
 rm -rf "$S/app/lib/"*.dist-info "$W"
-cp -r "$ROOT/app/nfcore" "$ROOT/app/nfcedit" "$ROOT/app/ui2" "$ROOT/app/run_editor.py" "$S/app/"
+cp -r "$ROOT/app/nfc" "$ROOT/app/nfcore" "$ROOT/app/nfcedit" "$ROOT/app/ui2" "$ROOT/app/run_editor.py" "$S/app/"
 cp -r "$ROOT/app/ui/fonts" "$S/app/ui/"
 [ -d "$ROOT/app/assets/icon" ] && mkdir -p "$S/app/assets" && cp -r "$ROOT/app/assets/icon" "$S/app/assets/"
 cp "$HERE/편집 미리보기 시작.bat" "$HERE/읽어보기.txt" "$S/"

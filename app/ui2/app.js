@@ -21,7 +21,7 @@ const S = {
   v: null, settings: {}, keys: {}, thumbs: {}, mediaRev: -1, recover: [],
   sel: new Set(), range: null, pos: 0, playing: false,
   pps: 60, snap: true, drag: null, busy: 0, modal: false, scrub: false,
-  poolSel: null, waves: {}, jobsBusy: false, cat: null, focus: "timeline", selSeam: null, trDrag: null, ptab: "media",
+  poolSel: null, waves: {}, jobsBusy: false, cat: null, focus: "timeline", selSeam: null, trDrag: null, ptab: "media", nfcSel: null, nfcD: null, colorRef: null,
   vz: { p: "fit", px: 0, py: 0 }, compPending: [], stage: null, stageFrame: "", stageFrameT: null, imgs: {}, dropView: false, mediaDrag: null, hdrag: null,
 };
 const LANE_H = { video: 64, audio: 46, text: 34 };
@@ -173,10 +173,140 @@ function renderTimeline() {
   $("lanes").innerHTML = order.map(tr => {
     const clips = tr.clips.map(c => clipHtml(tr, c, sel.has(c.id), !sel.has(c.id) && part.has(c.id), segOf.has(c.id))).join("");
     const bands = tr.kind === "video" ? S.v.seams.filter(x => TR_NAMES[x.kind] && trackOfSeam(x) === tr.id).map(bandHtml).join("") : "";
-    return `<div class="lane ${tr.lock ? "locked" : ""}" style="height:${LANE_H[tr.kind]}px" data-tid="${tr.id}" data-kind="${tr.kind}">${clips}${bands}</div>`;
+    const nfc = tr.id === basePair()[0] ? (S.v.seam_badges || []).map(nfcHtml).join("") : "";
+    return `<div class="lane ${tr.lock ? "locked" : ""}" style="height:${LANE_H[tr.kind]}px" data-tid="${tr.id}" data-kind="${tr.kind}">${clips}${bands}${nfc}</div>`;
   }).join("");
   renderRuler(); renderRange(); renderPlayhead(); drawWaves(); alignLanes();
   updateStage();
+}
+
+function colorFxHtml(c) {
+  const fx = (c.fx || []).filter(x => x.on);
+  const g = fx.find(x => x.kind === "grade"), cm = fx.find(x => x.kind === "color_match");
+  let h = g ? `<div class="note">앞 영상에 맞춘 <b>이음매 색감 맞춤</b>이 이 클립 전체에 걸려 있습니다. 이음매 표시를 눌러 바꿀 수 있습니다.</div>` : "";
+  if (cm) h += `<h4>색감만 맞추기</h4><div class="prop"><span class="k">기준</span><span class="v">${esc(cm.p.ref || "")}</span>
+    <span class="k">강도</span><span class="v"><input type="range" min="0" max="100" step="5" value="${Math.round((cm.p.strength ?? 1) * 100)}" data-cmstr="${c.id}" style="width:120px"> <span id="cmv">${Math.round((cm.p.strength ?? 1) * 100)}%</span></span></div>
+    <div class="btnCol"><button data-cmoff="${c.id}">색감 맞춤 지우기</button></div>`;
+  return h;
+}
+document.addEventListener("input", e => { const el = e.target.closest("[data-cmstr]"); if (el) $("cmv").textContent = el.value + "%"; });
+document.addEventListener("change", e => {
+  const el = e.target.closest("[data-cmstr]"); if (!el) return;
+  const [, c] = findClip(el.dataset.cmstr); const cm = c && (c.fx || []).find(x => x.kind === "color_match"); if (!cm) return;
+  doOp("set_fx", { clip_id: c.id, fx: Object.assign({}, cm, { p: Object.assign({}, cm.p, { strength: el.value / 100 }) }) });
+});
+
+// ── 이음매 처리 (서로 다른 영상이 맞닿은 자리) ──────────────
+const NFC_ICON = { busy: "…", done: "✓", stale: "!", none: "+", error: "!", off: "–" };
+function nfcHtml(b) {
+  const on = S.nfcSel && S.nfcSel.left === b.left && S.nfcSel.right === b.right;
+  const zone = b.state === "done" && (b.pre || b.post)
+    ? `<div class="nfcz" style="left:${t2x(b.t - b.pre)}px;width:${Math.max(2, t2x(b.pre + b.post))}px"></div>` : "";
+  const tip = b.state === "done" ? `이음매 처리: ${b.label}` : b.state === "stale" ? "가장자리를 손으로 옮겨 이음매 처리가 풀렸습니다"
+    : b.state === "busy" ? `이음매 ${b.label}` : b.state === "error" ? `분석하지 못했습니다: ${b.error || ""}` : b.label;
+  return `${zone}<div class="nfcb ${b.state}${on ? " sel" : ""}${S.v.bypass ? " bypass" : ""}" data-nl="${b.left}" data-nr="${b.right}"
+    style="left:${t2x(b.t)}px" title="${esc(tip)}\n눌러서 방법 보기·바꾸기"><i>${NFC_ICON[b.state] || "?"}</i>${b.state === "done" ? `<em>${esc(b.label)}</em>` : ""}</div>`;
+}
+function openNfc(left, right) {
+  S.nfcSel = { left, right }; S.nfcD = null; S.sel.clear(); S.range = null; S.selSeam = null; S.focus = "timeline";
+  renderTimeline(); renderInspector(); loadNfc();
+}
+function loadNfc() {
+  const k = S.nfcSel; if (!k) return;
+  api.seam_detail(k.left, k.right).then(r => {
+    if (!S.nfcSel || S.nfcSel.left !== k.left || S.nfcSel.right !== k.right) return;
+    if (!r.ok) { S.nfcSel = null; renderInspector(); return; }
+    S.nfcD = r.seam; renderInspector();
+  });
+}
+const NFC_METHOD = { morph: "모핑", dissolve: "디졸브", overlap: "멈춘 구간 겹치기", hardcut: "하드컷 (색감만)", plain: "그냥 붙이기" };
+function nfcInspector(body) {
+  const d = S.nfcD;
+  $("insTitle").textContent = "이음매";
+  if (!d) { body.innerHTML = `<div class="note">불러오는 중…</div>`; return; }
+  const cur = d.current, fr = n => `${n}프레임`;
+  let h = `<div class="prop"><span class="k">앞 영상</span><span class="v">${esc(d.names[0])}</span><span class="k">뒤 영상</span><span class="v">${esc(d.names[1])}</span>`;
+  if (cur) {
+    const cuts = [cur.cut_a ? `앞 끝 ${cur.cut_a > 0 ? fr(cur.cut_a) + " 잘림" : fr(-cur.cut_a) + " 늘림"}` : "", cur.cut_b ? `뒤 앞 ${cur.cut_b > 0 ? fr(cur.cut_b) + " 잘림" : fr(-cur.cut_b) + " 늘림"}` : ""].filter(Boolean).join(" · ") || "자르지 않음";
+    const i = cur.info || {};
+    const fixes = [cur.grade ? "색감" : "", i.align && i.align.applied > 0 ? "위치" : "", i.ramp ? "속도" : "", i.sharp && i.sharp.amount > 0.01 ? "선명도" : ""].filter(Boolean).join(" · ");
+    h += `<span class="k">지금</span><span class="v"><b>${esc(NFC_METHOD[cur.method] || cur.method || "")}</b>${cur.live ? "" : ' <span class="warn">(풀림)</span>'}</span>
+      <span class="k">자르기</span><span class="v">${cuts}</span>
+      ${cur.pre || cur.post ? `<span class="k">처리 구간</span><span class="v">컷 앞 ${secsText(cur.pre)} · 뒤 ${secsText(cur.post)}</span>` : ""}
+      <span class="k">맞춘 것</span><span class="v">${fixes || "없음"}</span>
+      ${i.ghost_px != null ? `<span class="k">어긋남</span><span class="v">${i.ghost_px}px${i.blend ? ` → ${i.blend === "dissolve" ? "디졸브" : "모핑"}` : ""}</span>` : ""}
+      ${i.ramp ? `<span class="k">속도 맞춤</span><span class="v">${i.ramp.side === "in" ? "뒤 영상 앞" : "앞 영상 끝"} ${i.ramp.sec}초</span>` : ""}`;
+  }
+  h += `</div>`;
+  if (cur && !cur.live) h += `<div class="note">클립 가장자리를 손으로 옮겨서 이음매 처리 화면을 끄고 그 자리를 그대로 두었습니다 (색감 맞춤은 남아 있습니다).</div>
+    <div class="btnCol"><button data-nfc="reanalyze">지금 자리에서 다시 분석해 정리하기</button></div>`;
+  if (d.analyzing || d.busy) {
+    h += `<div class="note">${d.busy ? "계산 중입니다…" : "후보를 찾는 중입니다… (끝나면 여기에 방법별 순위가 나옵니다)"}</div>`;
+    body.innerHTML = h; return;
+  }
+  const ms = d.methods || [];
+  h += `<h4>잇는 방법 (추천 순)</h4><div class="nfcList">` + ms.map((m, i) => {
+    const on = cur && cur.method === m.key && (m.pick == null || cur.pick === m.pick);
+    return `<button class="nfcm${on ? " on" : ""}" data-nfc="method" data-m="${m.key}" data-pick="${m.pick == null ? "" : m.pick}">
+      <span class="t">${i === 0 ? '<span class="rec">추천</span>' : `${i + 1}.`} ${esc(NFC_METHOD[m.key] || m.key)}${on ? " · 지금" : ""}</span>
+      <span class="w">${esc(m.why)}</span></button>`;
+  }).join("") + `</div>`;
+  const o = (cur && cur.opts) || {};
+  if (cur && ["morph", "dissolve", "overlap"].includes(cur.method)) {
+    const ck = (k, label, dflt = true) => `<label><input type="checkbox" data-o="${k}" ${o[k] ?? dflt ? "checked" : ""}> ${label}</label>`;
+    const ml = o.morph_len || (cur.method === "overlap" ? 1 : 0.25);
+    h += `<h4>맞추기 옵션</h4><div class="nfcOpts">${ck("color", "색감")}${ck("align", "위치")}${ck("speed", "속도")}${ck("sharp", "선명도")}
+      ${cur.method === "morph" ? `<label>모핑 길이 <select data-o="morph_len">${[0.25, 0.5, 1].map(x => `<option value="${x}" ${x == ml ? "selected" : ""}>${x}초</option>`).join("")}</select></label>` : ""}
+      </div><div class="btnCol"><button data-nfc="opts">옵션 적용</button></div>`;
+  }
+  const cs = (d.cands || []).filter(c => c.kind === "cut");
+  if (cs.length) {
+    h += `<h4>자를 지점 후보</h4><div class="nfcList">` + cs.map(c => {
+      const on = cur && cur.pick === c.i && ["morph", "dissolve"].includes(cur.method);
+      return `<button class="nfcc${on ? " on" : ""}" data-nfc="cand" data-pick="${c.i}">앞 끝 −${c.cut_a_sec}초 · 뒤 앞 −${c.cut_b_sec}초 <span class="mute">${esc(c.grade || "")}</span></button>`;
+    }).join("") + `</div>`;
+  }
+  h += `<div class="btnCol"><button data-nfc="bypass" class="${S.v.bypass ? "on" : ""}">${S.v.bypass ? "처리 전 비교 끄기" : "처리 전과 비교 (처리를 잠시 끄고 보기)"}</button></div>
+    <div class="note">모핑 방식: ${d.rife ? "RIFE" : "OpenCV (설치된 NO FRAME CAT에서 RIFE를 찾지 못함)"} · 바꾼 것은 되돌리기(Ctrl+Z) 한 번에 풀립니다.</div>`;
+  body.innerHTML = h;
+}
+function nfcClick(b) {
+  const k = S.nfcSel, d = S.nfcD; if (!k || !d) return;
+  const act = b.dataset.nfc;
+  const done = r => { apply(r); if (r.ok && r.pending) status("이음매를 계산하는 중입니다. 끝나면 바로 적용합니다"); loadNfc(); };
+  if (act === "method") {
+    const pick = b.dataset.pick === "" ? null : +b.dataset.pick;
+    return api.seam_choose(k.left, k.right, b.dataset.m, pick, null).then(done);
+  }
+  if (act === "cand") {
+    const m = d.current && ["morph", "dissolve"].includes(d.current.method) ? d.current.method : "morph";
+    return api.seam_choose(k.left, k.right, m, +b.dataset.pick, (d.current && d.current.opts) || null).then(done);
+  }
+  if (act === "opts") {
+    const o = Object.assign({}, d.current.opts || {});
+    for (const el of document.querySelectorAll("#insBody [data-o]"))
+      o[el.dataset.o] = el.type === "checkbox" ? el.checked : +el.value;
+    return api.seam_choose(k.left, k.right, d.current.method, d.current.pick, o).then(done);
+  }
+  if (act === "reanalyze") return api.seam_reanalyze(k.left, k.right).then(done);
+  if (act === "bypass") return api.set_bypass(!S.v.bypass).then(r => { apply(r); status(S.v.bypass ? "처리 전 모습입니다 (이음매 처리·색감 맞춤 꺼짐)" : "처리한 모습으로 돌아왔습니다"); });
+}
+function rangeMuted(t0, t1, onlyIds) {
+  let any = false;
+  for (const tr of S.v.tracks) {
+    if (tr.kind !== "audio" || tr.lock) continue;
+    for (const c of tr.clips) {
+      if (onlyIds && !onlyIds.has(c.id)) continue;
+      const a = Math.max(t0, c.start), b = Math.min(t1, c.start + c.dur);
+      if (a >= b) continue;
+      any = true;
+      const s0 = a - c.start + c.src_in, s1 = b - c.start + c.src_in;
+      const fx = (c.fx || []).find(x => x.kind === "mute");
+      const rs = fx ? fx.p.ranges || [] : [];
+      if (!rs.some(([r0, r1]) => r0 <= s0 && s1 <= r1)) return false;
+    }
+  }
+  return any;
 }
 
 // ── 전환 ─────────────────────────────────────────────────
@@ -650,13 +780,14 @@ function renderRange() {
 
 function renderInspector() {
   const body = $("insBody"), v = S.v;
+  if (S.nfcSel && !S.sel.size && !S.range) return nfcInspector(body);
   if (S.range && S.range.t1 > S.range.t0) {
     $("insTitle").textContent = "고른 구간";
     body.innerHTML = `<div class="prop"><span class="k">시작</span><span class="v mono">${tc(S.range.t0)}</span>
       <span class="k">끝</span><span class="v mono">${tc(S.range.t1)}</span><span class="k">길이</span><span class="v">${secsText(S.range.t1 - S.range.t0)} · ${Math.round((S.range.t1 - S.range.t0) / F())}프레임</span></div>
       <div class="btnCol"><button data-cmd="delete"><kbd>Del</kbd>구간 지우기 (빈자리 남김)</button>
       <button data-cmd="ripple_delete"><kbd>Ctrl+Del</kbd>지우고 당겨 붙이기</button>
-      <button data-cmd="silence"><kbd>Shift+S</kbd>소리만 무음으로</button>
+      <button data-cmd="silence"><kbd>Shift+S</kbd>${rangeMuted(S.range.t0, S.range.t1) ? "무음 풀기" : "소리만 무음으로"}</button>
       <button data-cmd="clear_marks"><kbd>Esc</kbd>구간 풀기</button></div>
       <div class="note">구간은 모든 트랙에 걸칩니다. 잠근 트랙은 바뀌지 않습니다.</div>`;
     return;
@@ -666,7 +797,7 @@ function renderInspector() {
     if (c) {
       const m = mediaOf(c.media);
       const fpsNote = m && m.fps && Math.abs(m.fps[0] / m.fps[1] - v.fps[0] / v.fps[1]) > 0.01
-        ? `<div class="note">이 영상은 ${Math.round(m.fps[0] / m.fps[1] * 100) / 100}fps라서 ${base()}fps 타임라인에서는 프레임이 고르지 않게 보일 수 있습니다. 다음 단계의 <b>프레임 정리</b>로 고르게 맞춰 드립니다.</div>` : "";
+        ? `<div class="note">이 영상은 ${Math.round(m.fps[0] / m.fps[1] * 100) / 100}fps라서 <b>프레임 정리</b>로 ${base()}fps에 맞춘 가벼운 사본을 만들어 틉니다 (겹친 프레임은 빼고, 이음매 처리와 같은 방식).</div>` : "";
       $("insTitle").textContent = tr.kind === "audio" ? "소리 클립" : tr.kind === "text" ? "자막" : isImageClip(c) ? "이미지 클립" : "영상 클립";
       body.innerHTML = `<div class="prop"><span class="k">이름</span><span class="v">${esc(c.name)}</span>
         <span class="k">트랙</span><span class="v">${esc(tr.name)}</span>
@@ -678,7 +809,7 @@ function renderInspector() {
         ${m && m.kind !== "image" ? `<span class="k">원본 구간</span><span class="v mono">${tc(c.src_in)} ~ ${tc(c.src_in + c.dur)}</span>
         <span class="k">원본</span><span class="v">${m.size ? m.size.join("×") + " · " : ""}${m.fps ? Math.round(m.fps[0] / m.fps[1] * 100) / 100 + "fps · " : ""}${secsText(m.dur)}</span>` : ""}
         <span class="k">연결</span><span class="v">${c.link ? "영상과 소리가 함께 움직임" : "따로 움직임"}</span></div>
-        ${fpsNote}
+        ${fpsNote}${colorFxHtml(c)}
         ${m && m.kind === "image" ? `<div class="note">가운데 화면에서 이미지를 끌어 옮기고, 모서리를 끌어 크기를 바꿉니다 (Shift: 비율 무시).</div>
         <div class="btnCol"><button data-act="xf_orig">원본 크기</button><button data-act="xf_fit">화면에 맞추기</button>
         <button data-act="xf_fill">화면 채우기 (넘치는 곳은 잘림)</button></div>` : ""}
@@ -836,13 +967,15 @@ window.nfc = {
     else if (e.type === "play") { S.playing = e.playing; renderPlayhead(); updateStage(); }
     else if (e.type === "media") { if (e.media_rev !== S.mediaRev) loadThumbs(); }
     else if (e.type === "error") toast(e.text, { err: true });
-    else if (e.type === "refresh") api.state().then(apply);
+    else if (e.type === "refresh") api.state().then(r => { apply(r, { quiet: true }); if (S.nfcSel) loadNfc(); });
     else if (e.type === "layout") sendLayout();
     else if (e.type === "waves") loadWaves();
     else if (e.type === "canvas_click") canvasClick(e);
     else if (e.type === "comp") { S.compPending = e.pending || []; if (!S.playing) updateStage(); }
     else if (e.type === "jobs") { $("jobs").textContent = e.text || ""; S.jobsBusy = !!e.busy; setLogo(); }
     else if (e.type === "status") status(e.text);
+    else if (e.type === "toast") toast(e.text, { undo: true });
+    else if (e.type === "seams") { api.state().then(r => { apply(r, { quiet: true }); if (S.nfcSel) loadNfc(); }); }
     else if (e.type === "engine") { S.engine = { state: e.state, detail: e.detail }; if (!S.sel.size && !S.range) renderInspector(); }
   },
 };
@@ -878,12 +1011,18 @@ const CMD = {
     needSomething();
   },
   silence() {
-    if (S.range) return doOp("silence", { t0: S.range.t0, t1: S.range.t1 });
+    // 이미 무음인 구간을 다시 고르고 Shift+S → 무음 풀기 (일부만 고르면 그 부분만)
+    if (S.range) {
+      const off = rangeMuted(S.range.t0, S.range.t1);
+      return doOp(off ? "unsilence" : "silence", { t0: S.range.t0, t1: S.range.t1 }).then(r => { if (r && r.ok) status(off ? "무음을 풀었습니다" : "무음으로 만들었습니다 (같은 구간에서 Shift+S를 다시 누르면 풀립니다)"); });
+    }
     if (S.sel.size) {
       const ids = partners(S.sel), steps = [];
-      for (const [tr, c] of allClips()) if (ids.has(c.id) && tr.kind === "audio")
-        steps.push(["silence", { t0: c.start, t1: c.start + c.dur, track_ids: [tr.id] }]);
-      if (steps.length) return api.batch(steps, "무음으로").then(apply);
+      const auds = allClips().filter(([tr, c]) => ids.has(c.id) && tr.kind === "audio");
+      const off = auds.length && auds.every(([, c]) => rangeMuted(c.start, c.start + c.dur, new Set([c.id])));
+      for (const [tr, c] of auds)
+        steps.push([off ? "unsilence" : "silence", { t0: c.start, t1: c.start + c.dur, track_ids: [tr.id] }]);
+      if (steps.length) return api.batch(steps, off ? "무음 풀기" : "무음으로").then(apply);
     }
     needSomething();
   },
@@ -1022,7 +1161,10 @@ $("scroller").addEventListener("pointerdown", e => {
     status(`${TR_NAMES[x.kind]} · Delete로 지우기 · 양 끝을 끌어 타이밍 조절`);
     return;
   }
+  const nb = e.target.closest(".nfcb");
+  if (nb) { openNfc(nb.dataset.nl, nb.dataset.nr); return; }
   if (S.selSeam) { S.selSeam = null; }
+  if (S.nfcSel) { S.nfcSel = null; S.nfcD = null; }
   const clipEl = e.target.closest(".clip");
   const laneEl = e.target.closest(".lane") || (e.target.closest("#content, #scroller") ? true : null);
   $("scroller").setPointerCapture(e.pointerId);
@@ -1233,6 +1375,18 @@ $("scroller").addEventListener("contextmenu", e => {
   if (ce) {
     const [, c] = findClip(ce.dataset.cid);
     if (isImageClip(c)) { e.preventDefault(); S.sel = new Set([c.id]); renderTimeline(); renderInspector(); imageMenu(c, e.clientX, e.clientY); }
+    else if (c && c.media && (mediaOf(c.media) || {}).kind === "video") {
+      e.preventDefault(); S.sel = new Set([c.id]); renderTimeline(); renderInspector();
+      const saved = r => { if (r.ok) toast(`저장했습니다: ${r.path}`); else toast(r.error, { err: true }); };
+      const ref = S.colorRef && S.colorRef !== c.id ? findClip(S.colorRef)[1] : null;
+      showMenu(e.clientX, e.clientY, [
+        ["이 클립을 색감 기준으로 정하기", () => { S.colorRef = c.id; status("색감 기준을 정했습니다. 맞출 클립을 우클릭해 '색감만 맞추기'를 고르세요"); }],
+        ...(ref ? [[`색감만 맞추기 (기준: ${ref.name})`, () => api.color_match(c.id, ref.id, 1).then(r => { apply(r); if (r.ok) status("색감을 맞추는 중입니다. 끝나면 바로 적용합니다"); })]] : []),
+        "-",
+        ["마지막 프레임 저장 (PNG, 원본 크기)", () => api.save_clip_frame(c.id).then(saved)],
+        ["끝 2초 영상 저장 (이어 만들기용)", () => api.save_clip_tail(c.id, 2).then(saved)],
+      ]);
+    }
   }
 });
 $("ruler").addEventListener("contextmenu", e => {
@@ -1376,6 +1530,10 @@ $("scroller").addEventListener("drop", e => {
 
 // ── 단추들 ───────────────────────────────────────────────
 document.addEventListener("click", e => {
+  const co = e.target.closest("[data-cmoff]");
+  if (co) { const [, c] = findClip(co.dataset.cmoff); const cm = (c.fx || []).find(x => x.kind === "color_match"); if (cm) doOp("del_fx", { clip_id: c.id, fx_id: cm.id }); return; }
+  const nf = e.target.closest("[data-nfc]");
+  if (nf) { nfcClick(nf); return; }
   const b = e.target.closest("[data-cmd]");
   if (b && CMD[b.dataset.cmd]) { if (hasClips()) CMD[b.dataset.cmd](); return; }
   const a = e.target.closest("[data-act]");
