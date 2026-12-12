@@ -14,6 +14,16 @@ os.makedirs(OUT, exist_ok=True)
 fails = []
 
 
+def bbox(page, sel):
+    """다시 그려지는 중이면 잠깐 기다렸다가 다시 잰다 (미리보기 그림·소리 모양이 늦게 와서 타임라인이 다시 그려짐)."""
+    for _ in range(20):
+        b = page.locator(sel).bounding_box()
+        if b:
+            return b
+        time.sleep(0.1)
+    return page.locator(sel).bounding_box()
+
+
 def check(name, ok, info=""):
     print(("통과 " if ok else "실패 ") + name + (f" — {info}" if info else ""), flush=True)
     if not ok:
@@ -37,6 +47,7 @@ with sync_playwright() as p:
     page.wait_for_function("window.__nfcState && window.__nfcState.v")
     page.keyboard.press("Control+i")
     page.wait_for_function("window.__nfcState.v.tracks.find(t => t.kind === 'video').clips.length === 3", timeout=30000)
+    page.wait_for_selector('.lane[data-tid="v1"] .clip', timeout=10000)
     time.sleep(1.0)
     vc = vclips(page)
     kinds = page.evaluate("window.__nfcState.v.media.map(m => m.kind)")
@@ -58,7 +69,7 @@ with sync_playwright() as p:
 
     # 두 클립 사이에 끌어다 놓기
     a, bb = vc[0], vc[1]
-    box = page.locator(f'.clip[data-cid="{a[0]}"]').bounding_box()
+    box = bbox(page, f'.clip[data-cid="{a[0]}"]')
     lane = page.locator('.lane[data-kind="video"]').first.bounding_box()
     edge_x = box["x"] + box["width"]
     page.drag_and_drop('.tritem[data-kind="tr_dissolve"]', "#scroller",
@@ -100,7 +111,7 @@ with sync_playwright() as p:
 
     # 마지막 클립 맨 뒤 → 페이드 아웃
     last = vc[-1]
-    lb = page.locator(f'.clip[data-cid="{last[0]}"]').bounding_box()
+    lb = bbox(page, f'.clip[data-cid="{last[0]}"]')
     page.drag_and_drop('.tritem[data-kind="tr_black"]', "#scroller",
                        target_position={"x": lb["x"] + lb["width"] - 4 - page.locator("#scroller").bounding_box()["x"],
                                         "y": lane["y"] + lane["height"] / 2 - page.locator("#scroller").bounding_box()["y"]})
@@ -112,7 +123,7 @@ with sync_playwright() as p:
     # 놓자마자 Delete → 지워짐 (전에는 왼쪽 탭을 보고 있어서 안 지워졌음)
     n_before = len(seams(page))
     first = vc[0]
-    fb = page.locator(f'.clip[data-cid="{first[0]}"]').bounding_box()
+    fb = bbox(page, f'.clip[data-cid="{first[0]}"]')
     page.drag_and_drop('.tritem[data-kind="tr_black"]', "#scroller",
                        target_position={"x": fb["x"] + 4 - page.locator("#scroller").bounding_box()["x"],
                                         "y": lane["y"] + lane["height"] / 2 - page.locator("#scroller").bounding_box()["y"]})
@@ -141,7 +152,7 @@ with sync_playwright() as p:
     page.locator('.ptab[data-ptab="media"]').click()
     vc = vclips(page)
     img = [c for c in vc if c[3] == img[3]][0]
-    ib = page.locator(f'.clip[data-cid="{img[0]}"]').bounding_box()
+    ib = bbox(page, f'.clip[data-cid="{img[0]}"]')
     page.mouse.move(ib["x"] + ib["width"] - 3, ib["y"] + 20)
     page.mouse.down()
     page.mouse.move(ib["x"] + ib["width"] - 3 + 120, ib["y"] + 20, steps=8)

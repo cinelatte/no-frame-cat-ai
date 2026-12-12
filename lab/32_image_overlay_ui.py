@@ -14,6 +14,16 @@ os.makedirs(OUT, exist_ok=True)
 fails = []
 
 
+def bbox(page, sel):
+    """다시 그려지는 중이면 잠깐 기다렸다가 다시 잰다 (미리보기 그림·소리 모양이 늦게 와서 타임라인이 다시 그려짐)."""
+    for _ in range(20):
+        b = page.locator(sel).bounding_box()
+        if b:
+            return b
+        time.sleep(0.1)
+    return page.locator(sel).bounding_box()
+
+
 def check(name, ok, info=""):
     print(("통과 " if ok else "실패 ") + name + (f" — {info}" if info else ""), flush=True)
     if not ok:
@@ -40,6 +50,7 @@ with sync_playwright() as p:
           page.locator("#bImport").bounding_box()["height"] < 30)
     page.keyboard.press("Control+i")
     page.wait_for_function("window.__nfcState.v.media.length === 3", timeout=30000)
+    page.wait_for_selector('.lane[data-tid="v1"] .clip', timeout=10000)
     time.sleep(1.0)
     page.keyboard.press("Shift+Z")
     time.sleep(0.3)
@@ -54,7 +65,7 @@ with sync_playwright() as p:
     tr0 = tracks(page)
     v1 = tr0[0][2]
     im = img_ids(page)[0]
-    c0 = page.locator(f'.clip[data-cid="{v1[0][0]}"]').bounding_box()
+    c0 = bbox(page, f'.clip[data-cid="{v1[0][0]}"]')
     page.drag_and_drop(f'.mitem[data-mid="{im}"]', "#scroller",
                        target_position={"x": c0["x"] + c0["width"] * 0.4 - sb["x"], "y": lb["y"] + lb["height"] / 2 - sb["y"]})
     page.wait_for_function("window.__nfcState.v.tracks.length === 3", timeout=8000)
@@ -68,7 +79,7 @@ with sync_playwright() as p:
     check("화면: 영상·소리는 맨 아래에 붙어 있고 이미지 트랙은 그 위", order[-2:] == ["a1", "v1"] and len(order) == 3, str(order))
 
     # 막대 끝을 끌어 길이 늘이기
-    ib = page.locator(f'.clip[data-cid="{ic[0]}"]').bounding_box()
+    ib = bbox(page, f'.clip[data-cid="{ic[0]}"]')
     page.mouse.move(ib["x"] + ib["width"] - 3, ib["y"] + ib["height"] / 2)
     page.mouse.down()
     page.mouse.move(ib["x"] + ib["width"] - 3 + 80, ib["y"] + ib["height"] / 2, steps=6)
@@ -102,6 +113,25 @@ with sync_playwright() as p:
     time.sleep(0.5)
     xf2 = [c for c in tracks(page)[2][2] if c[0] == ic[0]][0][4]
     check("모서리 끌어 키우기 (비율 유지)", xf2["w"] > xf["w"] and abs(xf2["w"] / xf2["h"] - xf["w"] / xf["h"]) < 0.02, str(xf2))
+    # 왼쪽 위 모서리를 끌면 오른쪽 아래가 고정된 채 크기가 바뀜
+    hd = page.locator("#stage .hd.nw").bounding_box()
+    page.mouse.move(hd["x"] + 6, hd["y"] + 6)
+    page.mouse.down()
+    page.mouse.move(hd["x"] + 6 + 30, hd["y"] + 6 + 30, steps=6)
+    page.mouse.up()
+    time.sleep(0.5)
+    xn = [c for c in tracks(page)[2][2] if c[0] == ic[0]][0][4]
+    check("왼쪽 위 모서리: 오른쪽 아래는 그대로, 크기 줄어듦",
+          xn["w"] < xf2["w"] and abs((xn["x"] + xn["w"]) - (xf2["x"] + xf2["w"])) <= 1 and abs((xn["y"] + xn["h"]) - (xf2["y"] + xf2["h"])) <= 1, f"{xf2} → {xn}")
+    # 아주 크게 해도 손잡이는 보이는 곳 안에 있음
+    page.locator("#stage .simg.sel").click(button="right")
+    page.locator("#ctxmenu button", has_text="화면 채우기").click()
+    time.sleep(0.5)
+    vb = page.locator("#vbox").bounding_box()
+    inside = all(vb["x"] <= b["x"] and b["x"] + b["width"] <= vb["x"] + vb["width"] and vb["y"] <= b["y"] and b["y"] + b["height"] <= vb["y"] + vb["height"]
+                 for b in [page.locator(f"#stage .hd.{k}").bounding_box() for k in ("nw", "ne", "sw", "se")])
+    check("이미지가 화면보다 커도 손잡이 네 개가 모두 보이는 곳 안에", inside,
+          str([vb] + [page.locator(f"#stage .hd.{k}").bounding_box() for k in ("nw", "se")]))
     # 우클릭 → 화면 채우기
     page.locator("#stage .simg.sel").click(button="right")
     page.locator("#ctxmenu button", has_text="화면 채우기").click()
@@ -125,6 +155,16 @@ with sync_playwright() as p:
     page.select_option("#vzoom", "fit")
     time.sleep(0.3)
 
+    # 빈 곳을 누르면 고른 것이 풀리고, 이미지를 누르면 다시 골라짐 (멈춘 화면에서)
+    cvb = page.locator("#stage .canvas").bounding_box()
+    page.mouse.click(cvb["x"] + 3, cvb["y"] + cvb["height"] - 3)
+    time.sleep(0.4)
+    still = page.locator("#stage").is_visible() and page.locator("#stage .simg").count() >= 1
+    check("빈 곳을 누르면 고르기가 풀리고, 이미지는 그대로 보임", page.evaluate("window.__nfcState.sel.size") == 0 and still)
+    sb2 = page.locator(f'#stage .simg[data-cid="{ic[0]}"]').bounding_box()
+    page.mouse.click(sb2["x"] + sb2["width"] / 2, sb2["y"] + sb2["height"] / 2)
+    time.sleep(0.4)
+    check("멈춘 화면에서 이미지를 누르면 골라짐", page.evaluate("[...window.__nfcState.sel]") == [ic[0]])
     # 재생하면 평소 화면으로
     page.keyboard.press("Space")
     time.sleep(0.5)
@@ -151,8 +191,8 @@ with sync_playwright() as p:
     # 놓은 바로 뒤: 골라져 있고 손잡이로 크기 조절이 됨
     if new:
         nid = new[0][0]
-        page.wait_for_selector(f'#stage .simg.sel[data-cid="{nid}"] .hd.se', timeout=5000)
-        hd = page.locator("#stage .simg.sel .hd.se").bounding_box()
+        page.wait_for_selector(f'#stage .hd.se[data-cid="{nid}"]', timeout=5000)
+        hd = page.locator("#stage .hd.se").bounding_box()
         w0 = new[0][4]["w"]
         page.mouse.move(hd["x"] + 5, hd["y"] + 5)
         page.mouse.down()

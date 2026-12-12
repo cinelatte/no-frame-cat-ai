@@ -121,6 +121,7 @@ class MpvViewer(_Base):
         """재생 화면 클릭 → 캔버스 좌표로 바꿔 화면에 알린다 (이미지 고르기용)."""
         if not str(state).startswith(("d", "p")):        # 눌림 (d: 누름, p: 누르고 뗌)
             return
+        self.log.info("재생 화면 마우스 %s %s", button, state)
         try:
             mp = self.p.mouse_pos or {}
             d = self.p.osd_dimensions or {}

@@ -366,7 +366,8 @@ function updateStage() {
   if (!c) S.stageFor = null;
   if (c && !(c.start <= t && t < c.start + c.dur)) c = null;   // 재생 위치를 밖으로 옮기면 평소 화면으로
   // 이미지가 겹친 구간인데 합성이 아직이면, 멈춘 동안은 정지 화면 위에 이미지를 바로 그려 보여 준다
-  const pend = !c && !S.playing && (S.compPending || []).some(([a, b]) => a <= t && t < b) && visibleImages(t).length > 0;
+  // 멈춰 있고 그 시간에 이미지가 보이면 늘 웹 화면으로 그린다 (재생 화면 창은 마우스를 받지 못해 이미지를 고를 수 없음)
+  const pend = !c && !S.playing && !S.scrub && visibleImages(t).length > 0;
   if (!c && !S.dropView && !pend) { if (S.stage) { S.stage = null; $("stage").hidden = true; sendLayout(); api.ui_log("편집 화면 닫음"); } return; }
   const fresh = !S.stage;
   S.stage = { clip: c ? c.id : null, t };
@@ -422,26 +423,43 @@ function renderStageNow() {
   if (!S.stage) return;
   const g = viewGeom(), st = $("stage");
   const cv = `left:${g.left}px;top:${g.top}px;width:${g.W * g.k}px;height:${g.H * g.k}px`;
+  let selRect = null;
   const imgs = visibleImages(S.stage.t).map(c => {
     const f = S.drag && S.drag.type === "xf" && S.drag.cid === c.id ? S.drag.xf : xfOf(c);
     const sel = c.id === S.stage.clip;
+    if (sel) selRect = { c, x: f.x * g.k, y: f.y * g.k, w: f.w * g.k, h: f.h * g.k };
     return `<div class="simg${sel ? " sel" : ""}" data-cid="${c.id}" style="left:${f.x * g.k}px;top:${f.y * g.k}px;width:${f.w * g.k}px;height:${f.h * g.k}px;${sel ? "" : `opacity:${c.alpha}`}">
-      ${loadImg(c.media) ? `<img src="${S.imgs[c.media]}" draggable="false">` : ""}
-      ${sel ? '<i class="hd nw"></i><i class="hd ne"></i><i class="hd sw"></i><i class="hd se"></i>' : ""}</div>`;
+      ${loadImg(c.media) ? `<img src="${S.imgs[c.media]}" draggable="false">` : ""}</div>`;
   }).join("");
-  st.innerHTML = `<div class="canvas" style="${cv}">${S.stageFrame ? `<img class="base" src="${S.stageFrame}" draggable="false">` : ""}${imgs}</div>
-    ${S.stage.clip ? '<div class="stageNote">이미지를 끌어 옮기고, 모서리를 끌어 크기를 바꿉니다 (Shift: 비율 무시) · 재생하면 돌아갑니다</div>'
-      : S.dropView ? '<div class="stageNote">여기에 놓으면 재생 위치에서 영상 위에 겹쳐 들어갑니다</div>' : ""}`;
+  // 모서리 손잡이: 이미지가 화면 밖으로 나가도 잡을 수 있게 보이는 곳 안쪽으로 당겨 그린다
+  let hds = "";
+  if (selRect) {
+    const lo = { x: -g.left + 7, y: -g.top + 7 }, hi = { x: g.bw - g.left - 7, y: g.bh - g.top - 7 };
+    const cl = (v, a, b) => Math.max(a, Math.min(b, v));
+    const pts = { nw: [selRect.x, selRect.y], ne: [selRect.x + selRect.w, selRect.y],
+                  sw: [selRect.x, selRect.y + selRect.h], se: [selRect.x + selRect.w, selRect.y + selRect.h] };
+    hds = Object.entries(pts).map(([k, [x, y]]) =>
+      `<i class="hd ${k}" data-c="${k}" data-cid="${selRect.c.id}" style="left:${cl(x, lo.x, hi.x) - 6}px;top:${cl(y, lo.y, hi.y) - 6}px"></i>`).join("");
+  }
+  st.scrollTop = 0; st.scrollLeft = 0;          // 큰 이미지 때문에 화면이 밀려 있지 않게
+  st.innerHTML = `<div class="canvas" style="${cv}">${S.stageFrame ? `<img class="base" src="${S.stageFrame}" draggable="false">` : ""}${imgs}${hds}</div>
+    ${S.stage.clip ? '<div class="stageNote">이미지를 끌어 옮기고, 모서리 흰 네모를 끌어 크기를 바꿉니다 (Shift: 비율 무시) · 재생하면 돌아갑니다</div>'
+      : S.dropView ? '<div class="stageNote">여기에 놓으면 재생 위치에서 영상 위에 겹쳐 들어갑니다</div>'
+      : '<div class="stageNote">이미지를 누르면 골라서 옮기거나 크기를 바꿀 수 있습니다</div>'}`;
 }
 $("stage").addEventListener("pointerdown", e => {
-  const el = e.target.closest(".simg"); if (!el) return;
+  const el = e.target.closest(".simg, .hd");
+  if (!el) {                                     // 빈 곳: 고른 이미지 풀기
+    if (S.stage && S.stage.clip && e.button === 0) { S.sel.clear(); renderTimeline(); renderInspector(); }
+    return;
+  }
   const [tr, c] = findClip(el.dataset.cid); if (!c) return;
   e.preventDefault();
   if (e.button === 2) return;
   if (!S.sel.has(c.id) || S.sel.size !== 1) { S.sel = new Set([c.id]); renderTimeline(); renderInspector(); }
   if (tr.lock) return toast("잠긴 트랙입니다. 트랙 머리의 자물쇠를 눌러 풀어 주세요");
   const h = e.target.closest(".hd");
-  S.drag = { type: "xf", cid: c.id, corner: h ? [...h.classList].find(k => k.length === 2) : null, x0: e.clientX, y0: e.clientY,
+  S.drag = { type: "xf", cid: c.id, corner: h ? h.dataset.c : null, x0: e.clientX, y0: e.clientY,
              start: { ...xfOf(c) }, xf: { ...xfOf(c) }, moved: false };
   $("stage").setPointerCapture(e.pointerId);
 });

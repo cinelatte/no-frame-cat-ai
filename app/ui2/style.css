@@ -268,7 +268,7 @@ body.scrubbing, body.scrubbing * { cursor: grabbing !important; }
 #vpan { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; }
 #vpan[hidden] { display: none; }
 #vpan input { width: 80px; accent-color: var(--accent); }
-#stage { position: absolute; inset: 0; overflow: hidden; background: #000; z-index: 3; }
+#stage { position: absolute; inset: 0; overflow: hidden; overflow: clip; background: #000; z-index: 3; }
 #stage[hidden] { display: none; }
 #stage .canvas { position: absolute; background: #000; outline: 1px solid rgba(255,255,255,.15); }
 #stage .canvas > img.base { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; user-select: none; }
@@ -276,7 +276,7 @@ body.scrubbing, body.scrubbing * { cursor: grabbing !important; }
 #stage .simg img { width: 100%; height: 100%; display: block; pointer-events: none; user-select: none; }
 #stage .simg.sel { outline: 1px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.6); }
 #stage .hd { position: absolute; width: 10px; height: 10px; background: #fff; border: 1px solid #333; border-radius: 2px; }
-#stage .hd.nw { left: -6px; top: -6px; cursor: nwse-resize; } #stage .hd.se { right: -6px; bottom: -6px; cursor: nwse-resize; }
-#stage .hd.ne { right: -6px; top: -6px; cursor: nesw-resize; } #stage .hd.sw { left: -6px; bottom: -6px; cursor: nesw-resize; }
+#stage .hd { width: 12px; height: 12px; z-index: 5; }
+#stage .hd.nw, #stage .hd.se { cursor: nwse-resize; } #stage .hd.ne, #stage .hd.sw { cursor: nesw-resize; }
 #stage .stageNote { position: absolute; left: 8px; bottom: 6px; font-size: 11px; color: #ddd; background: rgba(0,0,0,.55);
   padding: 3px 8px; border-radius: 4px; pointer-events: none; }

@@ -14,6 +14,16 @@ os.makedirs(OUT, exist_ok=True)
 fails = []
 
 
+def bbox(page, sel):
+    """다시 그려지는 중이면 잠깐 기다렸다가 다시 잰다 (미리보기 그림·소리 모양이 늦게 와서 타임라인이 다시 그려짐)."""
+    for _ in range(20):
+        b = page.locator(sel).bounding_box()
+        if b:
+            return b
+        time.sleep(0.1)
+    return page.locator(sel).bounding_box()
+
+
 def check(name, ok, info=""):
     print(("통과 " if ok else "실패 ") + name + (f" — {info}" if info else ""), flush=True)
     if not ok:
@@ -45,6 +55,7 @@ with sync_playwright() as p:
     page.wait_for_function("window.__nfcState && window.__nfcState.v")
     page.keyboard.press("Control+i")
     page.wait_for_function("window.__nfcState.v.media.length === 3", timeout=30000)
+    page.wait_for_selector('.lane[data-tid="v1"] .clip', timeout=10000)
     time.sleep(1.0)
     page.keyboard.press("Shift+Z")
     time.sleep(0.3)
@@ -52,7 +63,7 @@ with sync_playwright() as p:
     sb = page.locator("#scroller").bounding_box()
     lb = page.locator('.lane[data-tid="v1"]').bounding_box()
     v1 = tracks(page)[0][2]
-    c0 = page.locator(f'.clip[data-cid="{v1[0][0]}"]').bounding_box()
+    c0 = bbox(page, f'.clip[data-cid="{v1[0][0]}"]')
 
     # 1) 타임라인 영상 위에 놓으면 바로 골라지고 가운데 화면에 보임
     page.drag_and_drop(f'.mitem[data-mid="{im}"]', "#scroller",
@@ -65,11 +76,12 @@ with sync_playwright() as p:
     page.screenshot(path=f"{OUT}/01_dropped.png")
 
     # 같은 트랙에 바로 뒤에 붙여 하나 더 (B): 화면 끝 경계에 놓기
-    la = page.locator(f'.clip[data-cid="{A[0]}"]').bounding_box()
+    la = bbox(page, f'.clip[data-cid="{A[0]}"]')
     ilane = page.locator(f'.lane[data-tid="{tracks(page)[2][0]}"]').bounding_box()
     page.drag_and_drop(f'.mitem[data-mid="{im}"]', "#scroller",
                        target_position={"x": la["x"] + la["width"] + 1 - sb["x"], "y": ilane["y"] + ilane["height"] / 2 - sb["y"]})
-    time.sleep(0.8)
+    page.wait_for_function("window.__nfcState.v.tracks.reduce((n, t) => n + t.clips.length, 0) >= 7", timeout=8000)
+    time.sleep(0.4)
     tr2 = tracks(page)[2][2]
     check("이미지 트랙 빈자리에 하나 더 (붙어서)", len(tr2) == 2 and tr2[1][1] == tr2[0][1] + tr2[0][2], str(tr2))
     B = tr2[1]
@@ -77,7 +89,7 @@ with sync_playwright() as p:
     # 2) 전환 탭: 이미지 맨 앞에 페이드, 이미지 둘 사이에 디졸브
     page.keyboard.press("Escape")
     page.locator('.ptab[data-ptab="tr"]').click()
-    la = page.locator(f'.clip[data-cid="{A[0]}"]').bounding_box()
+    la = bbox(page, f'.clip[data-cid="{A[0]}"]')
     drop_tr(page, "tr_black", la["x"] + 3, ilane)
     s = seams(page)
     check("이미지 맨 앞에 놓기: 페이드 인", any(x[1] == "" and x[2] == A[0] for x in s), str(s))
