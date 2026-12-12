@@ -565,6 +565,8 @@ class Api:
 
     def _set_live(self, live, tl):
         """합성 전인 구간: 재생 화면에 이미지를 바로 얹고, 화면에는 그 구간을 알려 준다 (멈추면 정지 화면으로 보이게)."""
+        if hasattr(self._viewer, "canvas"):
+            self._viewer.canvas = tuple(tl.size)
         key = repr(live)
         if key == getattr(self, "_live_key", None):
             return
@@ -733,6 +735,11 @@ class Api:
                 self._frames.clear()
             self._frames[key] = mediamod.frame_jpeg(path, at, width)
         return {"src": self._frames[key], "t": t}
+
+    def ui_log(self, text):
+        """화면에서 일어난 일을 기록에 남긴다 (문제를 찾을 때)."""
+        self._log.info("화면: %s", str(text)[:300])
+        return {}
 
     @safe
     def image_data(self, media_id):

@@ -148,6 +148,27 @@ with sync_playwright() as p:
         cx, cy = f["x"] + f["w"] / 2, f["y"] + f["h"] / 2
         check("가운데 화면에 놓기: 놓은 자리(왼쪽 위 1/4쯤)", cx < 960 and cy < 540, str(f))
     page.screenshot(path=f"{OUT}/04_canvas_drop.png")
+    # 놓은 바로 뒤: 골라져 있고 손잡이로 크기 조절이 됨
+    if new:
+        nid = new[0][0]
+        page.wait_for_selector(f'#stage .simg.sel[data-cid="{nid}"] .hd.se', timeout=5000)
+        hd = page.locator("#stage .simg.sel .hd.se").bounding_box()
+        w0 = new[0][4]["w"]
+        page.mouse.move(hd["x"] + 5, hd["y"] + 5)
+        page.mouse.down()
+        page.mouse.move(hd["x"] + 5 - 40, hd["y"] + 5 - 20, steps=6)
+        page.mouse.up()
+        time.sleep(0.5)
+        w1 = [c for t in tracks(page) for c in t[2] if c[0] == nid][0][4]["w"]
+        check("가운데 화면에 놓은 직후 손잡이로 크기 조절", w1 < w0, f"{w0} → {w1}")
+        # 재생 화면 클릭(재생 엔진이 알려 주는 것)을 흉내: 이미지 자리를 누르면 그 이미지가 골라짐
+        page.keyboard.press("Escape")
+        time.sleep(0.3)
+        f = [c for t in tracks(page) for c in t[2] if c[0] == nid][0][4]
+        page.evaluate(f"window.__nfcTest.canvasClick({{button: 'left', x: {f['x'] + 5}, y: {f['y'] + 5}, fx: 0.3, fy: 0.3}})")
+        time.sleep(0.5)
+        check("재생 화면에서 이미지를 누르면 골라지고 편집 화면이 열림",
+              page.evaluate("[...window.__nfcState.sel]") == [nid] and page.locator("#stage .simg.sel").count() == 1)
 
     # 트랙 순서 바꾸기: 위쪽 이미지 트랙끼리 (맨 위 트랙을 맨 아래로 끌어도 영상·소리 위에 멈춤)
     img_tid = tracks(page)[-1][0]

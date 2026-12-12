@@ -367,11 +367,11 @@ function updateStage() {
   if (c && !(c.start <= t && t < c.start + c.dur)) c = null;   // 재생 위치를 밖으로 옮기면 평소 화면으로
   // 이미지가 겹친 구간인데 합성이 아직이면, 멈춘 동안은 정지 화면 위에 이미지를 바로 그려 보여 준다
   const pend = !c && !S.playing && (S.compPending || []).some(([a, b]) => a <= t && t < b) && visibleImages(t).length > 0;
-  if (!c && !S.dropView && !pend) { if (S.stage) { S.stage = null; $("stage").hidden = true; sendLayout(); } return; }
+  if (!c && !S.dropView && !pend) { if (S.stage) { S.stage = null; $("stage").hidden = true; sendLayout(); api.ui_log("편집 화면 닫음"); } return; }
   const fresh = !S.stage;
   S.stage = { clip: c ? c.id : null, t };
   $("stage").hidden = false;
-  if (fresh) sendLayout();
+  if (fresh) { sendLayout(); api.ui_log(`편집 화면 엶 (이미지 ${c ? c.id : "없음"}, 놓기 ${!!S.dropView})`); }
   renderStageNow();
   if (S.stageFrameT !== t) {
     S.stageFrameT = t;
@@ -463,6 +463,7 @@ $("stage").addEventListener("pointermove", e => {
 $("stage").addEventListener("pointerup", () => {
   const d = S.drag; if (!d || d.type !== "xf") return;
   S.drag = null;
+  api.ui_log(`편집 화면 끌기 끝: ${d.corner || "옮기기"} ${JSON.stringify(d.xf)} 움직임 ${d.moved}`);
   if (d.moved) doOp("set_xform", { clip_ids: [d.cid], xf: d.xf }); else renderStageNow();
 });
 $("stage").addEventListener("contextmenu", e => {
@@ -487,6 +488,26 @@ $("stage").addEventListener("drop", e => {
     if (r.ok) { S.focus = "timeline"; status("영상 위에 이미지를 겹쳐 넣었습니다. 타임라인에서 막대 끝을 끌어 길이를 바꿉니다"); }
   });
 });
+// 재생 화면을 눌렀을 때 (재생 엔진이 알려 줌): 그 자리의 맨 위 이미지를 고르고 편집 화면으로
+function canvasClick(e) {
+  if (!S.v || !hasClips()) return;
+  const hit = [...visibleImages(S.pos)].reverse().find(c => {
+    const f = xfOf(c); return e.x >= f.x && e.x <= f.x + f.w && e.y >= f.y && e.y <= f.y + f.h;
+  });
+  api.ui_log(`재생 화면 클릭 ${e.button} (${Math.round(e.x)}, ${Math.round(e.y)}) → ${hit ? hit.id : "이미지 없음"}`);
+  if (!hit) return;
+  const go = () => {
+    S.sel = new Set([hit.id]); S.focus = "timeline"; S.stageFor = hit.id;
+    renderTimeline(); renderInspector();
+    if (e.button === "right") {
+      const r = $("vbox").getBoundingClientRect();
+      const [, c] = findClip(hit.id);
+      if (c) imageMenu(c, r.left + 1 + e.fx * (r.width - 2), r.top + 1 + e.fy * (r.height - 2));
+    }
+  };
+  if (S.playing) api.play(false).then(r => { if (r && r.ok) S.playing = r.playing; renderPlayhead(); go(); });
+  else go();
+}
 function selectNewImage(r, before) {
   // 방금 넣은 이미지를 골라 가운데 화면에 바로 보이게
   if (!r || !r.ok) return;
@@ -800,6 +821,7 @@ window.nfc = {
     else if (e.type === "refresh") api.state().then(apply);
     else if (e.type === "layout") sendLayout();
     else if (e.type === "waves") loadWaves();
+    else if (e.type === "canvas_click") canvasClick(e);
     else if (e.type === "comp") { S.compPending = e.pending || []; if (!S.playing) updateStage(); }
     else if (e.type === "jobs") { $("jobs").textContent = e.text || ""; S.jobsBusy = !!e.busy; setLogo(); }
     else if (e.type === "status") status(e.text);
@@ -1407,4 +1429,5 @@ async function start() {
 if (DEV) start();
 else window.addEventListener("pywebviewready", start);
 window.__nfcState = S;
+window.__nfcTest = { canvasClick };
 })();

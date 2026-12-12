@@ -109,6 +109,32 @@ class MpvViewer(_Base):
         self.p.observe_property("time-pos", self._on_pos)
         self.p.observe_property("pause", lambda _n, v: self.notify({"type": "play", "playing": not v}))
         self.p.observe_property("eof-reached", self._on_eof)
+        self.canvas = (1920, 1080)
+        # 재생 화면은 따로 그려지는 창이라 웹 화면이 마우스를 받지 못한다 → 재생 엔진에서 받아 넘긴다
+        try:
+            self.p.register_key_binding("MBTN_LEFT", lambda *a: self._on_mouse("left", *a))
+            self.p.register_key_binding("MBTN_RIGHT", lambda *a: self._on_mouse("right", *a))
+        except Exception as e:     # noqa: BLE001
+            self.log.warning("재생 화면 마우스를 받지 못합니다: %s", e)
+
+    def _on_mouse(self, button, state="", *_):
+        """재생 화면 클릭 → 캔버스 좌표로 바꿔 화면에 알린다 (이미지 고르기용)."""
+        if not str(state).startswith(("d", "p")):        # 눌림 (d: 누름, p: 누르고 뗌)
+            return
+        try:
+            mp = self.p.mouse_pos or {}
+            d = self.p.osd_dimensions or {}
+            ow, oh = d.get("w") or 0, d.get("h") or 0
+            ml, mr, mt = d.get("ml") or 0, d.get("mr") or 0, d.get("mt") or 0
+            vw = ow - ml - mr
+            if not (ow and oh and vw > 0):
+                return
+            k = vw / self.canvas[0]
+            x, y = mp.get("x", 0), mp.get("y", 0)
+            self.notify({"type": "canvas_click", "button": button, "x": (x - ml) / k, "y": (y - mt) / k,
+                         "fx": x / ow, "fy": y / oh})
+        except Exception as e:     # noqa: BLE001
+            self.log.warning("재생 화면 클릭 처리 실패: %s", e)
 
     def _on_pos(self, _name, v):
         if v is None:
@@ -227,6 +253,7 @@ class MpvViewer(_Base):
         합성본이 준비되면 그 구간은 빠진다. 재생 위치를 따라 mpv의 화면 덧그림(overlay-add)으로 켜고 끈다."""
         self._ov_items = [(a / TPS, b / TPS, imgs) for a, b, imgs in items]
         self._ov_canvas = canvas
+        self.canvas = tuple(canvas)
         if items and not getattr(self, "_ov_thread", None):
             self._ov_stop = threading.Event()
             self._ov_thread = threading.Thread(target=self._ov_loop, daemon=True, name="overlay")
