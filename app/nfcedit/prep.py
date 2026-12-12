@@ -207,17 +207,33 @@ def _scaled(xf, canvas, view):
     return {"x": round(xf["x"] * k), "y": round(xf["y"] * k), "w": w, "h": h}
 
 
-def comp_key(seg, by_clip, by, sigs, canvas, fps):
-    """이미지가 겹친 조각의 열쇠: 밑 영상 구간 + 이미지들의 파일·위치·크기 + 결과 규격."""
+def _fades(seg, ramp):
+    """이 조각에 걸린 이미지의 나타남·사라짐 (틱). 없으면 빈 목록."""
+    if not ramp:
+        return []
+    s0, s1, fin, fout = ramp
+    t0, t1 = seg.start, seg.start + seg.dur
+    out = []
+    if fin and s0 < t1 and t0 < s0 + fin:
+        out.append(("in", s0, fin))
+    if fout and s1 - fout < t1 and t0 < s1:
+        out.append(("out", s1 - fout, fout))
+    return out
+
+
+def comp_key(seg, by_clip, by, sigs, canvas, fps, ramps=None):
+    """이미지가 겹친 조각의 열쇠: 밑 영상 구간 + 이미지들의 파일·위치·크기·나타남/사라짐 + 결과 규격."""
+    ramps = ramps or {}
     over = []
     for cid in seg.over:
         c = by_clip[cid]
-        over.append([sigs.get(c.media), image_xf(c, by[c.media], canvas)])
+        fades = [[k, a - seg.start, n] for k, a, n in _fades(seg, ramps.get(cid))]
+        over.append([sigs.get(c.media), image_xf(c, by[c.media], canvas), fades])
     return cache_key("comp", list(view_size(canvas)), list(fps), seg.dur, sigs.get(seg.ref) if seg.ref else None,
                      seg.src_in if seg.ref else 0, over)
 
 
-def comp_spec(seg, by_clip, by, canvas, fps):
+def comp_spec(seg, by_clip, by, canvas, fps, ramps=None):
     view = view_size(canvas)
     f = TPS * fps[1] // fps[0]
     n = seg.dur // f
@@ -231,7 +247,11 @@ def comp_spec(seg, by_clip, by, canvas, fps):
     for cid in seg.over:
         c = by_clip[cid]
         m = by[c.media]
-        over.append({"path": m.path, **_scaled(image_xf(c, m, canvas), canvas, view)})
+        fades = _fades(seg, (ramps or {}).get(cid))
+        origin = min([seg.start] + [a for _, a, _ in fades])      # 조각 시작 전에 시작한 페이드는 거기서부터 그린다
+        over.append({"path": m.path, **_scaled(image_xf(c, m, canvas), canvas, view),
+                     "lead": (seg.start - origin) / TPS,
+                     "fades": [{"t": k, "st": (a - origin) / TPS, "d": d / TPS} for k, a, d in fades]})
     return {"size": list(view), "fps": list(fps), "n": n, "base": base, "over": over}
 
 
@@ -254,13 +274,17 @@ def render_comp(root, key, spec, ctx=None):
         ins, chain, cur = [], [], first
         for i, o in enumerate(spec["over"]):
             k = start + i
-            ins += ["-loop", "1", "-framerate", rate, "-t", f"{sec + 1:.3f}", "-i", o["path"]]
-            chain.append(f"[{k}:v]format=rgba,scale={o['w']}:{o['h']}[o{i}];"
+            lead = o.get("lead", 0)
+            ins += ["-loop", "1", "-framerate", rate, "-t", f"{lead + sec + 1:.3f}", "-i", o["path"]]
+            fx = "".join(f",fade=t={f['t']}:st={f['st']:.6f}:d={max(f['d'], 1e-3):.6f}:alpha=1" for f in o.get("fades", []))
+            cut = f",trim=start={lead:.6f},setpts=PTS-STARTPTS" if lead else ""
+            chain.append(f"[{k}:v]format=rgba,scale={o['w']}:{o['h']}{fx}{cut}[o{i}];"
                          f"{cur}[o{i}]overlay={o['x']}:{o['y']}:format=auto:shortest=1[c{i}]")
             cur = f"[c{i}]"
         return ins, chain, cur
 
-    if spec["base"] is None:
+    fading = any(o.get("fades") for o in spec["over"])
+    if spec["base"] is None and not fading:
         frame = out + ".frame.png"
         ins, chain, cur = overlays("[bg]", 0)
         graph = f"color=c=black:s={w}x{h}:r={rate}:d=1[bg];" + ";".join(chain) + f";{cur}format=rgb24[v]"
@@ -280,11 +304,16 @@ def render_comp(root, key, spec, ctx=None):
                 pass
     b = spec["base"]
     ins, chain, cur = overlays("[b]", 1)
-    graph = (f"[0:v]fps={rate},{_fill(w, h)},format=yuv420p,trim=end_frame={b['avail']},setpts=N/({rate})/TB,"
-             f"tpad=stop_mode=clone:stop={n},trim=end_frame={n},setpts=N/({rate})/TB[b];" + ";".join(chain) +
-             f";{cur}format=yuv420p[v]")
+    if b:
+        src = ["-ss", f"{b['at']:.6f}", "-i", b["path"]]
+        head = (f"[0:v]fps={rate},{_fill(w, h)},format=yuv420p,trim=end_frame={b['avail']},setpts=N/({rate})/TB,"
+                f"tpad=stop_mode=clone:stop={n},trim=end_frame={n},setpts=N/({rate})/TB[b];")
+    else:                                   # 밑에 영상이 없고 페이드가 있으면 검은 바탕 위에서 움직이게
+        src = ["-f", "lavfi", "-i", f"color=c=black:s={w}x{h}:r={rate}:d={sec + 1:.3f}"]
+        head = f"[0:v]format=yuv420p,trim=end_frame={n},setpts=N/({rate})/TB[b];"
+    graph = head + ";".join(chain) + f";{cur}format=yuv420p[v]"
     na = 1 + len(spec["over"])
-    cmd = [ffmpeg, "-v", "error", "-y", "-ss", f"{b['at']:.6f}", "-i", b["path"], *ins,
+    cmd = [ffmpeg, "-v", "error", "-y", *src, *ins,
            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-filter_complex", graph, "-map", "[v]", "-map", f"{na}:a",
            "-frames:v", str(n), "-t", f"{sec:.6f}", "-preset", "veryfast", "-crf", "18", *enc]
     return _run(cmd, out, ctx, "이미지를 겹치지 못했습니다.")

@@ -530,10 +530,12 @@ class Api:
     def _comp_pieces(self, segs, tl, by, sigs):
         """이미지가 겹친 조각 → 만들어 둔 합성 화면. 아직이면 밑 영상(없으면 검은 화면)으로 틀고 뒤에서 만든다."""
         if not any(g.kind == "comp" for g in segs):
+            self._set_live([], tl)
             return segs
         root = self._cache
         by_clip = {c.id: c for _, c in tl.clips()}
-        out, todo = [], []
+        ramps = resolve.image_ramps(tl, frozenset(m.id for m in by.values() if m.kind == "image"))
+        out, todo, live = [], [], []
         for g in segs:
             if g.kind != "comp":
                 out.append(g)
@@ -542,17 +544,35 @@ class Api:
                 out.append(resolve.Seg(g.start, g.dur, "media", g.ref, g.src_in, g.clip) if g.ref else
                            resolve.Seg(g.start, g.dur, "gap"))
                 continue
-            k = prep.comp_key(g, by_clip, by, sigs, tl.size, tl.fps)
+            k = prep.comp_key(g, by_clip, by, sigs, tl.size, tl.fps, ramps)
             if os.path.exists(prep.render_path(root, k)):
                 out.append(resolve.Seg(g.start, g.dur, "cache", k, 0, g.clip))
                 continue
             out.append(resolve.Seg(g.start, g.dur, "media", g.ref, g.src_in, g.clip, wait=k) if g.ref else
                        resolve.Seg(g.start, g.dur, "gap", wait=k))
-            todo.append((abs(g.start - self.pos), k, prep.comp_spec(g, by_clip, by, tl.size, tl.fps)))
+            imgs = [{"path": by[by_clip[c].media].path, **prep.image_xf(by_clip[c], by[by_clip[c].media], tl.size)}
+                    for c in g.over]
+            if live and live[-1][1] == g.start and live[-1][2] == imgs:
+                live[-1] = (live[-1][0], g.end, imgs)
+            else:
+                live.append((g.start, g.end, imgs))
+            todo.append((abs(g.start - self.pos), k, prep.comp_spec(g, by_clip, by, tl.size, tl.fps, ramps)))
+        self._set_live(live, tl)
         for i, (_, k, spec) in enumerate(sorted(todo, key=lambda x: x[0])):
             self._q.add("comp", lambda ctx, k=k, spec=spec: prep.render_comp(root, k, spec, ctx), lane="light",
                         prio=8 if i < 2 else 6, key=k, label="이미지 겹치기")
         return out
+
+    def _set_live(self, live, tl):
+        """합성 전인 구간: 재생 화면에 이미지를 바로 얹고, 화면에는 그 구간을 알려 준다 (멈추면 정지 화면으로 보이게)."""
+        key = repr(live)
+        if key == getattr(self, "_live_key", None):
+            return
+        self._live_key = key
+        f = getattr(self._viewer, "set_overlays", None)
+        if f:
+            f(tl.size, live)
+        self._notify({"type": "comp", "pending": [[a, b] for a, b, _ in live]})
 
     def _audio_edl(self, tl, by, sigs):
         """섞은 소리 조각이 모두 준비됐으면 그 목록, 아니면 None (영상에 든 원래 소리로 재생)."""
@@ -584,8 +604,9 @@ class Api:
                 self._q.add("wave", lambda ctx, m=m: (m.sig, prep.make_wave(root, m)), lane="light", prio=3,
                             key=prep.wave_path(root, m), label=os.path.basename(m.path))
         pos = {c.id: c for _, c in tl.clips()}
+        imgs = frozenset(m.id for m in p.media if m.kind == "image")
         for s in tl.seams:
-            if s.kind not in ops.TRANSITIONS:
+            if s.kind not in ops.TRANSITIONS or resolve.is_image_seam(s, pos, imgs):
                 continue
             left, right, z0, _ = resolve.seam_zone(s, pos)
             if any(c and (by.get(c.media) is None or not os.path.exists(by[c.media].path)) for c in (left, right)):

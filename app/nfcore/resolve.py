@@ -67,17 +67,57 @@ class Seg:
 COMP_CHUNK = 10 * TPS     # 겹친 구간은 10초 눈금으로 나눠 만든다 (고친 곳만 다시 만들게)
 
 
-def _stacks(tl, images=frozenset()):
+TRANSITION_KINDS = ("tr_dissolve", "tr_black", "tr_white")
+
+
+def image_ramps(tl, images):
+    """위에 겹친 이미지의 전환 → {클립 id: (보이는 시작, 보이는 끝, 나타나는 길이, 사라지는 길이)}.
+    이미지에서는 전환이 모두 '이미지만 투명하게' 나타나고 사라지는 것이다 (아래 영상은 그대로).
+    이미지 둘 사이의 디졸브: 앞 이미지는 경계 뒤까지 이어지며 사라지고, 뒤 이미지는 경계 앞부터 나타난다."""
+    pos = {c.id: c for _, c in tl.clips()}
+    out = {c.id: [c.start, c.end, 0, 0] for c in pos.values() if c.media in images}
+    for s in tl.seams:
+        if s.kind not in TRANSITION_KINDS:
+            continue
+        lc, rc = pos.get(s.left), pos.get(s.right)
+        if not ((lc and lc.media in images) or (rc and rc.media in images)):
+            continue
+        n = s.pre + s.post
+        if lc and rc and lc.media in images and rc.media in images:
+            out[lc.id][1] = lc.end + s.post
+            out[lc.id][3] = n
+            out[rc.id][0] = rc.start - s.pre
+            out[rc.id][2] = n
+        elif lc and lc.media in images and not rc:
+            out[lc.id][3] = s.pre
+        elif rc and rc.media in images and not lc:
+            out[rc.id][2] = s.post
+    return {k: tuple(v) for k, v in out.items()}
+
+
+def is_image_seam(s, pos, images):
+    lc, rc = pos.get(s.left), pos.get(s.right)
+    return bool((lc and lc.media in images) or (rc and rc.media in images))
+
+
+def _stacks(tl, images=frozenset(), ramps=None):
     """시간 구간마다 보이는 것: (시작, 끝, 밑에 깔린 영상 클립 또는 None, 위에 겹친 이미지 클립들).
-    트랙은 목록 뒤쪽이 위. 영상 클립은 화면 전체를 덮어 그 아래를 가리고, 이미지는 위에 겹친다."""
+    트랙은 목록 뒤쪽이 위. 영상 클립은 화면 전체를 덮어 그 아래를 가리고, 이미지는 위에 겹친다.
+    ramps(image_ramps): 디졸브로 앞뒤로 늘어난 이미지의 보이는 구간."""
+    ramps = ramps if ramps is not None else (image_ramps(tl, images) if images else {})
     tracks = [t for t in tl.tracks if t.kind == "video" and not t.hide]
-    cuts = sorted({0, tl.end} | {x for t in tracks for c in t.clips for x in (c.start, c.end)})
+
+    def span(c):
+        r = ramps.get(c.id)
+        return (r[0], r[1]) if r else (c.start, c.end)
+    cuts = sorted({0, tl.end} | {x for t in tracks for c in t.clips for x in span(c)})
     out = []
     for a, b in zip(cuts, cuts[1:]):
         base, over = None, []
         for t in tracks:
-            for c in t.clips:
-                if c.start <= a and b <= c.end:
+            for c in sorted(t.clips, key=lambda c: span(c)[0]):
+                s0, s1 = span(c)
+                if s0 <= a and b <= s1:
                     if c.media in images:
                         over.append(c)
                     else:
@@ -122,8 +162,8 @@ def video_segments(tl, sigs=None, cached=lambda key: False, images=frozenset()):
     pos = {c.id: c for _, c in tl.clips()}
     look = (tl.fps, tl.size)
     for s in tl.seams:
-        if s.kind == "cut" or not (s.pre or s.post):
-            continue
+        if s.kind == "cut" or not (s.pre or s.post) or is_image_seam(s, pos, images):
+            continue                    # 이미지의 전환은 겹치기 합성에서 투명도로 처리한다
         left, right, z0, z1 = seam_zone(s, pos)
         key = seam_key(s, left, right, sigs, look)
         if cached(key):

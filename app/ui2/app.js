@@ -22,7 +22,7 @@ const S = {
   sel: new Set(), range: null, pos: 0, playing: false,
   pps: 60, snap: true, drag: null, busy: 0, modal: false, scrub: false,
   poolSel: null, waves: {}, jobsBusy: false, cat: null, focus: "timeline", selSeam: null, trDrag: null, ptab: "media",
-  vz: { p: "fit", px: 0, py: 0 }, stage: null, stageFrame: "", stageFrameT: null, imgs: {}, dropView: false, mediaDrag: null, hdrag: null,
+  vz: { p: "fit", px: 0, py: 0 }, compPending: [], stage: null, stageFrame: "", stageFrameT: null, imgs: {}, dropView: false, mediaDrag: null, hdrag: null,
 };
 const LANE_H = { video: 64, audio: 46, text: 34 };
 const SNAP_PX = 8;
@@ -211,15 +211,15 @@ function setPtab(k) {
 }
 // 끌어 놓을 자리: 포인터 아래(없으면 맨 위) 영상 트랙에서 가장 가까운 클립 경계
 function trTarget(clientX, clientY) {
-  // 전환은 맨 아래 영상 트랙에서만 (위에 겹친 이미지의 페이드는 다음 판에서)
-  const vids = S.v.tracks.filter(t => t.kind === "video").slice(0, 1).filter(t => t.clips.length && !t.lock);
+  // 포인터 아래 영상·이미지 트랙 (없으면 맨 아래 영상 트랙). 이미지에 놓으면 이미지만 나타나고 사라진다.
+  const vids = S.v.tracks.filter(t => t.kind === "video" && t.clips.length && !t.lock);
   if (!vids.length) return null;
   let tr = null;
   for (const el of document.querySelectorAll('.lane[data-kind="video"]')) {
     const r = el.getBoundingClientRect();
     if (clientY >= r.top && clientY < r.bottom) tr = vids.find(t => t.id === el.dataset.tid) || null;
   }
-  tr = tr || vids[vids.length - 1];
+  tr = tr || vids[0];
   const t = tAt(clientX);
   let best = null;
   tr.clips.forEach((c, i) => {
@@ -365,7 +365,9 @@ function updateStage() {
   }
   if (!c) S.stageFor = null;
   if (c && !(c.start <= t && t < c.start + c.dur)) c = null;   // 재생 위치를 밖으로 옮기면 평소 화면으로
-  if (!c && !S.dropView) { if (S.stage) { S.stage = null; $("stage").hidden = true; sendLayout(); } return; }
+  // 이미지가 겹친 구간인데 합성이 아직이면, 멈춘 동안은 정지 화면 위에 이미지를 바로 그려 보여 준다
+  const pend = !c && !S.playing && (S.compPending || []).some(([a, b]) => a <= t && t < b) && visibleImages(t).length > 0;
+  if (!c && !S.dropView && !pend) { if (S.stage) { S.stage = null; $("stage").hidden = true; sendLayout(); } return; }
   const fresh = !S.stage;
   S.stage = { clip: c ? c.id : null, t };
   $("stage").hidden = false;
@@ -379,12 +381,34 @@ function updateStage() {
     }), fresh ? 0 : 120);
   }
 }
+function imageRamps() {
+  const R = {};
+  for (const [, c] of allClips()) if (isImageClip(c)) R[c.id] = [c.start, c.start + c.dur, 0, 0];
+  for (const x of S.v.seams) {
+    if (!TR_NAMES[x.kind]) continue;
+    const L = x.left && R[x.left], Rr = x.right && R[x.right], n = x.pre + x.post;
+    if (L && Rr) { L[1] += x.post; L[3] = n; Rr[0] -= x.pre; Rr[2] = n; }
+    else if (L && !x.right) L[3] = x.pre;
+    else if (Rr && !x.left) Rr[2] = x.post;
+  }
+  return R;
+}
+function imageAlpha(r, t) {
+  let a = 1;
+  if (r[2] && t < r[0] + r[2]) a = Math.min(a, Math.max(0, (t - r[0]) / r[2]));
+  if (r[3] && t > r[1] - r[3]) a = Math.min(a, Math.max(0, (r[1] - t) / r[3]));
+  return a;
+}
 function visibleImages(t) {
   // 그 시간에 보이는 이미지들 (아래 → 위). 영상 클립이 나오면 그 아래는 가려진다.
+  const R = imageRamps();
   let out = [];
   for (const tr of S.v.tracks) {
     if (tr.kind !== "video" || tr.hide) continue;
-    for (const c of tr.clips) if (c.start <= t && t < c.start + c.dur) out = isImageClip(c) ? [...out, c] : [];
+    for (const c of [...tr.clips].sort((a, b) => (R[a.id] || [a.start])[0] - (R[b.id] || [b.start])[0])) {
+      const r = R[c.id], s0 = r ? r[0] : c.start, s1 = r ? r[1] : c.start + c.dur;
+      if (s0 <= t && t < s1) out = isImageClip(c) ? [...out, Object.assign({}, c, { alpha: imageAlpha(r, t) })] : [];
+    }
   }
   return out;
 }
@@ -401,12 +425,13 @@ function renderStageNow() {
   const imgs = visibleImages(S.stage.t).map(c => {
     const f = S.drag && S.drag.type === "xf" && S.drag.cid === c.id ? S.drag.xf : xfOf(c);
     const sel = c.id === S.stage.clip;
-    return `<div class="simg${sel ? " sel" : ""}" data-cid="${c.id}" style="left:${f.x * g.k}px;top:${f.y * g.k}px;width:${f.w * g.k}px;height:${f.h * g.k}px">
+    return `<div class="simg${sel ? " sel" : ""}" data-cid="${c.id}" style="left:${f.x * g.k}px;top:${f.y * g.k}px;width:${f.w * g.k}px;height:${f.h * g.k}px;${sel ? "" : `opacity:${c.alpha}`}">
       ${loadImg(c.media) ? `<img src="${S.imgs[c.media]}" draggable="false">` : ""}
       ${sel ? '<i class="hd nw"></i><i class="hd ne"></i><i class="hd sw"></i><i class="hd se"></i>' : ""}</div>`;
   }).join("");
   st.innerHTML = `<div class="canvas" style="${cv}">${S.stageFrame ? `<img class="base" src="${S.stageFrame}" draggable="false">` : ""}${imgs}</div>
-    ${S.stage.clip ? '<div class="stageNote">이미지를 끌어 옮기고, 모서리를 끌어 크기를 바꿉니다 (Shift: 비율 무시) · 재생하면 돌아갑니다</div>' : '<div class="stageNote">여기에 놓으면 재생 위치에서 영상 위에 겹쳐 들어갑니다</div>'}`;
+    ${S.stage.clip ? '<div class="stageNote">이미지를 끌어 옮기고, 모서리를 끌어 크기를 바꿉니다 (Shift: 비율 무시) · 재생하면 돌아갑니다</div>'
+      : S.dropView ? '<div class="stageNote">여기에 놓으면 재생 위치에서 영상 위에 겹쳐 들어갑니다</div>' : ""}`;
 }
 $("stage").addEventListener("pointerdown", e => {
   const el = e.target.closest(".simg"); if (!el) return;
@@ -456,11 +481,21 @@ $("stage").addEventListener("drop", e => {
   const m = mediaOf(mid), g = viewGeom(), br = $("vbox").getBoundingClientRect();
   const cx = (e.clientX - br.left - 1 - g.left) / g.k, cy = (e.clientY - br.top - 1 - g.top) / g.k;
   endDropView();
+  const before = clipIds();
   api.add_to_timeline([mid], S.pos, null, false, defaultXf(m, cx, cy)).then(r => {
-    apply(r);
+    apply(r); selectNewImage(r, before);
     if (r.ok) { S.focus = "timeline"; status("영상 위에 이미지를 겹쳐 넣었습니다. 타임라인에서 막대 끝을 끌어 길이를 바꿉니다"); }
   });
 });
+function selectNewImage(r, before) {
+  // 방금 넣은 이미지를 골라 가운데 화면에 바로 보이게
+  if (!r || !r.ok) return;
+  const nw = allClips().filter(([, c]) => !before.has(c.id) && isImageClip(c)).map(([, c]) => c);
+  if (!nw.length) return;
+  S.sel = new Set([nw[0].id]); S.focus = "timeline"; S.stageFor = null;
+  renderTimeline(); renderInspector();
+}
+function clipIds() { return new Set(allClips().map(([, c]) => c.id)); }
 function endDropView() { if (S.dropView) { S.dropView = false; updateStage(); } }
 $("vpanX").addEventListener("input", e => { S.vz.px = +e.target.value; applyZoom(); });
 $("vpanY").addEventListener("input", e => { S.vz.py = +e.target.value; applyZoom(); });
@@ -765,6 +800,7 @@ window.nfc = {
     else if (e.type === "refresh") api.state().then(apply);
     else if (e.type === "layout") sendLayout();
     else if (e.type === "waves") loadWaves();
+    else if (e.type === "comp") { S.compPending = e.pending || []; if (!S.playing) updateStage(); }
     else if (e.type === "jobs") { $("jobs").textContent = e.text || ""; S.jobsBusy = !!e.busy; setLogo(); }
     else if (e.type === "status") status(e.text);
     else if (e.type === "engine") { S.engine = { state: e.state, detail: e.detail }; if (!S.sel.size && !S.range) renderInspector(); }
@@ -849,8 +885,10 @@ const CMD = {
   trim_view() { toast("트림 화면은 다음 단계에서 넣습니다"); },
   insert_media() {
     if (!S.poolSel || !mediaOf(S.poolSel)) return toast("미디어 목록에서 넣을 영상을 먼저 눌러 고르세요");
-    if (mediaOf(S.poolSel).kind === "image")
-      return api.add_to_timeline([S.poolSel], S.pos, null, false).then(r => { apply(r); if (r.ok) status("재생 위치에서 영상 위로 이미지를 겹쳐 넣었습니다"); });
+    if (mediaOf(S.poolSel).kind === "image") {
+      const before = clipIds();
+      return api.add_to_timeline([S.poolSel], S.pos, null, false).then(r => { apply(r); selectNewImage(r, before); if (r.ok) status("재생 위치에서 영상 위로 이미지를 겹쳐 넣었습니다"); });
+    }
     api.add_to_timeline([S.poolSel], S.pos, null, true).then(r => { apply(r); if (r.ok) status("재생 위치에 갈라 끼워 넣었습니다"); });
   },
   zoom_in() { zoomTo(S.pps * 1.5); }, zoom_out() { zoomTo(S.pps / 1.5); },
@@ -1283,8 +1321,9 @@ $("scroller").addEventListener("drop", e => {
       const r = el.getBoundingClientRect();
       if (e.clientY >= r.top && e.clientY < r.bottom) tid = el.dataset.tid;
     }
+    const before = clipIds();
     return api.add_to_timeline([mid], fsnap(tAt(e.clientX)), tid, false).then(r => {
-      apply(r); renderStatus(); if (r.ok) { S.focus = "timeline"; status("영상 위에 이미지를 겹쳐 넣었습니다. 막대 끝을 끌어 길이를 바꿉니다"); }
+      apply(r); renderStatus(); selectNewImage(r, before); if (r.ok) { S.focus = "timeline"; status("영상 위에 이미지를 겹쳐 넣었습니다. 막대 끝을 끌어 길이를 바꿉니다"); }
     });
   }
   api.add_to_timeline([mid], split ? fsnap(tAt(e.clientX)) : edgeNear(tAt(e.clientX)), null, split).then(r => { apply(r); renderStatus(); });

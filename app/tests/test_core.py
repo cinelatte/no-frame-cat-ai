@@ -350,6 +350,26 @@ class OpsTest(unittest.TestCase):
         tl7 = ops.add_track(tl2, "video", track_id="tx", at=1)
         self.assertEqual([t.id for t in tl7.tracks][:3], ["v1", "a1", "tx"])
 
+    def test_image_transitions(self):
+        ed = editor(2)
+        img = Media(id="i1", path="C:/a.png", kind="image", dur=ops.IMAGE_DUR, size=(300, 200), sig="img")
+        tl = ops.place_image(ed.timeline, img, 24 * F, track_id="v1", clip_id="A")
+        tl = ops.place_image(tl, img, 24 * F + ops.IMAGE_LEN, track_id="v1", clip_id="B")   # 바로 뒤에 붙은 이미지
+        self.assertEqual([c.id for c in tl.tracks[2].clips], ["A", "B"])
+        tl = ops.set_transition(tl, "", "A", "tr_black")                 # A 페이드 인 1초
+        tl = ops.set_transition(tl, "A", "B", "tr_dissolve")            # A→B 디졸브 (반반 1초)
+        tl = ops.set_transition(tl, "B", "", "tr_white")                 # B 페이드 아웃
+        r = resolve.image_ramps(tl, {"i1"})
+        A, B = tl.tracks[2].clips
+        self.assertEqual(r["A"], (A.start, A.end + 12 * F, 24 * F, 24 * F))
+        self.assertEqual(r["B"], (B.start - 12 * F, B.end, 24 * F, 24 * F))
+        segs = resolve.video_segments(tl, {}, images={"i1"})
+        self.assertFalse([g for g in segs if g.kind == "cache"])            # 이미지 전환은 아래 영상 전환으로 만들지 않음
+        # 디졸브 구간에는 두 이미지가 함께 겹쳐 있음
+        both = [g for g in segs if g.kind == "comp" and set(g.over) == {"A", "B"}]
+        self.assertEqual(sum(g.dur for g in both), 24 * F)
+        ops.check(tl, {**ed.media_dur(), "i1": ops.IMAGE_DUR})
+
     def test_remove_track(self):
         tl0 = ops.add_track(editor().timeline, "audio", track_id="a2")
         tl0 = ops.place(tl0, "a2", Clip("bgm", 0, 100 * F, media="m9"))
