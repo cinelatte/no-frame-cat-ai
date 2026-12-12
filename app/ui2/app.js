@@ -1343,8 +1343,13 @@ $("scroller").addEventListener("drop", e => {
       const r = el.getBoundingClientRect();
       if (e.clientY >= r.top && e.clientY < r.bottom) tid = el.dataset.tid;
     }
+    // 그 트랙 클립 끝·시작 가까이(8픽셀)에 놓으면 딱 붙인다
+    let at = fsnap(tAt(e.clientX));
+    const ltr = tid && S.v.tracks.find(t => t.id === tid);
+    if (ltr) for (const c of ltr.clips) for (const edge of [c.start, c.start + c.dur])
+      if (Math.abs(t2x(edge) - t2x(at)) < 8) at = edge;
     const before = clipIds();
-    return api.add_to_timeline([mid], fsnap(tAt(e.clientX)), tid, false).then(r => {
+    return api.add_to_timeline([mid], at, tid, false).then(r => {
       apply(r); renderStatus(); selectNewImage(r, before); if (r.ok) { S.focus = "timeline"; status("영상 위에 이미지를 겹쳐 넣었습니다. 막대 끝을 끌어 길이를 바꿉니다"); }
     });
   }
