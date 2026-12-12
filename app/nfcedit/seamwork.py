@@ -33,7 +33,7 @@ _lock = threading.RLock()
 _cad = {}
 
 DEFAULT_OPTS = {"color": True, "align": True, "morph": True, "sharp": True, "speed": True, "blend": "auto"}
-METHOD_NAMES = {"auto": "자동", "morph": "모핑", "dissolve": "디졸브", "overlap": "멈춘 구간 겹치기",
+METHOD_NAMES = {"auto": "자동", "morph": "모핑", "dissolve": "디졸브", "cut": "바로 붙이기", "overlap": "멈춘 구간 겹치기",
                 "hardcut": "하드컷 (색감만)", "plain": "그냥 붙이기"}
 
 
@@ -72,6 +72,11 @@ def cadence_of(path):
         return _cad[path]
 
 
+def conform_frames(path):
+    """24fps로 정리했을 때의 프레임 수 (엔진과 같은 계산)."""
+    return len(cadence_of(path)["map"])
+
+
 def frames(t):
     return int(round(t / FRAME))
 
@@ -91,6 +96,12 @@ class SeamJob:
     def close(self):
         for S in self.job.sources:
             S.close()
+
+    def keep_frames(self, n=110):
+        """여러 방법을 시험하는 동안 같은 프레임을 다시 풀지 않게 기억해 둘 장수를 늘린다."""
+        for R in self.job.retimed:
+            if hasattr(R, "src") and hasattr(R.src, "_cap"):
+                R.src._cap = max(R.src._cap, n)
 
     def get_a(self, n):
         f = self.A.get(n)
@@ -121,7 +132,37 @@ class SeamJob:
         """
         o = dict(DEFAULT_OPTS)
         o.update(opts or {})
-        p = self.plan(cand, o, method)
+        return self._finish(self.plan(cand, o, method), cand, o, method)
+
+    def decide_family(self, cand, opts=None, method="opencv"):
+        """같은 자를 지점에서 모핑·디졸브·바로 붙이기 셋을 한 번의 계산으로 (decide를 셋 부른 것과 같은 결과).
+        색감·위치·선명도·속도 계산은 셋이 같고 보간 구간만 다르다."""
+        import copy
+        o = dict(DEFAULT_OPTS)
+        o.update(opts or {})
+        o.update(morph=True, blend="morph")
+        base = self.plan(cand, o, method)
+        out = {}
+        fam = object()
+        for key in ("morph", "dissolve", "cut"):
+            p = copy.copy(base)
+            p.info = dict(base.info)
+            ok = dict(o)
+            if key == "dissolve":
+                ok["blend"] = "dissolve"
+                self.job._apply_blend(p, "dissolve")
+            elif key == "cut":
+                ok.update(morph=False, blend="auto")
+                p.window = None
+                for k in ("morph_window", "morph_method", "blend", "blend_rec", "shape_px", "ghost_px",
+                          "move_px", "dissolve_frames"):
+                    p.info.pop(k, None)
+            out[key] = self._finish(p, cand, ok, method)
+            if out[key]["plan"] is p:          # 다시 계산하지 않았으면 보정한 뒤 영상 프레임을 셋이 같이 쓴다
+                out[key]["family"] = fam
+        return out
+
+    def _finish(self, p, cand, o, method):
         r = getattr(p, "ramp", None)
         if r and not self._room(p, r):
             o["speed"] = False                 # 소재에 여유가 없으면 속도 맞춤 없이
@@ -176,17 +217,52 @@ class SeamJob:
         return a_pos, b_pos
 
     # ── 3. 처리 구간 프레임 ──
-    def proc(self, p):
-        return lambda kk, n: self.get_a(n) if kk == 0 else p.correct_b(self.B.get(n), n)
+    def proc(self, p, memo=None):
+        if memo is None:
+            return lambda kk, n: self.get_a(n) if kk == 0 else p.correct_b(self.B.get(n), n)
+
+        def run(kk, n):
+            k = (kk, n)
+            if k not in memo:
+                memo[k] = self.get_a(n) if kk == 0 else p.correct_b(self.B.get(n), n)
+            return memo[k]
+        return run
+
+    def forget(self):
+        """시험용으로 기억해 둔 보정 프레임을 버린다."""
+        self._memo = {}
 
     def zone_frames(self, dec, method="opencv"):
         p = dec["plan"]
         self.job._set_method(method)
-        proc = self.proc(p)
+        fam = dec.get("family")
+        memo = None
+        if fam is not None:
+            if not hasattr(self, "_memo"):
+                self._memo = {}
+            memo = self._memo.setdefault(id(fam), {})
+        proc = self.proc(p, memo)
         for x in dec["a_pos"]:
             yield self.job._frame_at([p], proc, 0, x, method)
         for x in dec["b_pos"]:
             yield self.job._frame_at([p], proc, 1, x, method)
+
+    def timeline_frames(self, dec, pad=40, method="opencv", plain=False):
+        """시험으로 이어 본 화면: 처리 구간 앞뒤 pad장씩 포함한 타임라인 순서의 프레임들과 처리 구간 [z0, z1).
+        plain=True면 처리 없이 원래 자리에서 그대로 붙인 모습 (색감도 그대로)."""
+        a_len = frames(dec["a_end"]) - self.a0
+        b_from = frames(dec["b_start"]) - self.b0
+        pre, post = len(dec["a_pos"]), len(dec["b_pos"])
+        gfx = None if plain else self.b_grade(dec)
+        out = [self.get_a(i) for i in range(max(0, a_len - pre - pad), a_len - pre)]
+        z0 = len(out)
+        if pre + post:
+            out += list(self.zone_frames(dec, method))
+        z1 = len(out)
+        for i in range(b_from + post, min(self.B.n, b_from + post + pad)):
+            f = self.B.get(i)
+            out.append(gfx(f, self.b0 + i) if gfx else f)
+        return out, z0, z1
 
     def b_grade(self, dec):
         """뒤 클립 전체에 계속 걸 색감 맞춤 (없으면 None) → GradeFx."""
@@ -304,6 +380,7 @@ def _encoder(out, w, h, n, audio_src=None):
     cmd = [ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}", "-r", str(FPS),
            "-i", "-"] + (["-i", audio_src, "-map", "0:v", "-map", "1:a:0?"] if audio_src else
                          ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v", "-map", "1:a"]) + [
+           "-vf", "scale=flags=bicubic+accurate_rnd+full_chroma_int:sws_dither=none,format=yuv420p",
            "-frames:v", str(n), "-t", f"{n / FPS:.6f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
            "-g", "6", "-keyint_min", "6", "-sc_threshold", "0", "-pix_fmt", "yuv420p",
            "-c:a", "aac", "-b:a", "160k" if audio_src else "32k", "-movflags", "+faststart", out + ".part.mp4"]
@@ -352,9 +429,27 @@ def render_fx(out, path, fn, ctx=None):
     from nfc import cadence, io as nio
     src = cadence.Retimed(nio.FrameSource(path), cadence_of(path))
     src.method = "opencv"
+    size = view_size(src.W, src.H)
+
+    def one(item):
+        f, fr = item
+        g = fn(fr, f)
+        if g.shape[1] != size[0] or g.shape[0] != size[1]:
+            g = cv2.resize(g, size, interpolation=cv2.INTER_AREA)
+        return g
+
+    def gen():
+        # 프레임 풀기는 차례로, 색 입히기는 여러 코어에서 나눠서 (순서는 그대로)
+        from concurrent.futures import ThreadPoolExecutor
+        workers = max(1, min(8, (os.cpu_count() or 2) - 1))
+        with ThreadPoolExecutor(workers) as ex:
+            step = workers * 2
+            for s0 in range(0, src.n, step):
+                items = [(f, src.get(f)) for f in range(s0, min(src.n, s0 + step))]
+                yield from ex.map(one, items)
+    import cv2
     try:
-        gen = (fn(src.get(f), f) for f in range(src.n))
-        return _write_all(out, view_size(src.W, src.H), src.n, gen, ctx)
+        return _write_all(out, size, src.n, gen(), ctx)
     finally:
         if hasattr(src, "close"):
             src.close()
@@ -431,6 +526,33 @@ def methods(sj, result, method="opencv"):
         out.append({"key": "hardcut", "pick": None, "opts": {},
                     "why": "자르지 않고 그대로 붙인 뒤 색감만 맞춥니다"})
     out.append({"key": "plain", "pick": None, "opts": {}, "why": "아무 처리 없이 그냥 붙입니다"})
+    return out
+
+
+VARIANT_NAMES = {"morph": "모핑", "dissolve": "디졸브", "cut": "바로 붙이기", "overlap": "멈춘 구간 겹치기",
+                 "hardcut": "하드컷 (색감만)", "plain": "그냥 붙이기"}
+
+
+def variants(result, top=2):
+    """시험해 볼 잇기 방법 전부: 자를 지점 후보(위에서 top개)마다 모핑·디졸브·바로 붙이기,
+    멈춘 구간 겹치기 후보, 하드컷(색감만), 그냥 붙이기."""
+    cands = result["cands"]
+    out = []
+    cuts = [i for i, c in enumerate(cands) if c["kind"] == "cut"][:top]
+    for r, i in enumerate(cuts):
+        c = cands[i]
+        where = f"앞 끝 {c['cut_a_sec']}초·뒤 앞 {c['cut_b_sec']}초 자름"
+        for key, o in (("morph", {"blend": "morph"}), ("dissolve", {"blend": "dissolve"}), ("cut", {"morph": False})):
+            out.append({"key": key, "pick": i, "opts": o, "rank": r,
+                        "label": f"{VARIANT_NAMES[key]} · 후보 {r + 1}", "where": where})
+    for i, c in enumerate(cands):
+        if c["kind"] == "overlap":
+            out.append({"key": "overlap", "pick": i, "opts": {}, "rank": 0, "label": VARIANT_NAMES["overlap"],
+                        "where": f"{c.get('lmax_sec', 0)}초 겹침"})
+    hard = next((i for i, c in enumerate(cands) if c["kind"] == "hardcut"), None)
+    out.append({"key": "hardcut", "pick": hard, "opts": {}, "rank": 0, "label": VARIANT_NAMES["hardcut"], "where": "자르지 않음"})
+    out.append({"key": "plain", "pick": None, "opts": {"color": False}, "rank": 0, "label": VARIANT_NAMES["plain"],
+                "where": "처리 없음"})
     return out
 
 

@@ -259,7 +259,16 @@ class Api:
             if p in have:
                 continue
             try:
-                new.append(mediamod.probe(p, fps))
+                m = mediamod.probe(p, fps)
+                if prep.needs_conform(m) and fps == (24, 1):
+                    # 30fps 등: 24fps로 정리한 사본과 같은 길이로 (끝에서 1프레임 어긋나지 않게)
+                    from . import seamwork
+                    try:
+                        n = seamwork.conform_frames(m.path)
+                        m = replace(m, dur=min(m.dur, n * self._ed.timeline.frame), conform={"n": n})
+                    except Exception:      # noqa: BLE001
+                        self._log.exception("프레임 정리 길이 계산 실패: %s", p)
+                new.append(m)
             except (ValueError, OSError) as e:
                 errors.append(str(e))
         if new:
@@ -639,7 +648,9 @@ class Api:
             if m.id not in used or not os.path.exists(m.path):
                 continue
             if prep.needs_proxy(m) and not os.path.exists(prep.proxy_path(root, m)):
-                self._q.add("proxy", lambda ctx, m=m: prep.make_proxy(root, m, ctx), lane="heavy", prio=5,
+                conf = prep.needs_conform(m)     # 24fps로 정리하는 사본은 이음매 화면과 짝이라 이음매 줄에서 먼저
+                self._q.add("proxy", lambda ctx, m=m: prep.make_proxy(root, m, ctx), lane="seam" if conf else "heavy",
+                            prio=8 if conf else 5,
                             key=prep.proxy_path(root, m), label=os.path.basename(m.path))
             if m.audio and m.sig not in self._waves:
                 self._q.add("wave", lambda ctx, m=m: (m.sig, prep.make_wave(root, m)), lane="light", prio=3,
@@ -821,8 +832,8 @@ class Api:
         return {"seam": self._seams.detail(left, right)}
 
     @safe
-    def seam_choose(self, left, right, method, pick=None, opts=None):
-        r = self._seams.choose(left, right, method, pick, opts)
+    def seam_choose(self, left, right, method, pick=None, opts=None, vi=None):
+        r = self._seams.choose(left, right, method, pick, opts, vi)
         return self._changed(r)
 
     @safe
@@ -872,7 +883,7 @@ class Api:
             self._notify({"type": "toast", "text": f"색감 맞춤 — 기준: {rname}{de}  (Ctrl+Z로 되돌리기)"})
             self._changed_async()
         self._after[f"cm-{clip_id}"] = done
-        self._q.add("colormatch", run, lane="heavy", prio=9, key=f"cm-{clip_id}", label="색감 맞추기")
+        self._q.add("colormatch", run, lane="seam", prio=9, key=f"cm-{clip_id}", label="색감 맞추기")
         self._push_jobs()
         return {"pending": True}
 

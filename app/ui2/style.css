@@ -307,3 +307,4 @@ body.scrubbing, body.scrubbing * { cursor: grabbing !important; }
 .nfcOpts label { display: flex; align-items: center; gap: 4px; }
 .warn { color: #f4a259; }
 button.on { border-color: #2ec4b6; }
+.nfcm .sc { float: right; font-weight: 400; font-size: 11px; color: var(--mute); margin-left: 8px; }

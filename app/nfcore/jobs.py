@@ -15,7 +15,7 @@ import itertools
 import threading
 from dataclasses import dataclass, field
 
-LANES = {"heavy": 1, "light": 2, "net": 2}
+LANES = {"heavy": 1, "light": 2, "net": 2, "seam": 1}   # seam: 이음매 계산 (재생 중에도 멈추지 않음)
 
 
 class Cancelled(Exception):

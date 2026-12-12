@@ -74,7 +74,7 @@ def tl_frame(f):
 
 
 def grab(path, at, w=640):
-    r = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{at + 1e-4:.6f}", "-i", path, "-frames:v", "1",
+    r = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, at - 0.25 / 24):.6f}", "-i", path, "-frames:v", "1",
                         "-vf", f"scale={w}:-2", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], capture_output=True)
     h = len(r.stdout) // (w * 3)
     return np.frombuffer(r.stdout, np.uint8).reshape(h, w, 3)
@@ -87,8 +87,19 @@ def psnr(a, b):
 
 rows, vals = [], []
 frames = list(range(cut - s.pre // F - 2, cut + s.post // F + 3, max(1, (s.pre + s.post) // F // 10)))
+from nfcedit import seamwork as sw  # noqa: E402
+from nfc import cadence, io as nio  # noqa: E402
+OLD = cadence.Retimed(nio.FrameSource(old), sw.cadence_of(old))   # 예전 결과도 24fps로 같은 방식 정리
+OLD.method = "opencv"
+
+
+def old_frame(f, w=640):
+    g = OLD.get(f)
+    return cv2.resize(g, (w, int(round(g.shape[0] * w / g.shape[1] / 2) * 2)), interpolation=cv2.INTER_AREA)
+
+
 for f in frames:
-    x, y = grab(old, f / 24), tl_frame(f)
+    x, y = old_frame(f), tl_frame(f)
     v = psnr(x, y)
     vals.append(v)
     row = np.hstack([x, np.full((x.shape[0], 8, 3), 255, np.uint8), y])
@@ -97,7 +108,7 @@ for f in frames:
     cv2.putText(row, lab, (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
     rows.append(row)
 head = np.full((40, rows[0].shape[1], 3), 255, np.uint8)
-cv2.putText(head, "0.1.13 saved result", (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 2)
+cv2.putText(head, "previous NO FRAME CAT result", (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 2)
 cv2.putText(head, "editor playback (new)", (rows[0].shape[1] // 2 + 12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 2)
 cv2.imwrite(out, np.vstack([head] + rows), [cv2.IMWRITE_JPEG_QUALITY, 88])
 print("PSNR 최저/평균:", round(min(vals), 1), round(float(np.mean(vals)), 1))

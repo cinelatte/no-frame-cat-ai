@@ -219,7 +219,7 @@ function loadNfc() {
     S.nfcD = r.seam; renderInspector();
   });
 }
-const NFC_METHOD = { morph: "모핑", dissolve: "디졸브", overlap: "멈춘 구간 겹치기", hardcut: "하드컷 (색감만)", plain: "그냥 붙이기" };
+const NFC_METHOD = { morph: "모핑", dissolve: "디졸브", cut: "바로 붙이기", overlap: "멈춘 구간 겹치기", hardcut: "하드컷 (색감만)", plain: "그냥 붙이기" };
 function nfcInspector(body) {
   const d = S.nfcD;
   $("insTitle").textContent = "이음매";
@@ -245,14 +245,14 @@ function nfcInspector(body) {
     body.innerHTML = h; return;
   }
   const ms = d.methods || [];
-  h += `<h4>잇는 방법 (추천 순)</h4><div class="nfcList">` + ms.map((m, i) => {
-    const on = cur && cur.method === m.key && (m.pick == null || cur.pick === m.pick);
-    return `<button class="nfcm${on ? " on" : ""}" data-nfc="method" data-m="${m.key}" data-pick="${m.pick == null ? "" : m.pick}">
-      <span class="t">${i === 0 ? '<span class="rec">추천</span>' : `${i + 1}.`} ${esc(NFC_METHOD[m.key] || m.key)}${on ? " · 지금" : ""}</span>
+  h += `<h4>잇는 방법 (모두 시험해 매끄러운 순)</h4><div class="nfcList">` + ms.map((m, i) => {
+    const on = cur && (cur.vi != null ? cur.vi === m.vi : cur.method === m.key && (m.pick == null || cur.pick === m.pick));
+    return `<button class="nfcm${on ? " on" : ""}" data-nfc="method" data-m="${m.key}" data-pick="${m.pick == null ? "" : m.pick}" data-vi="${m.vi ?? ""}">
+      <span class="t">${i === 0 ? '<span class="rec">추천</span>' : `${i + 1}.`} ${esc(m.label || NFC_METHOD[m.key] || m.key)}${on ? " · 지금" : ""}<span class="sc">${m.pinned ? "서로 다른 숏" : m.score != null ? "점수 " + m.score.toFixed(2) : ""}</span></span>
       <span class="w">${esc(m.why)}</span></button>`;
-  }).join("") + `</div>`;
+  }).join("") + `</div><div class="note">점수는 이어 본 화면에서 툭 튐·물컹함·움직임 끊김·겹쳐 흐려짐·밝기 튐을 잰 값입니다 (낮을수록 매끄러움).</div>`;
   const o = (cur && cur.opts) || {};
-  if (cur && ["morph", "dissolve", "overlap"].includes(cur.method)) {
+  if (cur && ["morph", "dissolve", "cut", "overlap"].includes(cur.method)) {
     const ck = (k, label, dflt = true) => `<label><input type="checkbox" data-o="${k}" ${o[k] ?? dflt ? "checked" : ""}> ${label}</label>`;
     const ml = o.morph_len || (cur.method === "overlap" ? 1 : 0.25);
     h += `<h4>맞추기 옵션</h4><div class="nfcOpts">${ck("color", "색감")}${ck("align", "위치")}${ck("speed", "속도")}${ck("sharp", "선명도")}
@@ -276,7 +276,8 @@ function nfcClick(b) {
   const done = r => { apply(r); if (r.ok && r.pending) status("이음매를 계산하는 중입니다. 끝나면 바로 적용합니다"); loadNfc(); };
   if (act === "method") {
     const pick = b.dataset.pick === "" ? null : +b.dataset.pick;
-    return api.seam_choose(k.left, k.right, b.dataset.m, pick, null).then(done);
+    const vi = b.dataset.vi === "" || b.dataset.vi == null ? null : +b.dataset.vi;
+    return api.seam_choose(k.left, k.right, b.dataset.m, pick, null, vi).then(done);
   }
   if (act === "cand") {
     const m = d.current && ["morph", "dissolve"].includes(d.current.method) ? d.current.method : "morph";

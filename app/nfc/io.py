@@ -40,16 +40,27 @@ class Cancelled(Exception):
     """사용자가 중지했다."""
 
 
+_PROBES = {}
+
+
 def probe(path, count=True):
-    """영상 정보를 돌려준다.
+    """영상 정보를 돌려준다 (같은 파일은 한 번만 검사: 파일 크기·수정 시각이 같으면 기억해 둔 값).
 
     w, h, fps(Fraction), n(프레임 수), duration, vbitrate(영상 비트레이트, 모르면 None),
     audio(소리 정보 또는 None), color(색 정보 태그)
     """
     if not os.path.isfile(path):
         raise VideoError(f"파일을 찾을 수 없습니다: {path}")
+    st = os.stat(path)
+    key = (os.path.abspath(path), st.st_size, st.st_mtime_ns, bool(count))
+    if key not in _PROBES:
+        _PROBES[key] = _probe(path, count)
+    return dict(_PROBES[key])
+
+
+def _probe(path, count):
     cmd = [FFPROBE, "-v", "error", "-show_entries",
-           "stream=index,codec_type,width,height,r_frame_rate,avg_frame_rate,nb_frames,"
+           "stream=index,codec_type,width,height,r_frame_rate,avg_frame_rate,start_time,nb_frames,"
            "nb_read_frames,bit_rate,sample_rate,channels,color_primaries,color_transfer,"
            "color_space,color_range:format=duration,bit_rate", "-of", "json"]
     if count:
@@ -75,8 +86,14 @@ def probe(path, count=True):
     audio = None
     if a is not None:
         audio = {"sample_rate": int(a.get("sample_rate") or 48000), "channels": int(a.get("channels") or 2)}
+    try:
+        avg = Fraction(v.get("avg_frame_rate") or "0/1")
+    except (ValueError, ZeroDivisionError):
+        avg = Fraction(0)
+    cfr = avg > 0 and abs(float(avg - fps)) < 1e-3                 # 프레임 간격이 고른 영상 (빨리 찾아가기 가능)
     return {"path": path, "w": int(v["width"]), "h": int(v["height"]), "fps": fps, "n": n,
-            "duration": duration, "vbitrate": int(vb) if vb else None, "audio": audio, "color": color}
+            "duration": duration, "vbitrate": int(vb) if vb else None, "audio": audio, "color": color,
+            "cfr": cfr, "start": float(v.get("start_time") or 0)}
 
 
 class FrameSource:
@@ -116,11 +133,21 @@ class FrameSource:
                    "-pix_fmt", "gray", "-"], capture_output=True).stdout
         return len(out) // 64
 
+    SEEK_MIN = 12     # 이 번호보다 뒤를 처음 읽을 때는 처음부터 풀지 않고 그 근처로 바로 찾아간다
+
     def _open(self, start):
         self.close()
-        vf = ",".join(self._base + [f"select=gte(n\\,{start})", f"scale=flags={SWS_IN}", "format=bgr24"])
+        i = self.info
+        if start >= self.SEEK_MIN and i.get("cfr") and i["fps"] == self.fps:
+            # 시간으로 찾아가기: 바로 앞 키프레임부터 풀고, 원래 시각(copyts)이 start번 프레임 시각 이상인 것부터 받는다
+            thr = i.get("start", 0.0) + (start - 0.5) / float(self.fps)
+            vf = ",".join(self._base + [f"select=gte(t\\,{thr:.6f})", f"scale=flags={SWS_IN}", "format=bgr24"])
+            pre = ["-ss", f"{max(0.0, thr - 1.5):.6f}", "-copyts"]
+        else:
+            vf = ",".join(self._base + [f"select=gte(n\\,{start})", f"scale=flags={SWS_IN}", "format=bgr24"])
+            pre = []
         self._proc = subprocess.Popen(
-            [FFMPEG, "-v", "error", "-i", self.path, "-vf", vf, "-fps_mode", "passthrough",
+            [FFMPEG, "-v", "error"] + pre + ["-i", self.path, "-vf", vf, "-fps_mode", "passthrough",
              "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
             stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             creationflags=_NO_WINDOW)
