@@ -689,18 +689,20 @@ class Api:
                     self._log.exception("작업 뒤처리 실패")
             elif what == "error":
                 self._notify({"type": "error", "text": f"{job.label}을(를) 하지 못했습니다: {job.error}"})
-        if job.kind in ("seam", "seamapply", "seamzone", "fxr"):
+        if job.kind in ("seam", "seamapply", "seamprep", "seamzone", "fxr"):
             if what == "done":
                 try:
                     self._seams.on_done(job)
                 except Exception:      # noqa: BLE001
                     self._log.exception("이음매 적용 중 문제")
+                    self._seams.busy = None          # 다음 이음매가 막히지 않게
+                    self._seams.note.clear()
             elif what in ("error", "cancel"):
                 self._log.warning("이음매 작업 %s %s: %s", what, job.kind, job.error)
                 if job.kind in ("seamzone", "fxr") and what == "error":
                     self._seams.fails[job.key] = self._seams.fails.get(job.key, 0) + 1
                     self._notify({"type": "error", "text": f"{job.label}을(를) 만들지 못했습니다. 기록 폴더의 editor.log를 봐 주세요."})
-                elif job.kind in ("seam", "seamapply"):
+                elif job.kind in ("seam", "seamapply", "seamprep"):
                     if what == "error":
                         self._seams.on_error(job)
                     else:
@@ -728,7 +730,7 @@ class Api:
         proxy = sum(j.kind == "proxy" for j in pend)
         mix = sum(j.kind == "mix" for j in pend)
         tr = sum(j.kind in ("tr", "comp") for j in pend)
-        sm = sum(j.kind in ("seam", "seamapply", "seamzone", "fxr", "colormatch") for j in pend)
+        sm = sum(j.kind in ("seam", "seamapply", "seamprep", "seamzone", "fxr", "colormatch") for j in pend)
         parts = []
         if sm:
             parts.append(f"이음매 처리 중 ({sm}개)")

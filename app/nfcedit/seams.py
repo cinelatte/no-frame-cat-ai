@@ -261,23 +261,28 @@ class SeamDesk:
 
     # ── 작업이 끝났을 때 (작업 일꾼 스레드에서 불림) ─────────
     def on_done(self, job):
-        if job.kind not in ("seam", "seamapply"):
+        if job.kind not in ("seam", "seamapply", "seamprep"):
             return
-        self.busy = None
         r = job.result
         pair = r["pair"]
-        self.note.pop(pair, None)
-        if r.get("dec") is not None:
-            self._apply(pair, r["dec"], r["ranges"], auto=r.get("auto"))
         if r.get("auto"):
             self.seen.add(pair)
+        if job.kind == "seamprep":
+            self.busy = None
+            self.note.pop(pair, None)
+            self._apply(pair, r["dec"], r["ranges"], auto=r.get("auto"))
+        elif r.get("dec") is not None:
+            self._prepare(pair, r["dec"], r["ranges"], auto=r.get("auto"))   # busy는 그대로 이어 받음
+        else:
+            self.busy = None
+            self.note.pop(pair, None)
         self.api._notify({"type": "seams"})
 
     def on_error(self, job):
-        if job.kind not in ("seam", "seamapply"):
+        if job.kind not in ("seam", "seamapply", "seamprep"):
             return
         self.busy = None
-        key = (job.key or "").replace("seam-", "").replace("apply-", "")
+        key = (job.key or "").replace("seam-", "").replace("apply-", "").replace("prep-", "")
         self.fails[key] = self.fails.get(key, 0) + 1
         self.note.clear()
         if self.busy_pair:
@@ -285,21 +290,101 @@ class SeamDesk:
             self.errors[self.busy_pair] = str(job.error)[:200]
         self.api._notify({"type": "error", "text": f"이음매를 처리하지 못했습니다: {job.error}"})
 
+    def _still(self, tl, pair, ranges):
+        """분석한 뒤 그 자리가 그대로인지. 그대로면 (a, b), 바뀌었으면 None."""
+        try:
+            (ta, a), (tb, b) = tl.find(pair[0]), tl.find(pair[1])
+        except KeyError:
+            return None
+        ar, br = ranges
+        s = self.seam_of(tl, a, b)
+        expect = (s.p.get("a_end"), s.p.get("b_start")) if s else (ar[1], br[0])
+        if ta.id != tb.id or a.end != b.start or (a.src_in + a.dur, b.src_in) != tuple(expect):
+            return None
+        return a, b
+
+    def _prepare(self, pair, dec, ranges, auto=False):
+        """적용하기 전에 처리 구간 화면·뒤 클립 색감 화면·24fps 사본을 먼저 다 만든다.
+        다 되면 한 번에 적용 → 덜 된 화면(자르기만 한 모습)이 재생되지 않는다. 그동안은 바꾸기 전 모습 그대로."""
+        api = self.api
+        with api._lock:
+            p = api._ed.project
+            tl, by = p.timeline, p.media_by_id()
+            if not self._still(tl, pair, ranges):
+                self.busy = None
+                self.note.pop(pair, None)
+                api._log.info("이음매 적용 건너뜀 (그사이 바뀜) %s", pair)
+                return
+            try:
+                tl2 = ops.set_nfc_seam(tl, pair[0], pair[1], dec["a_end"], dec["b_start"], pre=dec["pre"],
+                                       post=dec["post"], p=dec["p"], info=dec["info"], grade=dec["grade"],
+                                       media_dur=api._ed.media_dur())
+            except ops.EditError as e:
+                self.busy = None
+                self.note.pop(pair, None)
+                api._log.warning("이음매 적용 실패 %s: %s", pair, e)
+                api._notify({"type": "error", "text": f"이음매를 적용하지 못했습니다: {e}"})
+                return
+            todo = self._needed(p, tl2, pair)
+        if not todo:
+            self.busy = None
+            self.note.pop(pair, None)
+            self._apply(pair, dec, ranges, auto)
+            return
+        key = "prep-" + "-".join(pair) + "-" + str(dec["p"].get("vi", dec["method"]))
+        self.busy, self.busy_pair = key, pair
+        self.note[pair] = "처리 화면 만드는 중"
+        names = ", ".join(t[0] for t in todo)
+
+        def run(ctx):
+            t0 = time.time()
+            for i, (_, fn) in enumerate(todo):
+                ctx.progress(i / len(todo), "이음매 처리 화면 만드는 중")
+                fn(ctx)
+            api._log.info("이음매 처리 화면 준비 끝 %s (%s, %.1f초) → 적용", pair, names, time.time() - t0)
+            return {"pair": pair, "dec": dec, "ranges": ranges, "auto": auto}
+        api._q.add("seamprep", run, lane="seam", prio=11, key=key, label="이음매 처리 화면")
+        api._push_jobs()
+        api._notify({"type": "seams"})
+
+    def _needed(self, p, tl, pair):
+        """이 타임라인을 틀 때 이음매 자리에 필요한데 아직 없는 파일들 → [(이름, 만들기 함수)]."""
+        by = p.media_by_id()
+        sigs = {m.id: m.sig for m in p.media}
+        a, b = tl.find(pair[0])[1], tl.find(pair[1])[1]
+        out = []
+        for c in (a, b):                       # 24fps로 정리한 사본 (30fps 등)
+            m = by.get(c.media)
+            if m and prep.needs_proxy(m) and prep.needs_conform(m):
+                px = prep.proxy_path(self.root, m)
+                if not os.path.exists(px):
+                    out.append(("24fps 사본", lambda ctx, m=m: prep.make_proxy(self.root, m, ctx)))
+        s = self.seam_of(tl, a, b)
+        if s and (s.pre or s.post) and s.p.get("cand"):
+            k = resolve.seam_key(s, a, b, sigs, (tl.fps, tl.size))
+            zout = prep.render_path(self.root, k)
+            if not os.path.exists(zout):
+                out.append(("처리 구간", lambda ctx, s=s, a=a, b=b, zout=zout:
+                            self._render_zone(ctx, s, a, b, by, zout)))
+        for c in (a, b):                       # 클립 전체 색감 맞춤
+            k = resolve.fx_key(sigs.get(c.media, c.media), c.fx)
+            if k and any(x.kind in ("grade", "color_match") and x.on for x in c.fx):
+                fout = prep.render_path(self.root, k)
+                if not os.path.exists(fout):
+                    out.append(("색감 화면", lambda ctx, c=c, fout=fout:
+                                self._render_fx(ctx, c, by[c.media].path, fout)))
+        return out
+
     def _apply(self, pair, dec, ranges, auto=False):
         api = self.api
         with api._lock:
             tl = api._ed.timeline
-            try:
-                (ta, a), (tb, b) = tl.find(pair[0]), tl.find(pair[1])
-            except KeyError:
-                return
-            ar, br = ranges
-            s = self.seam_of(tl, a, b)
-            now_a, now_b = a.src_in + a.dur, b.src_in
-            expect = (s.p.get("a_end"), s.p.get("b_start")) if s else (ar[1], br[0])
-            if ta.id != tb.id or a.end != b.start or (now_a, now_b) != tuple(expect):
+            ab = self._still(tl, pair, ranges)
+            if not ab:
                 self.api._log.info("이음매 적용 건너뜀 (그사이 바뀜) %s", pair)
                 return
+            a, b = ab
+            ar, br = ranges
             try:
                 api._ed.do("set_nfc_seam", left=a.id, right=b.id, a_end=dec["a_end"], b_start=dec["b_start"],
                            pre=dec["pre"], post=dec["post"], p=dec["p"], info=dec["info"], grade=dec["grade"],
@@ -415,19 +500,21 @@ class SeamDesk:
         res = self.load_res(key)
         m = {"key": method, "pick": pick, "opts": dict(opts or {})}
         if vi is not None and res and 0 <= vi < len(res.get("variants", [])):
+            if self.busy:
+                raise ValueError("다른 이음매를 계산하는 중입니다. 잠시 뒤 다시 눌러 주세요")
             v = res["variants"][vi]
             self.api._log.info("이음매 방법 바꿈 %s → %s", (left, right), v["label"])
-            self._apply((left, right), v["dec"], (ar, br))
-            return {"applied": True}
+            self._prepare((left, right), v["dec"], (ar, br))
+            return {"pending": (left, right) in self.note}
+        if self.busy:
+            raise ValueError("다른 이음매를 계산하는 중입니다. 잠시 뒤 다시 눌러 주세요")
         if method == "plain":
             dec = {"method": "plain", "a_end": ar[1], "b_start": br[0], "pre": 0, "post": 0, "grade": None,
                    "p": {"method": "plain", "orig": ar + br}, "info": {}}
-            self._apply((left, right), dec, (ar, br))
-            return {"applied": True}
+            self._prepare((left, right), dec, (ar, br))
+            return {"pending": (left, right) in self.note}
         if res is None:
             raise ValueError("아직 분석이 끝나지 않았습니다")
-        if self.busy:
-            raise ValueError("다른 이음매를 계산하는 중입니다. 잠시 뒤 다시 눌러 주세요")
         if method in ("morph", "dissolve") and pick is None:
             pick = next((x["pick"] for x in res["methods"] if x["key"] == method), None)
             m["pick"] = pick
@@ -493,27 +580,8 @@ class SeamDesk:
             pa, pb = by[a.media].path, by[b.media].path
             near = 9 if abs(a.end - api.pos) < 30 * TPS else 7
 
-            def run(ctx, s=s, a=a, o=o, pa=pa, pb=pb, out=out):
-                sj = sw.SeamJob(pa, o[:2], pb, o[2:], a_fx=self._a_fx(a))
-                try:
-                    opts = dict(s.p.get("opts") or {})
-                    if not s.p.get("ramp"):
-                        opts["speed"] = False
-                    dec = sj.decide(s.p["cand"], opts)
-                    if (dec["a_end"], dec["b_start"], dec["pre"], dec["post"]) != \
-                            (s.p["a_end"], s.p["b_start"], s.pre, s.post):
-                        self.api._log.warning("이음매 다시 계산한 자리가 다름 %s %s", s.id,
-                                              (dec["a_end"], dec["b_start"], dec["pre"], dec["post"]))
-                    g = self._load_grade(s, b_clip=pos.get(s.right))
-                    if g is not None:
-                        dec["plan"].grade = g
-                    t0 = time.time()
-                    r = sw.render_zone(out, sj, dec, sw.best_method(), ctx)
-                    self.api._log.info("이음매 처리 화면 완성 %s (%s, %d장, %s, %.1f초)", s.id, s.p.get("method"),
-                                       len(dec["a_pos"]) + len(dec["b_pos"]), sw.best_method(), time.time() - t0)
-                    return r
-                finally:
-                    sj.close()
+            def run(ctx, s=s, a=a, b=b, out=out):
+                return self._render_zone(ctx, s, a, b, by, out)
             api._q.add("seamzone", run, lane="seam", prio=near, key=k, label="이음매 화면")
         # 뒤 클립 전체 색감 맞춤 (소재 전체를 한 번)
         done = set()
@@ -533,14 +601,45 @@ class SeamDesk:
                 near = 8 if c.start <= api.pos < c.end else 6
 
                 def run(ctx, c=c, out=out, path=by[c.media].path):
-                    fn = self._a_fx(c)
-                    if fn is None:
-                        raise RuntimeError("효과를 계산할 수 없습니다")
-                    t0 = time.time()
-                    r = sw.render_fx(out, path, fn, ctx)
-                    self.api._log.info("색감 맞춤 화면 완성 %s (%.1f초)", os.path.basename(path), time.time() - t0)
-                    return r
+                    return self._render_fx(ctx, c, path, out)
                 api._q.add("fxr", run, lane="seam", prio=near, key=k, label="색감 맞춤 화면")
+
+    def _render_zone(self, ctx, s, a, b, by, out):
+        """이음매 처리 구간 화면 (엔진으로 다시 계산해 그 구간만)."""
+        if os.path.exists(out):
+            return out
+        o = s.p["orig"]
+        sj = sw.SeamJob(by[a.media].path, o[:2], by[b.media].path, o[2:], a_fx=self._a_fx(a))
+        try:
+            opts = dict(s.p.get("opts") or {})
+            if not s.p.get("ramp"):
+                opts["speed"] = False
+            dec = sj.decide(s.p["cand"], opts)
+            if (dec["a_end"], dec["b_start"], dec["pre"], dec["post"]) != (s.p["a_end"], s.p["b_start"], s.pre, s.post):
+                self.api._log.warning("이음매 다시 계산한 자리가 다름 %s %s", s.id,
+                                      (dec["a_end"], dec["b_start"], dec["pre"], dec["post"]))
+            g = self._load_grade(s, b_clip=b)
+            if g is not None:
+                dec["plan"].grade = g
+            t0 = time.time()
+            r = sw.render_zone(out, sj, dec, sw.best_method(), ctx)
+            self.api._log.info("이음매 처리 화면 완성 %s (%s, %d장, %s, %.1f초)", s.id, s.p.get("method"),
+                               len(dec["a_pos"]) + len(dec["b_pos"]), sw.best_method(), time.time() - t0)
+            return r
+        finally:
+            sj.close()
+
+    def _render_fx(self, ctx, c, path, out):
+        """클립 전체 색감 맞춤 화면 (소재 전체를 한 번)."""
+        if os.path.exists(out):
+            return out
+        fn = self._a_fx(c)
+        if fn is None:
+            raise RuntimeError("효과를 계산할 수 없습니다")
+        t0 = time.time()
+        r = sw.render_fx(out, path, fn, ctx)
+        self.api._log.info("색감 맞춤 화면 완성 %s (%.1f초)", os.path.basename(path), time.time() - t0)
+        return r
 
     def _load_grade(self, s, b_clip):
         fx = next((x for x in (b_clip.fx if b_clip else ()) if x.id == ops.SEAM_GRADE), None)

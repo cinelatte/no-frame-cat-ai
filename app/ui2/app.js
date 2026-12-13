@@ -205,7 +205,7 @@ function nfcHtml(b) {
   const tip = b.state === "done" ? `이음매 처리: ${b.label}` : b.state === "stale" ? "가장자리를 손으로 옮겨 이음매 처리가 풀렸습니다"
     : b.state === "busy" ? `이음매 ${b.label}` : b.state === "error" ? `분석하지 못했습니다: ${b.error || ""}` : b.label;
   return `${zone}<div class="nfcb ${b.state}${on ? " sel" : ""}${S.v.bypass ? " bypass" : ""}" data-nl="${b.left}" data-nr="${b.right}"
-    style="left:${t2x(b.t)}px" title="${esc(tip)}\n눌러서 방법 보기·바꾸기"><i>${NFC_ICON[b.state] || "?"}</i>${b.state === "done" ? `<em>${esc(b.label)}</em>` : ""}</div>`;
+    style="left:${t2x(b.t)}px" title="${esc(tip)}\n눌러서 방법 보기·바꾸기"><i>${NFC_ICON[b.state] || "?"}</i>${b.state === "done" ? `<em>${esc(b.label)}</em>` : b.state === "busy" ? `<em>${esc(b.label === "분석 중" ? "분석 중" : "준비 중")}</em>` : ""}</div>`;
 }
 function openNfc(left, right) {
   S.nfcSel = { left, right }; S.nfcD = null; S.sel.clear(); S.range = null; S.selSeam = null; S.focus = "timeline";
@@ -241,7 +241,8 @@ function nfcInspector(body) {
   if (cur && !cur.live) h += `<div class="note">클립 가장자리를 손으로 옮겨서 이음매 처리 화면을 끄고 그 자리를 그대로 두었습니다 (색감 맞춤은 남아 있습니다).</div>
     <div class="btnCol"><button data-nfc="reanalyze">지금 자리에서 다시 분석해 정리하기</button></div>`;
   if (d.analyzing || d.busy) {
-    h += `<div class="note">${d.busy ? "계산 중입니다…" : "후보를 찾는 중입니다… (끝나면 여기에 방법별 순위가 나옵니다)"}</div>`;
+    h += `<div class="note">${d.busy ? "처리 화면을 만드는 중입니다. 다 되면 한 번에 바뀌고, 그때까지는 바꾸기 전 모습으로 재생됩니다."
+      : "후보를 찾고 잇는 방법을 시험하는 중입니다… (끝나면 여기에 방법별 순위가 나옵니다)"}</div>`;
     body.innerHTML = h; return;
   }
   const ms = d.methods || [];
@@ -273,7 +274,7 @@ function nfcInspector(body) {
 function nfcClick(b) {
   const k = S.nfcSel, d = S.nfcD; if (!k || !d) return;
   const act = b.dataset.nfc;
-  const done = r => { apply(r); if (r.ok && r.pending) status("이음매를 계산하는 중입니다. 끝나면 바로 적용합니다"); loadNfc(); };
+  const done = r => { apply(r); if (r.ok && r.pending) status("처리 화면을 만드는 중입니다. 다 되면 한 번에 바뀝니다 (그때까지는 바꾸기 전 모습)"); loadNfc(); };
   if (act === "method") {
     const pick = b.dataset.pick === "" ? null : +b.dataset.pick;
     const vi = b.dataset.vi === "" || b.dataset.vi == null ? null : +b.dataset.vi;
