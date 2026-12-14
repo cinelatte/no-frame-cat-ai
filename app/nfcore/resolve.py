@@ -145,9 +145,11 @@ def _top_clips(tl):
     return [(a, b, over[-1] if over else base) for a, b, base, over in _stacks(tl)]
 
 
-def video_segments(tl, sigs=None, cached=lambda key: False, images=frozenset(), bypass=False):
+def video_segments(tl, sigs=None, cached=lambda key: False, images=frozenset(), bypass=False, prev=None):
     """화면에 틀 영상 조각을 시간 순으로. sigs: {소재 id: 파일 지문}. images: 이미지 소재 id들.
-    이미지가 겹친 구간은 kind="comp" 조각으로 돌려준다 (부르는 쪽이 만들어 둔 합성 화면으로 바꾼다)."""
+    이미지가 겹친 구간은 kind="comp" 조각으로 돌려준다 (부르는 쪽이 만들어 둔 합성 화면으로 바꾼다).
+    prev: {이음매 id: (자리, 열쇠)} — 이음매 처리 화면을 다시 만들어야 할 때(옆 클립 색감을 바꾸는 등),
+    자른 자리가 그대로면 새 화면이 나올 때까지 바로 전 처리 화면을 튼다 (처리 안 된 컷이 보이지 않게)."""
     sigs = sigs or {}
     segs = []
     for a, b, c, over in _stacks(tl, images):
@@ -180,8 +182,16 @@ def video_segments(tl, sigs=None, cached=lambda key: False, images=frozenset(), 
         if not nfc_live(s, left, right):
             continue
         key = seam_key(s, left, right, sigs, look)
+        spot = (s.kind, s.pre, s.post, left.media if left else None, left.src_in + left.dur if left else None,
+                right.media if right else None, right.src_in if right else None, list(look))
         if cached(key):
             segs = _cover(segs, Seg(z0, z1 - z0, "cache", key, 0, s.id))
+            if prev is not None:
+                prev[s.id] = (spot, key)
+            continue
+        old = prev.get(s.id) if prev is not None else None
+        if old and old[0] == spot and old[1] != key and cached(old[1]):
+            segs = _cover(segs, Seg(z0, z1 - z0, "cache", old[1], 0, s.id, wait=key))
         else:
             segs = [replace(g, wait=g.wait or key) if g.start < z1 and z0 < g.end else g for g in segs]
     return segs

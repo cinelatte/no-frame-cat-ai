@@ -292,6 +292,53 @@ class OpsTest(unittest.TestCase):
         k2 = [g for g in resolve.video_segments(tl2, {"m1": "s1", "m2": "s2"}, cached=lambda k: True) if g.kind == "cache"][0].ref
         self.assertNotEqual(k1, k2)
 
+    def test_nfc_zone_fallback(self):
+        """옆 클립 색감이 바뀌어 처리 화면을 다시 만드는 동안: 자리가 같으면 바로 전 처리 화면을 튼다."""
+        ed = editor(2)
+        a, b = vclips(ed.timeline)
+        tl = ops.set_nfc_seam(ed.timeline, a.id, b.id, a.src_in + a.dur, b.src_in, pre=6 * F, post=6 * F,
+                              p={"method": "morph", "cand": {"a": 1}})
+        sigs, have, prev = {"m1": "s1", "m2": "s2"}, set(), {}
+        segs = resolve.video_segments(tl, sigs, cached=lambda k: k in have, prev=prev)
+        k1 = next(g.wait for g in segs if g.wait)
+        have.add(k1)
+        segs = resolve.video_segments(tl, sigs, cached=lambda k: k in have, prev=prev)
+        self.assertTrue(any(g.kind == "cache" and g.ref == k1 for g in segs))
+        _, b2 = tl.find(b.id)
+        tl2 = ops._map_clip(tl, b.id, lambda c: replace(c, fx=c.fx + (Fx("color_match", "cm", p={"x": 1}),)))
+        segs = resolve.video_segments(tl2, sigs, cached=lambda k: k in have, prev=prev)
+        z = next(g for g in segs if g.kind == "cache")
+        self.assertEqual(z.ref, k1)                 # 전 화면
+        self.assertTrue(z.wait and z.wait != k1)    # 새 화면은 계속 만든다
+        # 자른 자리가 바뀌면 전 화면을 쓰지 않는다
+        tl3 = ops.set_nfc_seam(tl, a.id, b.id, a.src_in + a.dur - 2 * F, b.src_in, pre=6 * F, post=6 * F,
+                               p={"method": "morph", "cand": {"a": 1}})
+        segs = resolve.video_segments(tl3, sigs, cached=lambda k: k in have, prev=prev)
+        self.assertFalse(any(g.kind == "cache" and g.ref == k1 for g in segs))
+
+    def test_still_detect(self):
+        """정지 찾기: 움직이다 멈춘 끝·멈췄다 움직이는 시작만 찾고, 원래 느린 장면은 멈춤으로 보지 않는다."""
+        import numpy as np
+        from nfcedit import stillcut as st
+        import cv2
+        rng = np.random.default_rng(1)
+        base = cv2.GaussianBlur(rng.integers(0, 255, (st.H, st.W)).astype(np.float32), (0, 0), 2) * 3 - 255
+
+        def clip(moving, still, speed=3.0):
+            out = []
+            for i in range(moving):
+                m = np.float32([[1, 0, i * speed], [0, 1, 0]])
+                out.append(cv2.warpAffine(base, m, (st.W, st.H), borderMode=cv2.BORDER_WRAP)
+                           + rng.normal(0, 0.6, base.shape))
+            for _ in range(still):
+                out.append(out[-1] + rng.normal(0, 0.6, base.shape))
+            return [np.clip(x, 0, 255).astype(np.uint8) for x in out]
+        self.assertEqual(st.tail_still(clip(72, 24)), 25)
+        self.assertEqual(st.tail_still(clip(96, 0)), 0)
+        self.assertEqual(st.head_still(clip(72, 15)[::-1]), 16)
+        slow = clip(96, 0, speed=0.15)                 # 아주 느리게 계속 움직이는 장면
+        self.assertIn(st.tail_still(slow), (0, None))
+
     def test_image_clip(self):
         ed = editor(0)
         img = Media(id="i1", path="C:/a.png", kind="image", dur=ops.IMAGE_DUR, size=(800, 1200), sig="img")

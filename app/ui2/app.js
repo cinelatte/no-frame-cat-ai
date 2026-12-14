@@ -204,8 +204,9 @@ function nfcHtml(b) {
     ? `<div class="nfcz" style="left:${t2x(b.t - b.pre)}px;width:${Math.max(2, t2x(b.pre + b.post))}px"></div>` : "";
   const tip = b.state === "done" ? `이음매 처리: ${b.label}` : b.state === "stale" ? "가장자리를 손으로 옮겨 이음매 처리가 풀렸습니다"
     : b.state === "busy" ? `이음매 ${b.label}` : b.state === "error" ? `분석하지 못했습니다: ${b.error || ""}` : b.label;
+  const st = b.still && (b.still.a || b.still.b) ? [b.still.a ? `앞 영상 끝 정지 ${b.still.a}초` : "", b.still.b ? `뒤 영상 시작 정지 ${b.still.b}초` : ""].filter(Boolean).join(" · ") : "";
   return `${zone}<div class="nfcb ${b.state}${on ? " sel" : ""}${S.v.bypass ? " bypass" : ""}" data-nl="${b.left}" data-nr="${b.right}"
-    style="left:${t2x(b.t)}px" title="${esc(tip)}\n눌러서 방법 보기·바꾸기"><i>${NFC_ICON[b.state] || "?"}</i>${b.state === "done" ? `<em>${esc(b.label)}</em>` : b.state === "busy" ? `<em>${esc(b.label === "분석 중" ? "분석 중" : "준비 중")}</em>` : ""}</div>`;
+    style="left:${t2x(b.t)}px" title="${esc(tip)}${st ? "\n" + esc(st) + " — 줄일 수 있음" : ""}\n눌러서 방법 보기·바꾸기">${st ? '<b class="stl">⏸</b>' : ""}<i>${NFC_ICON[b.state] || "?"}</i>${b.state === "done" ? `<em>${esc(b.label)}</em>` : b.state === "busy" ? `<em>${esc(b.label === "분석 중" ? "분석 중" : "준비 중")}</em>` : ""}</div>`;
 }
 function openNfc(left, right) {
   S.nfcSel = { left, right }; S.nfcD = null; S.sel.clear(); S.range = null; S.selSeam = null; S.focus = "timeline";
@@ -245,6 +246,7 @@ function nfcInspector(body) {
       : "후보를 찾고 잇는 방법을 시험하는 중입니다… (끝나면 여기에 방법별 순위가 나옵니다)"}</div>`;
     body.innerHTML = h; return;
   }
+  h += stillHtml(d);
   const ms = d.methods || [];
   h += `<h4>잇는 방법 (모두 시험해 매끄러운 순)</h4><div class="nfcList">` + ms.map((m, i) => {
     const on = cur && (cur.vi != null ? cur.vi === m.vi : cur.method === m.key && (m.pick == null || cur.pick === m.pick));
@@ -271,6 +273,47 @@ function nfcInspector(body) {
     <div class="note">모핑 방식: ${d.rife ? "RIFE" : "OpenCV (설치된 NO FRAME CAT에서 RIFE를 찾지 못함)"} · 바꾼 것은 되돌리기(Ctrl+Z) 한 번에 풀립니다.</div>`;
   body.innerHTML = h;
 }
+function stillHtml(d) {
+  const st = d.still; if (!st) return "";
+  const keep = `${st.keep}프레임(약 ${(st.keep / 24).toFixed(2)}초)`;
+  const row = (side, label) => {
+    const f = (st.found || {})[side], done = (st.done || {})[side];
+    let v;
+    if (done) v = `${(done.cut / 24).toFixed(1)}초 줄임 <button class="mini" data-nfc="still" data-side="${side}" data-act="undo">되돌리기</button>`;
+    else if (!f) v = st.checking ? "확인 중…" : "없음";
+    else {
+      const snd = f.sound === "partial" ? ` <span class="mute">(소리가 끝난 뒤부터 ${(f.cut / 24).toFixed(1)}초만)</span>`
+        : f.sound === "full" ? ` <span class="warn">(정지 구간 내내 소리가 이어짐)</span>` : "";
+      v = `정지 ${(f.still / 24).toFixed(1)}초${snd}${f.kept ? ' <span class="mute">· 그대로 두기로 함</span>' : ""}
+        <button class="mini" data-nfc="still" data-side="${side}" data-act="${f.sound === "full" ? "force" : "cut"}">${f.sound === "full" ? "그래도 줄이기" : "줄이기"}</button>`;
+    }
+    return `<span class="k">${label}</span><span class="v">${v}</span>`;
+  };
+  return `<h4>정지 구간</h4><div class="prop">${row("a", "앞 영상 끝")}${row("b", "뒤 영상 시작")}</div>
+    <div class="note">끊어 잇는 자리에서 멈춘 화면을 찾습니다. 줄여도 정지 화면 ${keep}은 남기고, 뒤쪽 클립은 모두 당겨집니다.</div>`;
+}
+function stillAct(left, right, side, act) {
+  return api.seam_still(left, right, side, act).then(r => {
+    apply(r);
+    if (r.ok && r.pending) status("처리 화면을 만드는 중입니다. 다 되면 한 번에 바뀝니다 (그때까지는 바꾸기 전 모습)");
+    if (r.ok) for (const el of document.querySelectorAll(`.toast[data-still="${left}|${right}|${side}"]`)) el.remove();
+    if (S.nfcSel) loadNfc();
+    return r;
+  });
+}
+function stillToast(e) {
+  const where = e.side === "a" ? "앞 영상 끝" : "뒤 영상 시작";
+  const snd = e.sound === "partial" ? ` 소리가 끝난 뒤부터 ${e.cut.toFixed(1)}초만 줄입니다.`
+    : e.sound === "full" ? " 정지 구간 내내 소리가 이어져, 줄이면 소리도 함께 잘립니다." : "";
+  const text = e.mode === "ask"
+    ? `‘${e.name}’ ${where}에 정지 화면 ${e.sec.toFixed(1)}초가 있습니다. 줄일까요?${snd}`
+    : `‘${e.name}’ ${where}에 정지 화면 ${e.sec.toFixed(1)}초가 있습니다. 줄이면 바로 다음 컷으로 넘어갑니다.${snd}`;
+  const act = e.sound === "full" ? "force" : "cut";
+  const btns = [{ label: e.sound === "full" ? "그래도 줄이기" : "줄이기", fn: () => stillAct(e.left, e.right, e.side, act) }];
+  if (e.mode === "ask") btns.push({ label: "그대로 두기", fn: () => stillAct(e.left, e.right, e.side, "keep") });
+  else btns.push({ label: "이음매 보기", fn: () => openNfc(e.left, e.right) });
+  toast(text, { buttons: btns, sticky: e.mode === "ask", tag: `${e.left}|${e.right}|${e.side}` });
+}
 function nfcClick(b) {
   const k = S.nfcSel, d = S.nfcD; if (!k || !d) return;
   const act = b.dataset.nfc;
@@ -291,6 +334,7 @@ function nfcClick(b) {
     return api.seam_choose(k.left, k.right, d.current.method, d.current.pick, o).then(done);
   }
   if (act === "reanalyze") return api.seam_reanalyze(k.left, k.right).then(done);
+  if (act === "still") return stillAct(k.left, k.right, b.dataset.side, b.dataset.act);
   if (act === "bypass") return api.set_bypass(!S.v.bypass).then(r => { apply(r); status(S.v.bypass ? "처리 전 모습입니다 (이음매 처리·색감 맞춤 꺼짐)" : "처리한 모습으로 돌아왔습니다"); });
 }
 function rangeMuted(t0, t1, onlyIds) {
@@ -893,14 +937,20 @@ window.addEventListener("resize", () => { sendLayout(); renderRuler(); });
 function toast(text, o = {}) {
   const el = document.createElement("div");
   el.className = "toast" + (o.err ? " err" : "");
+  if (o.tag) el.dataset.still = o.tag;
   el.innerHTML = `<span>${esc(text)}</span>`;
   if (o.undo) {
     const b = document.createElement("button"); b.textContent = "되돌리기";
     b.onclick = () => { api.undo().then(apply); el.remove(); };
     el.appendChild(b);
   }
+  for (const x of o.buttons || []) {
+    const b = document.createElement("button"); b.textContent = x.label;
+    b.onclick = () => { el.remove(); x.fn(); };
+    el.appendChild(b);
+  }
   $("toasts").appendChild(el);
-  setTimeout(() => el.remove(), o.undo ? 7000 : o.err ? 9000 : 4000);
+  if (!o.sticky) setTimeout(() => el.remove(), o.buttons ? 12000 : o.undo ? 7000 : o.err ? 9000 : 4000);
 }
 let statusTimer = 0;
 function status(text) {
@@ -977,6 +1027,7 @@ window.nfc = {
     else if (e.type === "jobs") { $("jobs").textContent = e.text || ""; S.jobsBusy = !!e.busy; setLogo(); }
     else if (e.type === "status") status(e.text);
     else if (e.type === "toast") toast(e.text, { undo: true });
+    else if (e.type === "seam_still") stillToast(e);
     else if (e.type === "seams") { api.state().then(r => { apply(r, { quiet: true }); if (S.nfcSel) loadNfc(); }); }
     else if (e.type === "engine") { S.engine = { state: e.state, detail: e.detail }; if (!S.sel.size && !S.range) renderInspector(); }
   },

@@ -67,6 +67,7 @@ class Api:
         self.media_rev = 0
         self._thumbs = {}
         self._frames, self._imgs = {}, {}
+        self._zone_prev = {}                 # 이음매 id → (자리, 처리 화면 열쇠): 다시 만드는 동안 전 화면을 튼다
         self._bypass = False                 # 처리 전 비교 (이음매 처리·색감 맞춤을 잠시 끔)
         self._base_segs = []                 # 정지 화면용: 시간별 밑 영상 파일
         self._auto_rev = 0
@@ -524,7 +525,7 @@ class Api:
             root = self._cache
             images = frozenset(m.id for m in p.media if m.kind == "image")
             segs = resolve.video_segments(tl, sigs, cached=lambda k: os.path.exists(prep.render_path(root, k)),
-                                          images=images, bypass=self._bypass)
+                                          images=images, bypass=self._bypass, prev=self._zone_prev)
             self._base_segs = [(g, self._base_file(g, tl, by, sigs)) for g in segs]
             segs = self._comp_pieces(segs, tl, by, sigs)
 
@@ -689,6 +690,11 @@ class Api:
                     self._log.exception("작업 뒤처리 실패")
             elif what == "error":
                 self._notify({"type": "error", "text": f"{job.label}을(를) 하지 못했습니다: {job.error}"})
+        if job.kind == "seamstill" and what in ("done", "error", "cancel"):
+            try:
+                self._seams.on_still(job, what)
+            except Exception:      # noqa: BLE001
+                self._log.exception("정지 구간 알림 실패")
         if job.kind in ("seam", "seamapply", "seamprep", "seamzone", "fxr"):
             if what == "done":
                 try:
@@ -841,6 +847,12 @@ class Api:
     @safe
     def seam_reanalyze(self, left, right):
         r = self._seams.reanalyze(left, right)
+        return self._changed(r)
+
+    @safe
+    def seam_still(self, left, right, side, act):
+        """정지 구간: act = cut(줄이기) · force(소리가 있어도) · keep(그대로 두기) · undo(되돌리기)."""
+        r = self._seams.still_act(left, right, side, act)
         return self._changed(r)
 
     @safe

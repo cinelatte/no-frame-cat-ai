@@ -296,6 +296,10 @@ body.scrubbing, body.scrubbing * { cursor: grabbing !important; }
 .nfcb.sel { outline: 2px solid #2ec4b6; outline-offset: 1px; }
 .nfcb.bypass.done i { background: var(--mute); }
 @keyframes nfcp { 50% { opacity: .45; } }
+.nfcb .stl { font-weight: 700; font-size: 9px; color: #f4a259; }
+.prop .v button.mini, button.mini { height: 20px; padding: 0 8px; font-size: 11px; margin-left: 6px; vertical-align: middle; }
+.toast { max-width: 520px; }
+.toast span { flex: 1; }
 .nfcList { display: flex; flex-direction: column; gap: 6px; }
 .nfcm, .nfcc { text-align: left; display: flex; flex-direction: column; gap: 3px; padding: 8px 10px;
   height: auto; min-height: 0; white-space: normal; line-height: 1.35; align-items: flex-start; }

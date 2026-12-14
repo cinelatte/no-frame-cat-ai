@@ -18,8 +18,11 @@ from nfcore.time import TPS
 
 from . import prep
 from . import seamwork as sw
+from . import stillcut
 
 SEAM_VER = 2
+STILL_VER = 1
+STILL_METHODS = ("hardcut", "plain")   # 끊어 잇는 자리에서만 정지 구간 줄이기를 제안한다
 
 
 def _rng(c):
@@ -38,6 +41,9 @@ class SeamDesk:
         self.busy_pair = None
         self.toasts = []
         self._toast_timer = None
+        self.stills = {}         # 정지 찾기 열쇠 → {"a": 앞 끝 정지, "b": 뒤 시작 정지} (없으면 None)
+        self.still_wait = set()
+        self._answers = None     # 알린 것·답한 것 (cache/seam/still_answers.json)
         self.ok = sw.ready()
         self.auto = os.environ.get("NFC_SEAM_AUTO", "1") != "0"     # 시험할 때 끌 수 있게
         self.rife = False
@@ -116,6 +122,10 @@ class SeamDesk:
         if not self.ok:
             return
         tl, by = p.timeline, p.media_by_id()
+        try:
+            self._queue_stills(tl, by)
+        except Exception:      # noqa: BLE001  정지 찾기 때문에 이음매 일이 막히지 않게
+            self.api._log.exception("정지 구간 찾기 넣기 실패")
         if self.busy:
             return
         for a, b in (self.boundaries(tl, by) if self.auto else []):
@@ -270,7 +280,7 @@ class SeamDesk:
         if job.kind == "seamprep":
             self.busy = None
             self.note.pop(pair, None)
-            self._apply(pair, r["dec"], r["ranges"], auto=r.get("auto"))
+            self._apply(pair, r["dec"], r["ranges"], auto=r.get("auto"), msg=r.get("msg"))
         elif r.get("dec") is not None:
             self._prepare(pair, r["dec"], r["ranges"], auto=r.get("auto"))   # busy는 그대로 이어 받음
         else:
@@ -303,7 +313,7 @@ class SeamDesk:
             return None
         return a, b
 
-    def _prepare(self, pair, dec, ranges, auto=False):
+    def _prepare(self, pair, dec, ranges, auto=False, msg=None, check=False):
         """적용하기 전에 처리 구간 화면·뒤 클립 색감 화면·24fps 사본을 먼저 다 만든다.
         다 되면 한 번에 적용 → 덜 된 화면(자르기만 한 모습)이 재생되지 않는다. 그동안은 바꾸기 전 모습 그대로."""
         api = self.api
@@ -326,10 +336,13 @@ class SeamDesk:
                 api._notify({"type": "error", "text": f"이음매를 적용하지 못했습니다: {e}"})
                 return
             todo = self._needed(p, tl2, pair)
+            if todo and check and self.busy:
+                raise ValueError("다른 이음매를 계산하는 중입니다. 잠시 뒤 다시 눌러 주세요")
         if not todo:
-            self.busy = None
-            self.note.pop(pair, None)
-            self._apply(pair, dec, ranges, auto)
+            if not check:
+                self.busy = None
+                self.note.pop(pair, None)
+            self._apply(pair, dec, ranges, auto, msg)
             return
         key = "prep-" + "-".join(pair) + "-" + str(dec["p"].get("vi", dec["method"]))
         self.busy, self.busy_pair = key, pair
@@ -342,7 +355,7 @@ class SeamDesk:
                 ctx.progress(i / len(todo), "이음매 처리 화면 만드는 중")
                 fn(ctx)
             api._log.info("이음매 처리 화면 준비 끝 %s (%s, %.1f초) → 적용", pair, names, time.time() - t0)
-            return {"pair": pair, "dec": dec, "ranges": ranges, "auto": auto}
+            return {"pair": pair, "dec": dec, "ranges": ranges, "auto": auto, "msg": msg}
         api._q.add("seamprep", run, lane="seam", prio=11, key=key, label="이음매 처리 화면")
         api._push_jobs()
         api._notify({"type": "seams"})
@@ -375,7 +388,7 @@ class SeamDesk:
                                 self._render_fx(ctx, c, by[c.media].path, fout)))
         return out
 
-    def _apply(self, pair, dec, ranges, auto=False):
+    def _apply(self, pair, dec, ranges, auto=False, msg=None):
         api = self.api
         with api._lock:
             tl = api._ed.timeline
@@ -396,7 +409,7 @@ class SeamDesk:
         self.seen.add(pair)
         api._log.info("이음매 적용 %s: %s%s, 앞 끝 %s · 뒤 시작 %s, 처리 구간 %d/%d프레임", pair, dec["method"],
                       " (자동)" if auto else "", dec["a_end"], dec["b_start"], dec["pre"] // sw.FRAME, dec["post"] // sw.FRAME)
-        self._toast(self.summary(dec, ar, br, auto))
+        self._toast(msg or self.summary(dec, ar, br, auto))
         api._changed_async()
 
     def summary(self, dec, ar, br, auto):
@@ -451,6 +464,9 @@ class SeamDesk:
                 m = s.p.get("method", "")
                 d.update(state="done" if live else "stale", method=m, label=sw.METHOD_NAMES.get(m, m),
                          pre=s.pre, post=s.post)
+                st = self.still_info(tl, by, a, b, s)
+                if st:
+                    d["still"] = {k: round(v["still"] / 24, 1) for k, v in st.items() if v and not v.get("kept")}
             elif not self.ok:
                 d.update(state="off", label="이음매 엔진 없음")
             elif pair in self.errors:
@@ -479,6 +495,9 @@ class SeamDesk:
                    "grade": any(x.kind == "grade" and x.on for x in b.fx)}
         out = {"left": left, "right": right, "names": [os.path.basename(by[a.media].path), os.path.basename(by[b.media].path)],
                "current": cur, "rife": self.rife, "busy": (left, right) in self.note}
+        if s and self.still_ok(s, a, b):
+            out["still"] = {"found": self.still_info(tl, by, a, b, s), "done": s.p.get("still") or {},
+                            "checking": self.still_info(tl, by, a, b, s) is None, "keep": stillcut.KEEP}
         if res is None:
             if not self.busy and self.ok:
                 self._queue_analyze(tl, by, a, b, ar, br, key)
@@ -558,6 +577,214 @@ class SeamDesk:
             (_, a), (_, b) = tl.find(left), tl.find(right)
         self._queue_analyze(tl, by, a, b, ar, br, key, auto=True)
         return {"pending": True}
+
+    # ── 정지 구간 줄이기 (끊어 잇는 자리) ───────────────────
+    def still_ok(self, s, a, b):
+        """하드컷·그냥 붙이기로 잇고 처리 구간이 없는 자리 (같은 장면 이음매는 엔진이 이어 붙일 지점을 정한다)."""
+        return bool(s and s.p.get("method") in STILL_METHODS and not (s.pre or s.post) and resolve.nfc_live(s, a, b))
+
+    def _still_src(self, m):
+        """정지 찾기에 쓸 24fps 파일 (30fps 등은 24fps 사본이 다 만들어진 뒤에)."""
+        if prep.needs_proxy(m) and prep.needs_conform(m):
+            px = prep.proxy_path(self.root, m)
+            return px if os.path.exists(px) else None
+        return m.path if os.path.exists(m.path) else None
+
+    def _still_ctx(self, tl, by, a, b):
+        va, vb = self._still_src(by[a.media]), self._still_src(by[b.media])
+        if not va or not vb:
+            return None
+        aud = None
+        ap = ops._audio_pair(tl, a.id, b.id)
+        if ap:
+            x, y = tl.find(ap[0])[1], tl.find(ap[1])[1]
+            mx, my = by.get(x.media), by.get(y.media)
+            if mx and my and os.path.exists(mx.path) and os.path.exists(my.path):
+                aud = (mx.path, (x.src_in + x.dur) / TPS, my.path, y.src_in / TPS, mx.sig, my.sig)
+        key = cache_key("still", STILL_VER, stillcut.G_STILL, stillcut.REL, by[a.media].sig, a.src_in + a.dur, a.dur,
+                        by[b.media].sig, b.src_in, b.dur, list(aud[1::2]) if aud else None)
+        tags = {"a": cache_key("stillA", by[a.media].sig, a.src_in + a.dur, a.dur, aud and aud[1]),
+                "b": cache_key("stillB", by[b.media].sig, b.src_in, b.dur, aud and aud[3])}
+        return {"key": key, "tags": tags, "va": va, "vb": vb, "aud": aud, "a_end": (a.src_in + a.dur) / TPS, "a_len": a.dur / TPS,
+                "b_start": b.src_in / TPS, "b_len": b.dur / TPS}
+
+    def _still_path(self, key):
+        return os.path.join(self.root, "seam", "still-" + key + ".json")
+
+    def answers(self):
+        if self._answers is None:
+            self._answers = {"told": [], "ans": {}}
+            try:
+                with open(os.path.join(self.root, "seam", "still_answers.json"), encoding="utf-8") as f:
+                    self._answers.update(json.load(f))
+            except (OSError, ValueError):
+                pass
+        return self._answers
+
+    def _save_answers(self):
+        path = os.path.join(self.root, "seam", "still_answers.json")
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".part", "w", encoding="utf-8") as f:
+                json.dump(self.answers(), f, ensure_ascii=False)
+            os.replace(path + ".part", path)
+        except OSError:
+            self.api._log.warning("정지 구간 답 저장 실패")
+
+    def still_info(self, tl, by, a, b, s=None):
+        """찾아 둔 정지 구간 {"a": .., "b": ..} (없는 쪽은 빠짐, 아직 안 찾았으면 None). '그대로 두기'로 답한 쪽은 kept."""
+        ctx = self._still_ctx(tl, by, a, b)
+        if not ctx:
+            return None
+        r = self.stills.get(ctx["key"])
+        if r is None:
+            path = self._still_path(ctx["key"])
+            if not os.path.exists(path):
+                return None
+            try:
+                with open(path, encoding="utf-8") as f:
+                    r = self.stills[ctx["key"]] = json.load(f)
+            except (OSError, ValueError):
+                return None
+        ans = self.answers()["ans"]
+        out = {}
+        for side in ("a", "b"):
+            if r.get(side):
+                out[side] = dict(r[side], kept=ans.get(ctx["tags"][side]) == "keep")
+        return out
+
+    def _queue_stills(self, tl, by):
+        for a, b in self.boundaries(tl, by):
+            s = self.seam_of(tl, a, b)
+            if not self.still_ok(s, a, b):
+                continue
+            ctx = self._still_ctx(tl, by, a, b)
+            if not ctx:
+                continue
+            key = ctx["key"]
+            if key in self.stills or key in self.still_wait or self.fails.get(key, 0) >= 2:
+                continue
+            if os.path.exists(self._still_path(key)):
+                self.still_info(tl, by, a, b)
+                continue
+            self.still_wait.add(key)
+            pair = (a.id, b.id)
+
+            def run(job, ctx=ctx, pair=pair):
+                from .media import tools
+                ff = tools()[0]
+                aud = ctx["aud"]
+                r = {"a": stillcut.check_tail(ff, ctx["va"], ctx["a_end"], ctx["a_len"],
+                                              aud and aud[0], aud and aud[1]),
+                     "b": stillcut.check_head(ff, ctx["vb"], ctx["b_start"], ctx["b_len"],
+                                              aud and aud[2], aud and aud[3])}
+                return {"key": ctx["key"], "pair": pair, "still": r}
+            self.api._q.add("seamstill", run, lane="light", prio=5, key="still-" + key, label="정지 구간 찾기")
+
+    def on_still(self, job, what):
+        """정지 찾기가 끝나면: 앞 끝은 알려 주고(제안), 뒤 시작은 줄일지 묻는다 (자리마다 한 번)."""
+        key = (job.key or "")[len("still-"):]
+        self.still_wait.discard(key)
+        if what != "done":
+            if what == "error":
+                self.fails[key] = self.fails.get(key, 0) + 1
+                self.api._log.warning("정지 구간 찾기 실패: %s", job.error)
+            return
+        r = job.result
+        self.stills[key] = r["still"]
+        try:
+            os.makedirs(os.path.dirname(self._still_path(key)), exist_ok=True)
+            with open(self._still_path(key), "w", encoding="utf-8") as f:
+                json.dump(r["still"], f)
+        except OSError:
+            pass
+        found = {k: v for k, v in r["still"].items() if v}
+        self.api._log.info("정지 구간 %s: %s", r["pair"], found or "없음")
+        if not found:
+            return
+        api = self.api
+        with api._lock:
+            tl, by = api._ed.project.timeline, api._ed.project.media_by_id()
+            try:
+                (_, a), (_, b) = tl.find(r["pair"][0]), tl.find(r["pair"][1])
+            except KeyError:
+                return
+            ctx = self._still_ctx(tl, by, a, b)
+            if not ctx or ctx["key"] != key:
+                return                  # 그사이 바뀜: 바뀐 자리로 다시 찾는다
+            names = [os.path.basename(by[a.media].path), os.path.basename(by[b.media].path)]
+        ans = self.answers()
+        told = False
+        for side in ("a", "b"):
+            v = found.get(side)
+            tag = ctx["tags"][side]          # 그 클립 끝(시작) 자리마다 한 번만 (다른 쪽을 줄여도 다시 묻지 않게)
+            if not v or tag in ans["told"]:
+                continue
+            ans["told"].append(tag)
+            told = True
+            api._notify({"type": "seam_still", "mode": "hint" if side == "a" else "ask", "side": side,
+                         "left": r["pair"][0], "right": r["pair"][1], "name": names[0 if side == "a" else 1],
+                         "sec": round(v["still"] / 24, 1), "cut": round(v["cut"] / 24, 2),
+                         "cut_free": round(v.get("cut_free", v["cut"]) / 24, 2), "sound": v["sound"]})
+        if told:
+            ans["told"] = ans["told"][-500:]
+            self._save_answers()
+        api._notify({"type": "seams"})
+
+    def still_act(self, left, right, side, act):
+        """act: cut(줄이기) · force(소리가 있어도 줄이기) · keep(그대로 두기) · undo(되돌리기)."""
+        if side not in ("a", "b") or act not in ("cut", "force", "keep", "undo"):
+            raise ValueError("알 수 없는 요청입니다")
+        api = self.api
+        with api._lock:
+            p = api._ed.project
+            tl, by = p.timeline, p.media_by_id()
+            (_, a), (_, b) = tl.find(left), tl.find(right)
+            s = self.seam_of(tl, a, b)
+            if not self.still_ok(s, a, b):
+                raise ValueError("이 이음매에서는 정지 구간 줄이기를 쓸 수 없습니다")
+            ctx = self._still_ctx(tl, by, a, b)
+            if act == "keep":
+                if ctx:
+                    self.answers()["ans"][ctx["tags"][side]] = "keep"
+                    self._save_answers()
+                return {"kept": True}
+            done = dict(s.p.get("still") or {})
+            a_end, b_start = s.p["a_end"], s.p["b_start"]
+            if act == "undo":
+                d = done.pop(side, None)
+                if not d:
+                    raise ValueError("되돌릴 정지 구간 줄이기가 없습니다")
+                n = -d["cut"]
+            else:
+                info = (self.still_info(tl, by, a, b, s) or {}).get(side)
+                if not info:
+                    raise ValueError("줄일 정지 구간이 없습니다")
+                if info["sound"] == "full" and act != "force":
+                    raise ValueError("정지 구간 내내 소리가 이어집니다. 줄이려면 '그래도 줄이기'를 눌러 주세요")
+                n = info.get("cut_free", info["cut"]) if act == "force" else info["cut"]
+                prev = done.get(side, {}).get("cut", 0)
+                done[side] = {"cut": prev + n}
+            f = sw.FRAME
+            if side == "a":
+                a_end -= n * f
+            else:
+                b_start += n * f
+            gfx = next((x for x in b.fx if x.id == ops.SEAM_GRADE), None)
+            grade = dict(gfx.p) if gfx else None
+            if grade and side == "b":
+                grade["b"] = int(grade.get("b", 0)) + n        # 색감 맞춤이 보이는 첫 프레임부터 시작하게
+            pp = {k: v for k, v in s.p.items() if k not in ("still", "a_end", "b_start")}
+            if done:
+                pp["still"] = done
+            dec = {"method": s.p.get("method"), "a_end": a_end, "b_start": b_start, "pre": s.pre, "post": s.post,
+                   "p": pp, "info": dict(s.info), "grade": grade}
+            ranges = self.orig(tl, a, b)
+        where = "앞 영상 끝" if side == "a" else "뒤 영상 시작"
+        msg = (f"{where} 정지 {abs(n) / 24:.1f}초 줄임" if n > 0 else f"{where} 정지 구간 되돌림")
+        api._log.info("정지 구간 %s %s %s: %d프레임", (left, right), side, act, n)
+        self._prepare((left, right), dec, ranges, msg=msg, check=True)
+        return {"pending": (left, right) in self.note}
 
     # ── 재생용 화면 만들기 ────────────────────────────────
     def _queue_renders(self, p):
