@@ -129,6 +129,27 @@ def image_preview(path, cache_dir, sig, size=1600):
 
 
 _BLACK_LOCK = threading.Lock()
+_BLACK_CHECKED = {}
+
+
+def _black_ok(path):
+    """예전 판에서 만들다 깨진 검은 화면 파일이 남아 있을 수 있어, 실행마다 한 번 길이를 확인한다 (깨졌으면 지움)."""
+    st = os.stat(path)
+    k = (path, st.st_mtime_ns, st.st_size)
+    if k not in _BLACK_CHECKED:
+        _, ffprobe = tools()
+        r = subprocess.run([ffprobe, "-v", "error", "-show_entries", "stream=codec_type,duration", "-of", "csv=p=0", path],
+                           capture_output=True, text=True, **_NOWIN)
+        rows = [x.split(",") for x in r.stdout.split()]
+        ok = r.returncode == 0 and {t for t, *_ in rows} >= {"video", "audio"} and all(
+            float(d) > 590 for _, d in rows if d not in ("", "N/A"))
+        _BLACK_CHECKED[k] = ok
+        if not ok:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+    return _BLACK_CHECKED[k]
 
 
 def black_clip(cache_dir, fps, wait=True):
@@ -136,12 +157,12 @@ def black_clip(cache_dir, fps, wait=True):
     한 번에 하나만 만들고, 다 만든 뒤에만 보이게 한다. wait=False면 다른 곳에서 만드는 중일 때 기다리지 않고 None."""
     size = (128, 72)
     out = os.path.join(cache_dir, f"black2_{fps[0]}_{fps[1]}.mp4")
-    if os.path.exists(out):
+    if os.path.exists(out) and _black_ok(out):
         return out
     if not _BLACK_LOCK.acquire(blocking=wait):
         return None
     try:
-        if os.path.exists(out):
+        if os.path.exists(out) and _black_ok(out):
             return out
         os.makedirs(cache_dir, exist_ok=True)
         part = out + ".part.mp4"

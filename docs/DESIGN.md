@@ -502,4 +502,10 @@ NO FRAME CAT이 일반 편집 프로그램과 다른 점. 화면에서 가장 �
 - 고침: api._fallback_audio — resolve.fallback_audio(기본 소리 트랙 배치, 무음 표시·소리 없는 소재·빈 곳은 None)를 원본 파일 + 검은 화면 파일(무음 10분)로
   EDL을 만들어 바깥 소리로 준다. 소리 클립이 없을 때도 무음. mpv로 녹음해 확인: cut2 동안 −120dB, cut3 소리가 섞은 소리와 0ms 차이.
 - 검은 화면 파일: 한 번에 하나만 만들고(.part 뒤 바꾸기) 재생 목록 다시 넣기는 기다리지 않음(다 되면 다시 넣음). 전에는 만드는 중인 파일을 열 수 있었음.
+- 근본 원인(중간본 13, 사용자 editor.log): 'EDL: entry 0 uses 10.000000 seconds, but file has only 3.042646 seconds' → 'Invalid audio PTS 3.04 -> 10'.
+  앞이 무음(소리 없는 cut2)이고 뒤에 cut3 소리가 7초부터 오는 첫 조각이 사용자 PC의 FFmpeg에서 adelay·apad 없이 3.04초로 만들어짐.
+  prep.mix_chunk(MIX_VER 2): 소리마다 ffmpeg로 f32 풀기(무음·빠르기·서서히 키우기/줄이기는 그 소리 안에서) → numpy로 표본 자리에 더하기 → wave로 씀.
+  chunk_ok: 48k·2채널·길이(±1표본) 확인, api는 이걸로 쓰고/다시 만든다. 전 방식(이 환경)과 최대 차이 0.00003.
+- player: 소리 목록을 열지 못하면 aid=no (영상 속 소리 금지). media._black_ok: 실행마다 한 번 길이 확인, 깨졌으면 지우고 다시 만듦.
+- 확인: lab/48_audio_sync.py (실제 mpv로 녹음: cut2 동안 무음, cut3 0ms, 짧은 옛 조각 바로잡기, 목록 실패 시 무음).
 

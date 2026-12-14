@@ -180,6 +180,10 @@ class MpvViewer(_Base):
                 ext = [t for t in (self.p.track_list or []) if t.get("type") == "audio" and t.get("external")]
                 if ext:
                     self.p.aid = ext[0]["id"]
+                else:
+                    # 영상 속 소리는 소리 없는 클립을 건너뛰어 자리가 어긋나므로 틀지 않는다 (차라리 무음)
+                    self.p.aid = "no"
+                    self.log.error("소리 목록을 열지 못해 소리를 껐습니다 (영상 속 소리는 자리가 어긋나 쓰지 않음)")
             self.log.info("재생 목록 넣음 %.2f초 걸림, 영상 %sx%s, 디코딩 %s, 섞은 소리 %s", time.perf_counter() - t0,
                           self.p.width, self.p.height, self.p.hwdec_current, "예" if audio else "아니오")
             self._audio = audio
@@ -198,7 +202,12 @@ class MpvViewer(_Base):
                 apath = os.path.join(self.cache_dir, f"audio_{self.name}_{self._n % 4}.edl")
                 with open(apath, "w", encoding="utf-8", newline="\n") as f:
                     f.write(audio)
-                self.p.command("audio-add", apath, "select")
+                try:
+                    self.p.command("audio-add", apath, "select")
+                except Exception:      # noqa: BLE001  열지 못하면 어긋난 영상 속 소리 대신 무음
+                    self.log.error("소리 목록을 열지 못해 소리를 껐습니다")
+                    self.p.aid = "no"
+                    old = []
             else:
                 inner = [t["id"] for t in (self.p.track_list or []) if t.get("type") == "audio" and not t.get("external")]
                 if inner:

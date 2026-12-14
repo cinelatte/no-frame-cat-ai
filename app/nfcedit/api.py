@@ -641,7 +641,7 @@ class Api:
         for _, t0, n in prep.chunks(tl.end):
             segs = prep.chunk_segs(lay, t0, n)
             path = prep.chunk_path(self._cache, prep.chunk_key(segs, t0, n, sigs))
-            if not os.path.exists(path):
+            if not prep.chunk_ok(path, n):              # 없거나 길이가 틀린 조각은 쓰지 않는다
                 return self._fallback_audio(tl, by)
             parts.append((path, n))
         return prep.audio_edl(parts)
@@ -705,7 +705,7 @@ class Api:
             for _, t0, n in prep.chunks(tl.end):
                 segs = prep.chunk_segs(lay, t0, n)
                 k = prep.chunk_key(segs, t0, n, sigs)
-                if not os.path.exists(prep.chunk_path(root, k)):
+                if not prep.chunk_ok(prep.chunk_path(root, k), n):
                     near = 10 if t0 <= self.pos < t0 + n else 8
                     self._q.add("mix", lambda ctx, segs=segs, t0=t0, n=n, k=k: prep.mix_chunk(root, segs, t0, n, by, k),
                                 lane="light", prio=near, key=k)

@@ -438,13 +438,44 @@ def chunk_segs(layout, t0, length):
     return [s for s in layout if s.start < t0 + length and t0 < s.start + s.dur]
 
 
+MIX_VER = 2          # 2: 자리 맞추기를 표본 단위로 직접 (ffmpeg 지연·채우기 필터에 맡기지 않음)
+MIX_SR = 48000
+
+
 def chunk_key(segs, t0, length, sigs):
-    return cache_key("mix", t0, length, [(sigs.get(s.media, s.media), s.start, s.dur, s.src_in, s.fx, s.fin, s.fout, s.src_len)
-                                         for s in segs])
+    return cache_key("mix", MIX_VER, t0, length, [(sigs.get(s.media, s.media), s.start, s.dur, s.src_in, s.fx, s.fin, s.fout,
+                                                   s.src_len) for s in segs])
 
 
 def chunk_path(root, key):
     return os.path.join(root, "mix", key + ".wav")
+
+
+def chunk_frames(length):
+    return int(round(length / TPS * MIX_SR))
+
+
+_CHUNK_OK = {}
+
+
+def chunk_ok(path, length):
+    """섞은 소리 조각이 있고 길이가 정확히 맞는지 (모자라거나 깨진 조각은 쓰면 뒤 소리가 앞당겨진다)."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    k = (path, st.st_mtime_ns, st.st_size, length)
+    if k in _CHUNK_OK:
+        return _CHUNK_OK[k]
+    import wave
+    try:
+        with wave.open(path, "rb") as w:
+            ok = (w.getframerate() == MIX_SR and w.getnchannels() == 2 and w.getsampwidth() == 2
+                  and abs(w.getnframes() - chunk_frames(length)) <= 1)
+    except (OSError, EOFError, wave.Error):
+        ok = False
+    _CHUNK_OK[k] = ok
+    return ok
 
 
 def _mute_filters(seg, src_from, src_len):
@@ -460,23 +491,27 @@ def _mute_filters(seg, src_from, src_len):
 
 
 def mix_chunk(root, segs, t0, length, media_by_id, key):
-    """조각 하나를 섞어 WAV로. 이미 있으면 그대로."""
+    """조각 하나를 섞어 WAV로. 소리마다 ffmpeg로 풀고(빠르기·무음·서서히 키우기/줄이기까지),
+    조각 안 자리에는 표본 단위로 직접 놓는다 → 길이가 언제나 정확하고 소리가 앞당겨지지 않는다."""
+    import numpy as np
+    import wave
     out = chunk_path(root, key)
-    if os.path.exists(out):
+    if chunk_ok(out, length):
         return out
     os.makedirs(os.path.dirname(out), exist_ok=True)
     ffmpeg, _ = tools()
-    secs = length / TPS
-    cmd, chains, n = [ffmpeg, "-v", "error", "-y"], [], 0
+    n_out = chunk_frames(length)
+    buf = np.zeros((n_out, 2), np.float32)
     for s in segs:
         m = media_by_id.get(s.media)
         if not m or not m.audio or not os.path.exists(m.path):
             continue
         a, b = max(s.start, t0), min(s.start + s.dur, t0 + length)
+        if b <= a:
+            continue
         k = s.src_len / s.dur if s.src_len else 1.0           # 속도 맞춤: 소재 k초를 1초에
         src = s.src_in + int((a - s.start) * k)
         n_src = int((b - a) * k)
-        cmd += ["-ss", f"{src / TPS:.6f}", "-t", f"{n_src / TPS:.6f}", "-i", m.path]
         f = ["aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"] + _mute_filters(s, src, n_src)
         if abs(k - 1.0) > 1e-3:
             f.append(f"atempo={min(max(k, 0.5), 2.0):.6f}")
@@ -487,25 +522,27 @@ def mix_chunk(root, segs, t0, length, media_by_id, key):
             x1 = (s.end - a) / TPS
             f.append(f"volume=volume='min(1,max(0,({x1:.6f}-t)/{s.fout / TPS:.6f}))':eval=frame")
         f.append(f"atrim=0:{(b - a) / TPS:.6f}")
-        f.append(f"adelay=delays={(a - t0) / TPS * 1000:.3f}:all=1")
-        chains.append(f"[{n}:a:0]" + ",".join(f) + f"[a{n}]")
-        n += 1
+        cmd = [ffmpeg, "-v", "error", "-nostdin", "-ss", f"{src / TPS:.6f}", "-t", f"{n_src / TPS:.6f}", "-i", m.path,
+               "-vn", "-af", ",".join(f), "-ac", "2", "-ar", str(MIX_SR), "-f", "f32le", "-"]
+        r = subprocess.run(cmd, capture_output=True, **NOWIN)
+        if r.returncode:
+            raise RuntimeError("소리를 풀지 못했습니다: " + r.stderr.decode("utf-8", "replace")[-300:])
+        x = np.frombuffer(r.stdout[:len(r.stdout) // 8 * 8], np.float32).reshape(-1, 2)
+        off = int(round((a - t0) / TPS * MIX_SR))           # 조각 안에서 이 소리가 시작하는 표본
+        want = min(n_out - off, int(round((b - a) / TPS * MIX_SR)))
+        if want > 0:
+            x = x[:want]
+            buf[off:off + len(x)] += x
+    pcm = (np.clip(buf, -1.0, 1.0) * 32767.0).round().astype("<i2")
     part = out + ".part.wav"
-    if n == 0:
-        cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", f"{secs:.6f}"]
-    else:
-        mix = "".join(f"[a{i}]" for i in range(n))
-        mix += (f"amix=inputs={n}:normalize=0:dropout_transition=0," if n > 1 else "anull,")
-        chains.append(mix + f"apad,atrim=0:{secs:.6f}[out]")
-        cmd += ["-filter_complex", ";".join(chains), "-map", "[out]"]
-    cmd += ["-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", "-f", "wav", part]
-    r = subprocess.run(cmd, capture_output=True, **NOWIN)
-    if r.returncode or not os.path.exists(part):
-        try:
-            os.remove(part)
-        except OSError:
-            pass
-        raise RuntimeError("소리를 섞지 못했습니다: " + r.stderr.decode("utf-8", "replace")[-300:])
+    with wave.open(part, "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(MIX_SR)
+        w.writeframes(pcm.tobytes())
+    if not chunk_ok(part, length):
+        os.remove(part)
+        raise RuntimeError("섞은 소리 길이가 맞지 않습니다")
     os.replace(part, out)
     return out
 
