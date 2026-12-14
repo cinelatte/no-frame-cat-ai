@@ -15,6 +15,9 @@ FPS = 24
 G_STILL = 0.9      # 화면 전체 평균 차이 (0~255) 이보다 작고
 C_STILL = 2.6      # 4×4 칸 중 가장 많이 바뀐 칸의 평균 차이도 이보다 작으면 멈춤
 REL = 0.3          # 그리고 이 클립이 보통 움직이던 정도(70% 지점)의 이 비율보다 작을 때
+REL_HOLD = 0.6     # '머무는 동작': 자세는 그대로이고 눈·얼굴만 조금 움직임 (평소 움직임의 이 비율보다 작음) → 정지인지 묻는다
+HOLD_FRAC = 0.8    # 머무는 구간 안에서 이 비율 이상이 작은 움직임이면 된다 (눈 깜박임 같은 짧은 움직임은 넘어감)
+MIN_HOLD = 12      # 머무는 동작은 0.5초 이상일 때만 묻는다
 MIN_STILL = 7      # 이만큼(프레임) 이상 멈춰야 알린다 (약 0.3초)
 KEEP = 4           # 줄일 때 남기는 정지 프레임 (0.15초 ≈ 3.6 → 4)
 A_WIN = 4.0        # 앞 클립 끝에서 볼 길이 (초)
@@ -68,9 +71,51 @@ def _still_mask(g, c):
     return s2
 
 
-def tail_still(frames):
-    """끝에서 거슬러 올라가며 멈춘 프레임 수 (마지막으로 움직인 뒤의 프레임 포함). 창 전체가 멈춤이면 None."""
+def _sm3(x):
+    y = np.concatenate([[x[0]], x, [x[-1]]])
+    return np.array([np.median(y[i:i + 3]) for i in range(len(x))])
+
+
+def _hold_run(g, c, from_end):
+    """머무는 동작이 이어진 프레임 차이 수 (이음매 쪽에서부터). 창 거의 전체면 -1."""
+    if len(g) < 4:
+        return 0
+    gs, cs = _sm3(g), _sm3(c)
+    tg = min(G_STILL, max(0.12, REL_HOLD * float(np.percentile(gs, 70))))
+    tc = min(C_STILL, max(0.4, REL_HOLD * float(np.percentile(cs, 70))))
+    m = (gs < tg) & (cs < tc)
+    if from_end:
+        m = m[::-1]
+    if m[:4].sum() < 2:              # 이음매 바로 옆이 움직이고 있으면 머무는 동작이 아니다
+        return 0
+    best = n = 0
+    for k in range(1, len(m) + 1):
+        n += m[k - 1]
+        if m[k - 1] and n >= HOLD_FRAC * k:
+            best = k
+    return -1 if best >= len(m) - 2 else best
+
+
+def _info(frames, from_end):
+    """(같은 화면 장수, 'still' 확실한 정지 | 'hold' 머무는 동작) 또는 None."""
     g, c = motion(frames)
+    k = tail_still(frames, g, c) if from_end else head_still(frames, g, c)
+    if k is None:
+        return None
+    if k >= MIN_STILL:
+        return k, "still"
+    h = _hold_run(g, c, from_end)
+    if h < 0:
+        return None                  # 볼 수 있는 구간 내내 작은 움직임: 원래 그런 장면
+    if h + 1 >= MIN_HOLD:
+        return h + 1, "hold"
+    return None
+
+
+def tail_still(frames, g=None, c=None):
+    """끝에서 거슬러 올라가며 멈춘 프레임 수 (마지막으로 움직인 뒤의 프레임 포함). 창 전체가 멈춤이면 None."""
+    if g is None:
+        g, c = motion(frames)
     s = _still_mask(g, c)
     k = 0
     for v in s[::-1]:
@@ -82,8 +127,9 @@ def tail_still(frames):
     return k + 1 if k else 0      # 차이 k개가 멈춤 → 같은 화면 k+1장
 
 
-def head_still(frames):
-    g, c = motion(frames)
+def head_still(frames, g=None, c=None):
+    if g is None:
+        g, c = motion(frames)
     s = _still_mask(g, c)
     k = 0
     for v in s:
@@ -129,11 +175,12 @@ def check_tail(ff, vpath, a_end_s, avail_s, apath=None, a_end_audio_s=None):
     fr = _gray(ff, vpath, a_end_s - n / FPS, n)
     if len(fr) < n - 1:
         return None
-    k = tail_still(fr)
-    if not k or k < MIN_STILL:
+    r = _info(fr, True)
+    if not r:
         return None
+    k, level = r
     cut = k - KEEP
-    out = {"still": k, "cut": cut, "sound": "none"}
+    out = {"still": k, "cut": cut, "sound": "none", "level": level}
     if apath:
         t_end = a_end_audio_s if a_end_audio_s is not None else a_end_s
         x = _audio(ff, apath, t_end - win, win)
@@ -167,11 +214,12 @@ def check_head(ff, vpath, b_start_s, avail_s, apath=None, b_start_audio_s=None):
     fr = _gray(ff, vpath, b_start_s, n)
     if len(fr) < n - 1:
         return None
-    k = head_still(fr)
-    if not k or k < MIN_STILL:
+    r = _info(fr, False)
+    if not r:
         return None
+    k, level = r
     cut = k - KEEP
-    out = {"still": k, "cut": cut, "sound": "none"}
+    out = {"still": k, "cut": cut, "sound": "none", "level": level}
     if apath:
         t0 = b_start_audio_s if b_start_audio_s is not None else b_start_s
         x = _audio(ff, apath, t0, win)

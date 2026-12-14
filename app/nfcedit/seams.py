@@ -21,7 +21,7 @@ from . import seamwork as sw
 from . import stillcut
 
 SEAM_VER = 2
-STILL_VER = 1
+STILL_VER = 2
 STILL_METHODS = ("hardcut", "plain")   # 끊어 잇는 자리에서만 정지 구간 줄이기를 제안한다
 
 
@@ -43,6 +43,7 @@ class SeamDesk:
         self._toast_timer = None
         self.stills = {}         # 정지 찾기 열쇠 → {"a": 앞 끝 정지, "b": 뒤 시작 정지} (없으면 None)
         self.still_wait = set()
+        self.tag_info = {}       # 클립 쪽 자리 열쇠 → 찾은 정지 (다른 쪽을 줄여 다시 찾는 동안에도 답을 기록하게)
         self._answers = None     # 알린 것·답한 것 (cache/seam/still_answers.json)
         self.ok = sw.ready()
         self.auto = os.environ.get("NFC_SEAM_AUTO", "1") != "0"     # 시험할 때 끌 수 있게
@@ -601,7 +602,7 @@ class SeamDesk:
             mx, my = by.get(x.media), by.get(y.media)
             if mx and my and os.path.exists(mx.path) and os.path.exists(my.path):
                 aud = (mx.path, (x.src_in + x.dur) / TPS, my.path, y.src_in / TPS, mx.sig, my.sig)
-        key = cache_key("still", STILL_VER, stillcut.G_STILL, stillcut.REL, by[a.media].sig, a.src_in + a.dur, a.dur,
+        key = cache_key("still", STILL_VER, stillcut.G_STILL, stillcut.REL, stillcut.REL_HOLD, by[a.media].sig, a.src_in + a.dur, a.dur,
                         by[b.media].sig, b.src_in, b.dur, list(aud[1::2]) if aud else None)
         tags = {"a": cache_key("stillA", by[a.media].sig, a.src_in + a.dur, a.dur, aud and aud[1]),
                 "b": cache_key("stillB", by[b.media].sig, b.src_in, b.dur, aud and aud[3])}
@@ -650,6 +651,7 @@ class SeamDesk:
         out = {}
         for side in ("a", "b"):
             if r.get(side):
+                self.tag_info[ctx["tags"][side]] = r[side]
                 out[side] = dict(r[side], kept=ans.get(ctx["tags"][side]) == "keep")
         return out
 
@@ -722,7 +724,8 @@ class SeamDesk:
                 continue
             ans["told"].append(tag)
             told = True
-            api._notify({"type": "seam_still", "mode": "hint" if side == "a" else "ask", "side": side,
+            api._notify({"type": "seam_still", "mode": "hint" if side == "a" and v.get("level") != "hold" else "ask",
+                         "level": v.get("level", "still"), "side": side,
                          "left": r["pair"][0], "right": r["pair"][1], "name": names[0 if side == "a" else 1],
                          "sec": round(v["still"] / 24, 1), "cut": round(v["cut"] / 24, 2),
                          "cut_free": round(v.get("cut_free", v["cut"]) / 24, 2), "sound": v["sound"]})
@@ -730,6 +733,23 @@ class SeamDesk:
             ans["told"] = ans["told"][-500:]
             self._save_answers()
         api._notify({"type": "seams"})
+
+    def _label(self, by, a, b, side, info, answer):
+        """사용자 답을 정답 있는 예로 남긴다 (다음에 기준을 다시 맞출 때 씀). 자료 폴더/labels/still.jsonl"""
+        if not info:
+            return
+        c = a if side == "a" else b
+        m = by.get(c.media)
+        row = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "kind": "still", "side": side, "file": m and os.path.basename(m.path),
+               "sig": m and m.sig, "at": (c.src_in + c.dur) if side == "a" else c.src_in, "level": info.get("level"),
+               "frames": info.get("still"), "sound": info.get("sound"), "answer": answer, "ver": STILL_VER}
+        try:
+            d = os.path.join(self.api._data, "labels")
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "still.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        except OSError:
+            self.api._log.warning("정지 구간 답 기록 실패")
 
     def still_act(self, left, right, side, act):
         """act: cut(줄이기) · force(소리가 있어도 줄이기) · keep(그대로 두기) · undo(되돌리기)."""
@@ -748,6 +768,8 @@ class SeamDesk:
                 if ctx:
                     self.answers()["ans"][ctx["tags"][side]] = "keep"
                     self._save_answers()
+                    info = (self.still_info(tl, by, a, b, s) or {}).get(side) or self.tag_info.get(ctx["tags"][side])
+                    self._label(by, a, b, side, info, "keep")
                 return {"kept": True}
             done = dict(s.p.get("still") or {})
             a_end, b_start = s.p["a_end"], s.p["b_start"]
@@ -763,6 +785,7 @@ class SeamDesk:
                 if info["sound"] == "full" and act != "force":
                     raise ValueError("정지 구간 내내 소리가 이어집니다. 줄이려면 '그래도 줄이기'를 눌러 주세요")
                 n = info.get("cut_free", info["cut"]) if act == "force" else info["cut"]
+                self._label(by, a, b, side, info, act)
                 prev = done.get(side, {}).get("cut", 0)
                 done[side] = {"cut": prev + n}
             f = sw.FRAME

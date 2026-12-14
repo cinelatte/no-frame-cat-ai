@@ -284,13 +284,15 @@ function stillHtml(d) {
     else {
       const snd = f.sound === "partial" ? ` <span class="mute">(소리가 끝난 뒤부터 ${(f.cut / 24).toFixed(1)}초만)</span>`
         : f.sound === "full" ? ` <span class="warn">(정지 구간 내내 소리가 이어짐)</span>` : "";
-      v = `정지 ${(f.still / 24).toFixed(1)}초${snd}${f.kept ? ' <span class="mute">· 그대로 두기로 함</span>' : ""}
-        <button class="mini" data-nfc="still" data-side="${side}" data-act="${f.sound === "full" ? "force" : "cut"}">${f.sound === "full" ? "그래도 줄이기" : "줄이기"}</button>`;
+      const what = f.level === "hold" ? "머무는 동작" : "정지";
+      const who = side === "a" ? "앞 영상" : "뒤 영상";
+      v = `${what} ${(f.still / 24).toFixed(1)}초${f.level === "hold" ? ' <span class="mute">(정지인지 확인해 주세요)</span>' : ""}${snd}${f.kept ? ' <span class="mute">· 그대로 두기로 함</span>' : ""}
+        <button class="mini" data-nfc="still" data-side="${side}" data-act="${f.sound === "full" ? "force" : "cut"}">${f.sound === "full" ? "그래도 " + who + " 줄이기" : who + " 줄이기"}</button>`;
     }
     return `<span class="k">${label}</span><span class="v">${v}</span>`;
   };
   return `<h4>정지 구간</h4><div class="prop">${row("a", "앞 영상 끝")}${row("b", "뒤 영상 시작")}</div>
-    <div class="note">끊어 잇는 자리에서 멈춘 화면을 찾습니다. 줄여도 정지 화면 ${keep}은 남기고, 뒤쪽 클립은 모두 당겨집니다.</div>`;
+    <div class="note">끊어 잇는 자리에서 멈춘 화면과 머무는 동작(자세는 그대로, 눈·얼굴만 조금 움직임)을 찾습니다. 줄여도 정지 화면 ${keep}은 남기고, 뒤쪽 클립은 모두 당겨집니다.</div>`;
 }
 function stillAct(left, right, side, act) {
   return api.seam_still(left, right, side, act).then(r => {
@@ -302,14 +304,17 @@ function stillAct(left, right, side, act) {
   });
 }
 function stillToast(e) {
-  const where = e.side === "a" ? "앞 영상 끝" : "뒤 영상 시작";
+  const where = e.side === "a" ? "끝" : "시작", who = e.side === "a" ? "앞 영상" : "뒤 영상";
   const snd = e.sound === "partial" ? ` 소리가 끝난 뒤부터 ${e.cut.toFixed(1)}초만 줄입니다.`
     : e.sound === "full" ? " 정지 구간 내내 소리가 이어져, 줄이면 소리도 함께 잘립니다." : "";
-  const text = e.mode === "ask"
-    ? `‘${e.name}’ ${where}에 정지 화면 ${e.sec.toFixed(1)}초가 있습니다. 줄일까요?${snd}`
-    : `‘${e.name}’ ${where}에 정지 화면 ${e.sec.toFixed(1)}초가 있습니다. 줄이면 바로 다음 컷으로 넘어갑니다.${snd}`;
+  const sec = e.sec.toFixed(1);
+  const text = e.level === "hold"
+    ? `${who} ‘${e.name}’ ${where} ${sec}초가 머무는 동작으로 보입니다. 정지로 보고 ${who} ${where}을 줄일까요?${snd}`
+    : e.mode === "ask"
+    ? `${who} ‘${e.name}’ ${where}에 정지 화면 ${sec}초가 있습니다. ${who} ${where}을 줄일까요?${snd}`
+    : `${who} ‘${e.name}’ ${where}에 정지 화면 ${sec}초가 있습니다. 줄이면 바로 다음 컷으로 넘어갑니다.${snd}`;
   const act = e.sound === "full" ? "force" : "cut";
-  const btns = [{ label: e.sound === "full" ? "그래도 줄이기" : "줄이기", fn: () => stillAct(e.left, e.right, e.side, act) }];
+  const btns = [{ label: (e.sound === "full" ? "그래도 " : "") + who + " 줄이기", fn: () => stillAct(e.left, e.right, e.side, act) }];
   if (e.mode === "ask") btns.push({ label: "그대로 두기", fn: () => stillAct(e.left, e.right, e.side, "keep") });
   else btns.push({ label: "이음매 보기", fn: () => openNfc(e.left, e.right) });
   toast(text, { buttons: btns, sticky: e.mode === "ask", tag: `${e.left}|${e.right}|${e.side}` });

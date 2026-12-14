@@ -339,6 +339,21 @@ class OpsTest(unittest.TestCase):
         slow = clip(96, 0, speed=0.15)                 # 아주 느리게 계속 움직이는 장면
         self.assertIn(st.tail_still(slow), (0, None))
 
+        low = (base - 128) * 0.08 + 128                 # 실제 영상처럼 차이가 작은 화면
+
+        def settle(moving, hold, speed=1.0, slow=0.4):
+            out, x = [], 0.0
+            for i in range(moving + hold):
+                x += speed if i < moving else slow
+                m = np.float32([[1, 0, x], [0, 1, 0]])
+                out.append(cv2.warpAffine(low, m, (st.W, st.H), borderMode=cv2.BORDER_WRAP) + rng.normal(0, 0.6, base.shape))
+            return [np.clip(f, 0, 255).astype(np.uint8) for f in out]
+        k, level = st._info(settle(72, 28), True)      # 움직이다 거의 멈춰 머무는 끝 → 정지인지 물을 '머무는 동작'
+        self.assertEqual(level, "hold")
+        self.assertTrue(24 <= k <= 30, k)
+        self.assertIsNone(st._info(settle(0, 100, slow=0.4), True))   # 처음부터 끝까지 느린 장면은 묻지 않는다
+        self.assertEqual(st._info(clip(72, 24), True), (25, "still"))
+
     def test_image_clip(self):
         ed = editor(0)
         img = Media(id="i1", path="C:/a.png", kind="image", dur=ops.IMAGE_DUR, size=(800, 1200), sig="img")
