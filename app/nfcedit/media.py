@@ -15,7 +15,7 @@ from nfcore.time import TPS
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
 EXTS = (".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", ".wav", ".mp3", ".m4a", ".aac", ".flac") + IMAGE_EXTS
-_NOWIN = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
+from nfcore.proc import KW as _NOWIN    # 창 없이, 뒤 작업이면 낮은 우선순위로
 
 
 def tools():

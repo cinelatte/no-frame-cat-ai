@@ -509,3 +509,12 @@ NO FRAME CAT이 일반 편집 프로그램과 다른 점. 화면에서 가장 �
 - player: 소리 목록을 열지 못하면 aid=no (영상 속 소리 금지). media._black_ok: 실행마다 한 번 길이 확인, 깨졌으면 지우고 다시 만듦.
 - 확인: lab/48_audio_sync.py (실제 mpv로 녹음: cut2 동안 무음, cut3 0ms, 짧은 옛 조각 바로잡기, 목록 실패 시 무음).
 
+### 18-가볍게. 편집이 먼저·재생 목록 모으기 (중간본 14)
+- nfcore/proc.py: 작업 일꾼 스레드 mark_background()(윈도우 THREAD_PRIORITY_BELOW_NORMAL), 그 스레드에서 띄우는 프로그램은
+  BELOW_NORMAL_PRIORITY_CLASS (prep.NOWIN·media._NOWIN = 동적 KW, nfc.io·morph는 _flags()). 편집 화면이 부른 일은 보통 우선순위.
+- 이음매 엔진 시작 때 cv2.setNumThreads(코어-1).
+- import_media: 여러 파일 검사(probe·24fps 정리 길이)를 스레드로 나란히. seamwork.cadence_of는 파일마다 잠금(전에는 전체 잠금이라 차례로).
+  2코어 환경 3개(30fps 2개): 14.5초 → 10.5초.
+- _schedule_reload(bg=True): 뒤 작업이 끝나 다시 넣기는 1초씩 모으고 처음 요청에서 2.5초를 넘기지 않음. 편집 때문에 곧 다시 넣을 참이면 그대로.
+  재생 중 + 타임라인 그대로 + 화면 목록만 바뀜 → 소리만 set_audio, 화면은 멈출 때(_reload_deferred). lab/49: 다시 넣기 4번 → 2번, 재생 중 화면 다시 넣기 1번 → 0번.
+

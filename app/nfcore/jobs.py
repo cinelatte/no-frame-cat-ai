@@ -102,6 +102,8 @@ class Queue:
         return max(ready, key=lambda j: (j.prio, -j.id)) if ready and lane not in self._held else None
 
     def _work(self, lane):
+        from .proc import mark_background
+        mark_background()                    # 편집 화면에 양보 (윈도우: 우선순위 낮춤)
         while True:
             with self._cv:
                 job = self._next(lane)

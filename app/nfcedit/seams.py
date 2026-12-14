@@ -58,6 +58,11 @@ class SeamDesk:
             except Exception:      # noqa: BLE001
                 self.api._log.exception("이음매 엔진 준비 실패")
                 self.ok = False
+        try:                                  # 계산이 모든 코어를 다 차지하지 않게 (편집 화면 몫 하나는 남김, 결과는 같음)
+            import cv2
+            cv2.setNumThreads(max(1, (os.cpu_count() or 2) - 1))
+        except Exception:      # noqa: BLE001
+            pass
         self.api._log.info("이음매 엔진: %s, RIFE: %s", "사용" if self.ok else "없음", self.rife)
 
     # ── 자리 찾기 ──────────────────────────────────────────

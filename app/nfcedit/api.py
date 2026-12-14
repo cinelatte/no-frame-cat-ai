@@ -33,6 +33,10 @@ def _natural(s):
     return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", os.path.basename(s))]
 
 
+BG_RELOAD = 1.0          # 뒤 작업이 끝나 재생 목록을 다시 넣을 때 모으는 시간 (초)
+BG_RELOAD_MAX = 2.5      # 계속 끝나도 처음 요청에서 이만큼은 넘기지 않음
+
+
 def safe(fn):
     @functools.wraps(fn)
     def run(self, *a, **kw):
@@ -72,6 +76,11 @@ class Api:
         self._base_segs = []                 # 정지 화면용: 시간별 밑 영상 파일
         self._auto_rev = 0
         self._reload_timer = None
+        self._reload_lock = threading.Lock()
+        self._reload_first = None                # 뒤 작업 때문에 다시 넣기를 처음 요청한 때
+        self._reload_bg = False
+        self._reload_deferred = False            # 재생 중이라 화면 바꾸기를 미뤄 둠
+        self._loaded_tl = None
         self._lock = threading.RLock()
         self._closed = threading.Event()
         self._after = {}                     # 작업 열쇠 → 끝나면 부를 함수
@@ -253,25 +262,49 @@ class Api:
         have = {m.path for m in self._ed.project.media}
         fps = self._ed.timeline.fps
         new, errors = [], []
+        todo = []
         for p in paths:
             if not p.lower().endswith(mediamod.EXTS):
                 errors.append(f"지원하지 않는 파일: {os.path.basename(p)}")
                 continue
             if p in have:
                 continue
-            try:
-                m = mediamod.probe(p, fps)
-                if prep.needs_conform(m) and fps == (24, 1):
-                    # 30fps 등: 24fps로 정리한 사본과 같은 길이로 (끝에서 1프레임 어긋나지 않게)
-                    from . import seamwork
-                    try:
-                        n = seamwork.conform_frames(m.path)
-                        m = replace(m, dur=min(m.dur, n * self._ed.timeline.frame), conform={"n": n})
-                    except Exception:      # noqa: BLE001
-                        self._log.exception("프레임 정리 길이 계산 실패: %s", p)
-                new.append(m)
-            except (ValueError, OSError) as e:
-                errors.append(str(e))
+            todo.append(p)
+        frame = self._ed.timeline.frame
+        if len(todo) > 1:
+            self._notify({"type": "status", "text": f"영상 {len(todo)}개를 살펴보는 중…"})
+
+        def one(p):
+            m = mediamod.probe(p, fps)
+            if prep.needs_conform(m) and fps == (24, 1):
+                # 30fps 등: 24fps로 정리한 사본과 같은 길이로 (끝에서 1프레임 어긋나지 않게)
+                from . import seamwork
+                try:
+                    n = seamwork.conform_frames(m.path)
+                    m = replace(m, dur=min(m.dur, n * frame), conform={"n": n})
+                except Exception:      # noqa: BLE001
+                    self._log.exception("프레임 정리 길이 계산 실패: %s", p)
+            return m
+        t0 = time.time()
+        if len(todo) > 1:                 # 여러 개는 나란히 검사 (순서는 그대로)
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(min(4, len(todo))) as ex:
+                futs = [ex.submit(one, p) for p in todo]
+            results = []
+            for f in futs:
+                try:
+                    results.append(f.result())
+                except (ValueError, OSError) as e:
+                    errors.append(str(e))
+            new = results
+        else:
+            for p in todo:
+                try:
+                    new.append(one(p))
+                except (ValueError, OSError) as e:
+                    errors.append(str(e))
+        if todo:
+            self._log.info("미디어 검사 %d개 %.1f초", len(todo), time.time() - t0)
         if new:
             with self._lock:
                 proj = self._ed.project
@@ -496,7 +529,7 @@ class Api:
             first = not self._gap
             self._gap = g
             if first and wait:
-                self._schedule_reload()          # 무음·빈자리 파일이 생겼으니 재생 목록을 다시 (재생 중에 막지 않게 뒤에서 만든 경우)
+                self._schedule_reload(bg=True)   # 무음·빈자리 파일이 생겼으니 재생 목록을 다시 (재생 중에 막지 않게 뒤에서 만든 경우)
 
     def _on_view_event(self, e):
         if e.get("type") == "pos":
@@ -504,17 +537,38 @@ class Api:
         elif e.get("type") == "play":
             self.playing = e["playing"]
             (self._q.hold if self.playing else self._q.release)("heavy")
+            if not self.playing and self._reload_deferred:
+                self._schedule_reload(0.05)          # 재생하는 동안 미뤄 둔 화면 바꾸기
         self._notify(e)
 
-    def _schedule_reload(self, delay=0.15):
-        """편집이 몰아칠 때 매번 다시 넣지 않도록 잠깐 모았다가 한 번에."""
-        if self._reload_timer:
-            self._reload_timer.cancel()
-        self._reload_timer = threading.Timer(delay, self._reload)
-        self._reload_timer.daemon = True
-        self._reload_timer.start()
+    def _schedule_reload(self, delay=0.15, bg=False):
+        """편집이 몰아칠 때 매번 다시 넣지 않도록 잠깐 모았다가 한 번에.
+        bg: 뒤 작업(사본·섞은 소리·처리 화면)이 끝나서 다시 넣는 것 — 1초씩 모으되 처음 요청에서 2.5초는 넘기지 않는다."""
+        with self._reload_lock:
+            now = time.time()
+            if bg:
+                if self._reload_first is None:
+                    self._reload_first = now
+                delay = min(max(delay, BG_RELOAD), max(0.0, self._reload_first + BG_RELOAD_MAX - now))
+                if self._reload_timer and not self._reload_bg:
+                    return                       # 편집 때문에 곧 다시 넣을 참이면 그대로 둔다
+            else:
+                self._reload_bg = False
+            if self._reload_timer:
+                self._reload_timer.cancel()
+            self._reload_bg = bg and (self._reload_bg or not self._reload_timer)
+            run_bg = self._reload_bg
 
-    def _reload(self):
+            def go():
+                with self._reload_lock:
+                    self._reload_timer, self._reload_first = None, None
+                    self._reload_bg = False
+                self._reload(bg=run_bg)
+            self._reload_timer = threading.Timer(max(0.0, delay), go)
+            self._reload_timer.daemon = True
+            self._reload_timer.start()
+
+    def _reload(self, bg=False):
         """지금 타임라인을 재생 화면에 넣는다. 사본·섞은 소리가 준비된 만큼 쓰고, 모자란 것은 뒤에서 만든다."""
         try:
             if not self._gap:
@@ -545,9 +599,20 @@ class Api:
             key = (video, audio)
             if key == self._last_load:
                 return
-            last, self._last_load = self._last_load, key
-            if last and last[0] == video and self._viewer.set_audio(audio):
-                return                  # 소리만 달라짐: 화면은 그대로 두고 소리만 바꾼다 (깜박임 없음)
+            last = self._last_load
+            if last and last[0] == video:
+                if self._viewer.set_audio(audio):
+                    self._last_load, self._loaded_tl = key, tl
+                    return              # 소리만 달라짐: 화면은 그대로 두고 소리만 바꾼다 (깜박임 없음)
+            elif bg and self.playing and last and tl is self._loaded_tl:
+                # 재생 중에 뒤 작업이 끝나 화면 파일만 바뀜 (타임라인은 그대로): 화면을 다시 넣으면 끊기므로
+                # 멈출 때 바꾼다. 소리만은 지금 바꿔 둔다 (같은 타임라인이라 자리는 같음)
+                if last[1] != audio and self._viewer.set_audio(audio):
+                    self._last_load = (last[0], audio)
+                self._reload_deferred = True
+                return
+            self._last_load, self._loaded_tl = key, tl
+            self._reload_deferred = False
             self._viewer.frame = tl.frame
             self._viewer.load(tl.end, video, audio, keep=min(self.pos, tl.end))
         except Exception as e:      # noqa: BLE001  재생 문제로 편집이 막히지 않게
@@ -744,7 +809,7 @@ class Api:
                     else:
                         self._seams.busy = None
                         self._seams.note.clear()
-                self._schedule_reload(0.3)
+                self._schedule_reload(0.3, bg=True)
         if what == "error":
             self._log.warning("준비 작업 실패 %s %s: %s", job.kind, job.label, job.error)
             if job.kind == "proxy":
@@ -757,7 +822,7 @@ class Api:
                 self._waves[sig] = prep.wave_b64(data)
                 self._notify({"type": "waves"})
             else:
-                self._schedule_reload(0.6)
+                self._schedule_reload(0.6, bg=True)
         if what in ("add", "done", "error", "cancel"):
             self._push_jobs()
 

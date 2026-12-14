@@ -34,10 +34,8 @@ def _gray(ff, path, t0, n):
 
 
 def _quiet():
-    import sys
-    if sys.platform == "win32":
-        return {"creationflags": 0x08000000}
-    return {}
+    from nfcore.proc import KW
+    return KW
 
 
 def motion(frames):

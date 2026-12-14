@@ -23,7 +23,7 @@ from nfcore.time import TPS
 
 from .media import tools
 
-NOWIN = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
+from nfcore.proc import KW as NOWIN    # 창 없이, 뒤 작업이면 낮은 우선순위로
 CHUNK = 10 * TPS
 PROXY_H = 1080
 PROXY_VER = 1

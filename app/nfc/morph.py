@@ -18,6 +18,15 @@ from .flowutil import flow, gray_norm, resize_flow, warp
 
 SIZE = (960, 540)
 
+
+def _flags():
+    try:
+        from nfcore.proc import flags
+        return flags()
+    except ImportError:
+        return 0x08000000 if os.name == "nt" else 0
+
+
 _rife = {"exe": None, "model": None, "gpu": "0", "env": None}
 
 
@@ -51,7 +60,7 @@ def _between_rife(a, b, mix):
         r = subprocess.run([_rife["exe"], "-0", pa, "-1", pb, "-o", po, "-m", _rife["model"],
                             "-s", f"{mix:.6f}", "-g", _rife["gpu"]],
                            capture_output=True, env=env,
-                           creationflags=0x08000000 if os.name == "nt" else 0)
+                           creationflags=_flags())
         out = None
         if r.returncode == 0 and os.path.isfile(po):
             out = cv2.imdecode(np.fromfile(po, np.uint8), cv2.IMREAD_COLOR)

@@ -31,6 +31,7 @@ FPS = 24
 FRAME = TPS // FPS
 _lock = threading.RLock()
 _cad = {}
+_cad_locks = {}
 
 DEFAULT_OPTS = {"color": True, "align": True, "morph": True, "sharp": True, "speed": True, "blend": "auto"}
 METHOD_NAMES = {"auto": "자동", "morph": "모핑", "dissolve": "디졸브", "cut": "바로 붙이기", "overlap": "멈춘 구간 겹치기",
@@ -67,8 +68,14 @@ def cadence_of(path):
     """24fps로 되돌리는 계획 (영상마다 한 번만 검사)."""
     from nfc import cadence, io as nio
     with _lock:
+        if path in _cad:
+            return _cad[path]
+        one = _cad_locks.setdefault(path, threading.Lock())
+    with one:                                # 영상마다 따로 (여러 개를 함께 불러올 때 나란히 검사)
         if path not in _cad:
-            _cad[path] = cadence.analyze(path, nio.probe(path))
+            r = cadence.analyze(path, nio.probe(path))
+            with _lock:
+                _cad[path] = r
         return _cad[path]
 
 

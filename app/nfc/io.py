@@ -17,8 +17,17 @@ FFPROBE = "ffprobe"
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0   # 윈도우에서 검은 창이 뜨지 않게
 
 
+def _flags():
+    """편집기 안에서는 뒤 작업이면 낮은 우선순위로 (엔진만 따로 쓸 때는 창만 숨김)."""
+    try:
+        from nfcore.proc import flags
+        return flags()
+    except ImportError:
+        return _NO_WINDOW
+
+
 def run(cmd, **kw):
-    return subprocess.run(cmd, creationflags=_NO_WINDOW, **kw)
+    return subprocess.run(cmd, creationflags=_flags(), **kw)
 
 
 def set_tools(ffmpeg, ffprobe):
@@ -150,7 +159,7 @@ class FrameSource:
             [FFMPEG, "-v", "error"] + pre + ["-i", self.path, "-vf", vf, "-fps_mode", "passthrough",
              "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
             stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            creationflags=_NO_WINDOW)
+            creationflags=_flags())
         self._next = start
 
     def get(self, n):
@@ -230,7 +239,7 @@ class Writer:
              "-s", f"{w}x{h}", "-r", f"{fps.numerator}/{fps.denominator}", "-i", "-",
              "-vf", f"scale=flags={SWS_OUT}:sws_dither=none,format=yuv420p"]
             + quality_args(ref_bitrate, color) + [path],
-            stdin=subprocess.PIPE, creationflags=_NO_WINDOW)
+            stdin=subprocess.PIPE, creationflags=_flags())
         self.count = 0
 
     def write(self, frame):
