@@ -246,6 +246,13 @@ function nfcInspector(body) {
       : "후보를 찾고 잇는 방법을 시험하는 중입니다… (끝나면 여기에 방법별 순위가 나옵니다)"}</div>`;
     body.innerHTML = h; return;
   }
+  if (cur && cur.live) {
+    const lb = d.label;
+    h += `<h4>이음매 느낌 기록</h4><div class="nfcLabel">
+      <button class="mini${lb === "good" ? " on" : ""}" data-nfc="label" data-a="good">자연스러움</button>
+      <button class="mini${lb === "bad" ? " on" : ""}" data-nfc="label" data-a="bad">어색함</button>
+      <span class="mute">${lb ? "기록했습니다" : "재생해 보고 눌러 주세요 — 점수 기준을 맞추는 데 씁니다 (내 PC에만 저장)"}</span></div>`;
+  }
   h += stillHtml(d);
   const ms = d.methods || [];
   h += `<h4>잇는 방법 (모두 시험해 매끄러운 순)</h4><div class="nfcList">` + ms.map((m, i) => {
@@ -253,7 +260,7 @@ function nfcInspector(body) {
     return `<button class="nfcm${on ? " on" : ""}" data-nfc="method" data-m="${m.key}" data-pick="${m.pick == null ? "" : m.pick}" data-vi="${m.vi ?? ""}">
       <span class="t">${i === 0 ? '<span class="rec">추천</span>' : `${i + 1}.`} ${esc(m.label || NFC_METHOD[m.key] || m.key)}${on ? " · 지금" : ""}<span class="sc">${m.pinned ? "서로 다른 숏" : m.score != null ? "점수 " + m.score.toFixed(2) : ""}</span></span>
       <span class="w">${esc(m.why)}</span></button>`;
-  }).join("") + `</div><div class="note">점수는 이어 본 화면에서 툭 튐·물컹함·움직임 끊김·겹쳐 흐려짐·밝기 튐을 잰 값입니다 (낮을수록 매끄러움).</div>`;
+  }).join("") + `</div><div class="note">점수는 이어 본 화면에서 이음매가 바뀌는 부분의 툭 튐·물컹함·움직임 끊김·겹쳐 흐려짐·밝기 튐을, 그 영상의 평소 모습과 견준 값입니다 (낮을수록 매끄러움). 점수 차이가 작으면 화면을 덜 건드리는 바로 붙이기를 먼저 둡니다 (디졸브 +0.3, 모핑 +0.4로 견줌).</div>`;
   const o = (cur && cur.opts) || {};
   if (cur && ["morph", "dissolve", "cut", "overlap"].includes(cur.method)) {
     const ck = (k, label, dflt = true) => `<label><input type="checkbox" data-o="${k}" ${o[k] ?? dflt ? "checked" : ""}> ${label}</label>`;
@@ -340,6 +347,11 @@ function nfcClick(b) {
   }
   if (act === "reanalyze") return api.seam_reanalyze(k.left, k.right).then(done);
   if (act === "still") return stillAct(k.left, k.right, b.dataset.side, b.dataset.act);
+  if (act === "label") return api.seam_label(k.left, k.right, b.dataset.a).then(r => {
+    if (!r.ok) return toast(r.error, { err: true });
+    status(b.dataset.a === "good" ? "자연스러움으로 기록했습니다" : "어색함으로 기록했습니다");
+    loadNfc();
+  });
   if (act === "bypass") return api.set_bypass(!S.v.bypass).then(r => { apply(r); status(S.v.bypass ? "처리 전 모습입니다 (이음매 처리·색감 맞춤 꺼짐)" : "처리한 모습으로 돌아왔습니다"); });
 }
 function rangeMuted(t0, t1, onlyIds) {

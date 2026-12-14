@@ -945,6 +945,11 @@ class Api:
         return self._changed(r)
 
     @safe
+    def seam_label(self, left, right, answer):
+        """지금 이음매 느낌 기록: answer = good(자연스러움) · bad(어색함)."""
+        return {"ok": True, **self._seams.label(left, right, answer)}
+
+    @safe
     def seam_still(self, left, right, side, act):
         """정지 구간: act = cut(줄이기) · force(소리가 있어도) · keep(그대로 두기) · undo(되돌리기)."""
         r = self._seams.still_act(left, right, side, act)

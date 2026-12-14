@@ -316,6 +316,33 @@ class OpsTest(unittest.TestCase):
         segs = resolve.video_segments(tl3, sigs, cached=lambda k: k in have, prev=prev)
         self.assertFalse(any(g.kind == "cache" and g.ref == k1 for g in segs))
 
+    def test_seam_score(self):
+        """점수: 이어진 화면은 0에 가깝고, 두 화면이 겹쳐 비친 디졸브는 벌점. 순위는 거의 같으면 바로 붙이기가 먼저."""
+        import numpy as np
+        import cv2
+        from nfcedit import seamscore as sc
+        from nfcedit.seams import SeamDesk
+        rng = np.random.default_rng(3)
+        base = cv2.GaussianBlur(rng.integers(0, 255, (270, 480)).astype(np.float32), (0, 0), 1.5) * 2 - 128
+
+        def at(x):
+            m = np.float32([[1, 0, x], [0, 1, 0]])
+            return np.clip(cv2.warpAffine(base, m, (480, 270), borderMode=cv2.BORDER_WRAP) + rng.normal(0, 1, base.shape), 0, 255).astype(np.uint8)
+        cut = [at(2.0 * i) for i in range(60)]
+        s_cut = sc.score(cut, 30, 30)
+        ghost = list(cut)
+        for k, i in enumerate(range(30, 36)):        # 겹쳐 비침: 6장 동안 12px 어긋난 두 장을 섞음
+            w = (k + 1) / 7
+            ghost[i] = cv2.addWeighted(at(2.0 * i), 1 - w, at(2.0 * i + 12), w, 0)
+        s_gh = sc.score(ghost, 30, 36)
+        self.assertLess(s_cut["total"], 0.3)
+        self.assertGreater(s_gh["blur"], 0.5)
+        mk = lambda key, t, r=0: {"key": key, "pick": 0, "rank": r, "label": key, "opts": {}, "where": "", "score": {"total": t}}
+        rk = SeamDesk._ranking([mk("morph", 0.20), mk("dissolve", 0.22), mk("cut", 0.35)])
+        self.assertEqual(rk[0]["key"], "cut")             # 거의 같으면 화면을 덜 건드리는 쪽
+        rk = SeamDesk._ranking([mk("morph", 0.20), mk("cut", 1.5)])
+        self.assertEqual(rk[0]["key"], "morph")           # 바로 붙이기가 확실히 나쁘면 그대로 모핑
+
     def test_fallback_audio(self):
         """섞은 소리가 준비되기 전 소리: 소리 없는 클립·무음 표시 자리는 무음으로 채워 뒤 클립 소리가 앞당겨지지 않는다."""
         ed = editor(2)

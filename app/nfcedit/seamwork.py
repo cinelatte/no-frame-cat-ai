@@ -549,7 +549,10 @@ def variants(result, top=2):
     for r, i in enumerate(cuts):
         c = cands[i]
         where = f"앞 끝 {c['cut_a_sec']}초·뒤 앞 {c['cut_b_sec']}초 자름"
+        far = c.get("grade") == "어긋남 큼"      # 모양 차이가 크면 모핑·디졸브는 물컹하게 섞일 뿐이라 시험하지 않는다
         for key, o in (("morph", {"blend": "morph"}), ("dissolve", {"blend": "dissolve"}), ("cut", {"morph": False})):
+            if far and key != "cut":
+                continue
             out.append({"key": key, "pick": i, "opts": o, "rank": r,
                         "label": f"{VARIANT_NAMES[key]} · 후보 {r + 1}", "where": where})
     for i, c in enumerate(cands):

@@ -20,7 +20,11 @@ from . import prep
 from . import seamwork as sw
 from . import stillcut
 
-SEAM_VER = 2
+SEAM_VER = 3            # 3: 점수 기준 다시 맞춤 (이음매가 바뀌는 곳만 재기, 겹쳐 흐려짐, 처리가 적은 방법 먼저)
+# 점수가 거의 같으면 화면을 덜 건드리는 방법을 먼저: 디졸브·모핑은 이만큼 더한 것처럼 견준다
+# (사용자 판단: 깔끔하게 이을 수 있으면 모핑·디졸브로 물컹하게 잇지 않는다)
+PRIOR = {"dissolve": 0.3, "morph": 0.4, "overlap": 0.2}
+METHOD_ORDER = {"cut": 0, "hardcut": 1, "plain": 2, "overlap": 3, "dissolve": 4, "morph": 5}
 STILL_VER = 2
 STILL_METHODS = ("hardcut", "plain")   # 끊어 잇는 자리에서만 정지 구간 줄이기를 제안한다
 
@@ -44,6 +48,7 @@ class SeamDesk:
         self.stills = {}         # 정지 찾기 열쇠 → {"a": 앞 끝 정지, "b": 뒤 시작 정지} (없으면 None)
         self.still_wait = set()
         self._tell_seen = set()
+        self.labels = {}         # 이음매 자리·적용 상태 → 이번에 남긴 느낌 (good/bad)
         self.tag_info = {}       # 클립 쪽 자리 열쇠 → 찾은 정지 (다른 쪽을 줄여 다시 찾는 동안에도 답을 기록하게)
         self._answers = None     # 알린 것·답한 것 (cache/seam/still_answers.json)
         self.ok = sw.ready()
@@ -263,7 +268,8 @@ class SeamDesk:
         hard = bool((kind or {}).get("hardcut"))
         order = sorted(range(len(variants)), key=lambda i: (
             0 if hard and variants[i]["key"] == "hardcut" else 1,
-            round(variants[i]["score"]["total"] / 0.15), i))
+            round((variants[i]["score"]["total"] + PRIOR.get(variants[i]["key"], 0.0)) / 0.15),
+            variants[i].get("rank", 0), METHOD_ORDER.get(variants[i]["key"], 9), i))
         out = []
         for r, i in enumerate(order):
             v = variants[i]
@@ -512,8 +518,46 @@ class SeamDesk:
             return out
         out["methods"] = res["methods"]
         out["kind"] = res["kind"]
+        if s and s.kind == "nfc":
+            out["label"] = self.labels.get(self._label_key(s))
         out["cands"] = [dict(c, i=i) for i, c in enumerate(res["cands"])][:8]
         return out
+
+    @staticmethod
+    def _label_key(s):
+        return (s.left, s.right, s.p.get("method"), s.p.get("vi"), s.p.get("a_end"), s.p.get("b_start"))
+
+    def label(self, left, right, answer):
+        """지금 적용된 이음매가 자연스러운지(good)·어색한지(bad) 사용자 판단을 남긴다 → 자료 폴더/labels/seam.jsonl.
+        다음에 점수 기준을 다시 맞출 때 정답 있는 예로 쓴다 (방법별 점수도 함께 남김)."""
+        if answer not in ("good", "bad"):
+            raise ValueError("알 수 없는 답입니다")
+        api = self.api
+        with api._lock:
+            tl, by = api._ed.project.timeline, api._ed.project.media_by_id()
+            (_, a), (_, b) = tl.find(left), tl.find(right)
+            s = self.seam_of(tl, a, b)
+            if not s or s.kind != "nfc":
+                raise ValueError("이음매 처리가 적용된 자리에서만 기록할 수 있습니다")
+            ar, br = self.orig(tl, a, b)
+            res = self.load_res(self.akey(by, a.media, ar, b.media, br)) or {}
+            ma, mb = by.get(a.media), by.get(b.media)
+            row = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "kind": "seam", "answer": answer, "ver": SEAM_VER,
+                   "files": [ma and os.path.basename(ma.path), mb and os.path.basename(mb.path)],
+                   "sigs": [ma and ma.sig, mb and mb.sig], "orig": [list(ar), list(br)],
+                   "method": s.p.get("method"), "vi": s.p.get("vi"), "pick": s.p.get("pick"), "opts": s.p.get("opts"),
+                   "a_end": s.p.get("a_end"), "b_start": s.p.get("b_start"), "pre": s.pre, "post": s.post,
+                   "live": resolve.nfc_live(s, a, b), "hardcut": bool((res.get("kind") or {}).get("hardcut")),
+                   "methods": [{k: m.get(k) for k in ("vi", "key", "pick", "label", "score", "desc", "best")}
+                               for m in res.get("methods") or []]}
+            key = self._label_key(s)
+        d = os.path.join(api._data, "labels")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "seam.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        self.labels[key] = answer
+        api._log.info("이음매 느낌 기록 %s: %s (%s)", (left, right), answer, row["method"])
+        return {"label": answer}
 
     def choose(self, left, right, method, pick=None, opts=None, vi=None):
         """다른 방법·후보·옵션으로 바꾼다. 미리 시험해 둔 방법(vi)은 바로, 옵션을 바꾼 것은 계산한 뒤 적용."""

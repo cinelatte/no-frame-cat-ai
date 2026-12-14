@@ -66,7 +66,7 @@ def _base(vals):
     return med, max(mad, 1e-6)
 
 
-def score(frames, z0, z1, base_pad=8):
+def score_v1(frames, z0, z1, base_pad=8):
     """frames: 이음매 앞뒤가 들어 있는 작은 회색 그림들 (타임라인 순서).
     z0..z1: 이음매 처리로 바뀌는 구간(프레임 번호, z1 미포함). 컷만 했으면 z0 == z1 == 컷 자리.
     재는 곳: [z0 - base_pad, z1 + base_pad). 평소 모습: 그 밖의 앞뒤."""
@@ -100,6 +100,69 @@ def score(frames, z0, z1, base_pad=8):
         add("tone", i, max(0.0, abs(fs[i]["bright"] - fs[i - 1]["bright"]) - (db[0] + 3 * db[1])) / 4.0)
         if i >= 2:
             add("jerk", i, max(0.0, acc[i - 2] - (ba[0] + 3 * ba[1])) / mv)
+    total = sum(WEIGHTS[k] * pen[k] for k in pen)
+    return {"total": round(total, 3), **{k: round(v, 3) for k, v in pen.items()},
+            "worst": {k: v[1] for k, v in worst.items() if v[1] >= 0}}
+
+
+CORE_PRE = 4        # 재는 곳: 처리 구간 시작 4장 앞부터
+CORE_POST = 20      # 처리 구간 시작 뒤 20장(+4)까지 — 그 뒤는 속도 맞춤·색감만 이어지는 원래 영상이라 재지 않는다
+GHOST_W = 4.0       # 겹쳐 흐려짐 벌점 크기
+VALLEY = 6          # 앞뒤 몇 장 안에서 가장 선명한 장과 견줄지
+
+
+def _thr(vals, k=3.0, q=97):
+    """평소 값의 위 끝: 가운데값 + k×흩어짐과 97% 지점 중 큰 쪽 (원래 영상이 흔들려도 그만큼은 벌점이 아님)."""
+    med, mad = _base(vals)
+    return med, max(med + k * mad, float(np.percentile(np.asarray(vals, np.float64), q)) if len(vals) else med)
+
+
+def score(frames, z0, z1, base_pad=8):
+    """frames: 이음매 앞뒤가 들어 있는 작은 회색 그림들 (타임라인 순서).
+    z0..z1: 이음매 처리로 바뀌는 구간(프레임 번호, z1 미포함). 컷만 했으면 z0 == z1 == 컷 자리.
+    재는 곳은 이음매가 실제로 바뀌는 부분(처리 구간 시작 앞 4장 ~ 뒤 24장)뿐이고, 평소 모습은 그 밖의 앞뒤에서 잰다.
+    → 뒤 영상이 원래 흔들리는 것은 평소 모습에 들어가 벌점이 되지 않는다.
+    겹쳐 흐려짐: 앞뒤 가까운 장들보다 갑자기 덜 선명한 장(두 화면이 겹쳐 비침)을, 평소에 그런 정도와 견준다."""
+    n = len(frames)
+    c0 = max(1, z0 - CORE_PRE)
+    c1 = min(n - 1, min(max(z1, z0), z0 + CORE_POST) + 4)
+    ps = [pair_stats(frames[i - 1], frames[i]) for i in range(1, n)]     # ps[i-1]: i-1 → i
+    fs = [frame_stats(g) for g in frames]
+    inside = set(range(c0, c1 + 1))
+    outside = [i for i in range(1, n) if i not in inside] or list(range(1, n))
+    br = {k: _thr([ps[i - 1][k] for i in outside]) for k in ("resid", "wob", "move")}
+    db = _thr([abs(fs[i]["bright"] - fs[i - 1]["bright"]) for i in outside])
+    acc = [np.hypot(ps[i]["gx"] - ps[i - 1]["gx"], ps[i]["gy"] - ps[i - 1]["gy"]) for i in range(1, len(ps))]
+    acc_out = [acc[i - 2] for i in range(2, n) if i not in inside and i - 1 not in inside] or acc
+    ba = _thr(acc_out)
+    sharp = np.array([f["sharp"] for f in fs])
+
+    def valley(i):
+        lo, hi = sharp[max(0, i - VALLEY):i], sharp[i + 1:i + 1 + VALLEY]
+        if not len(lo) or not len(hi):
+            return 0.0
+        ref = min(lo.max(), hi.max())
+        return max(0.0, 1.0 - sharp[i] / max(ref, 1e-6))
+    vd = {i: valley(i) for i in range(n)}
+    v_out = [vd[i] for i in range(n) if i not in inside] or list(vd.values())
+    v_thr = max(0.12, float(np.percentile(v_out, 90)) + 0.05)
+    mv = max(br["move"][0], 0.5)
+    pen = {k: 0.0 for k in WEIGHTS}
+    worst = {k: (0.0, -1) for k in WEIGHTS}
+
+    def add(k, i, v):
+        if v > 0:
+            pen[k] += v
+            if v > worst[k][0]:
+                worst[k] = (v, i)
+    for i in range(c0, c1 + 1):
+        p = ps[i - 1]
+        add("pop", i, max(0.0, p["resid"] - br["resid"][1]) / max(br["resid"][0], 1.0))
+        add("wobble", i, max(0.0, p["wob"] - br["wob"][1]) / mv)
+        add("blur", i, GHOST_W * max(0.0, vd[i] - v_thr))
+        add("tone", i, max(0.0, abs(fs[i]["bright"] - fs[i - 1]["bright"]) - db[1]) / 4.0)
+        if i >= 2:
+            add("jerk", i, max(0.0, acc[i - 2] - ba[1]) / mv)
     total = sum(WEIGHTS[k] * pen[k] for k in pen)
     return {"total": round(total, 3), **{k: round(v, 3) for k, v in pen.items()},
             "worst": {k: v[1] for k, v in worst.items() if v[1] >= 0}}

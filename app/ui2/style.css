@@ -312,3 +312,7 @@ body.scrubbing, body.scrubbing * { cursor: grabbing !important; }
 .warn { color: #f4a259; }
 button.on { border-color: #2ec4b6; }
 .nfcm .sc { float: right; font-weight: 400; font-size: 11px; color: var(--mute); margin-left: 8px; }
+
+.nfcLabel { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 4px 0 8px; }
+.nfcLabel .mini { margin-left: 0; }
+.nfcLabel .mini.on { background: var(--accent, #e0533d); color: #fff; }
