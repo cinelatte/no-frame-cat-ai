@@ -43,6 +43,7 @@ class SeamDesk:
         self._toast_timer = None
         self.stills = {}         # 정지 찾기 열쇠 → {"a": 앞 끝 정지, "b": 뒤 시작 정지} (없으면 None)
         self.still_wait = set()
+        self._tell_seen = set()
         self.tag_info = {}       # 클립 쪽 자리 열쇠 → 찾은 정지 (다른 쪽을 줄여 다시 찾는 동안에도 답을 기록하게)
         self._answers = None     # 알린 것·답한 것 (cache/seam/still_answers.json)
         self.ok = sw.ready()
@@ -604,8 +605,9 @@ class SeamDesk:
                 aud = (mx.path, (x.src_in + x.dur) / TPS, my.path, y.src_in / TPS, mx.sig, my.sig)
         key = cache_key("still", STILL_VER, stillcut.G_STILL, stillcut.REL, stillcut.REL_HOLD, by[a.media].sig, a.src_in + a.dur, a.dur,
                         by[b.media].sig, b.src_in, b.dur, list(aud[1::2]) if aud else None)
-        tags = {"a": cache_key("stillA", by[a.media].sig, a.src_in + a.dur, a.dur, aud and aud[1]),
-                "b": cache_key("stillB", by[b.media].sig, b.src_in, b.dur, aud and aud[3])}
+        # 알림·답은 타임라인의 그 클립 자리마다 (같은 영상을 새로 불러오거나 새 프로젝트에서 이으면 다시 묻는다)
+        tags = {"a": cache_key("stillA", a.id, by[a.media].sig, a.src_in + a.dur, a.dur, aud and aud[1]),
+                "b": cache_key("stillB", b.id, by[b.media].sig, b.src_in, b.dur, aud and aud[3])}
         return {"key": key, "tags": tags, "va": va, "vb": vb, "aud": aud, "a_end": (a.src_in + a.dur) / TPS, "a_len": a.dur / TPS,
                 "b_start": b.src_in / TPS, "b_len": b.dur / TPS}
 
@@ -664,10 +666,14 @@ class SeamDesk:
             if not ctx:
                 continue
             key = ctx["key"]
-            if key in self.stills or key in self.still_wait or self.fails.get(key, 0) >= 2:
+            if key in self.stills or os.path.exists(self._still_path(key)):
+                seen = (ctx["tags"]["a"], ctx["tags"]["b"])
+                if seen not in self._tell_seen:          # 전에 찾아 둔 결과여도 이 클립 자리에 아직 안 알렸으면 알린다
+                    self._tell_seen.add(seen)
+                    self.still_info(tl, by, a, b)
+                    self._tell((a.id, b.id), key)
                 continue
-            if os.path.exists(self._still_path(key)):
-                self.still_info(tl, by, a, b)
+            if key in self.still_wait or self.fails.get(key, 0) >= 2:
                 continue
             self.still_wait.add(key)
             pair = (a.id, b.id)
@@ -700,10 +706,15 @@ class SeamDesk:
                 json.dump(r["still"], f)
         except OSError:
             pass
-        found = {k: v for k, v in r["still"].items() if v}
-        self.api._log.info("정지 구간 %s: %s", r["pair"], found or "없음")
+        self.api._log.info("정지 구간 %s: %s", r["pair"], {k: v for k, v in r["still"].items() if v} or "없음")
+        self._tell(r["pair"], key)
+
+    def _tell(self, pair, key):
+        """찾은 정지를 알린다: 확실한 앞 끝 정지는 제안, 그 밖은 줄일지 묻기 (타임라인의 클립 자리마다 한 번)."""
+        found = {k: v for k, v in (self.stills.get(key) or {}).items() if v}
         if not found:
             return
+        r = {"pair": pair}
         api = self.api
         with api._lock:
             tl, by = api._ed.project.timeline, api._ed.project.media_by_id()
