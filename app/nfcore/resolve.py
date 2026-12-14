@@ -346,6 +346,50 @@ def audio_layout(tl):
     return out
 
 
+def fallback_audio(tl, has_audio=lambda media_id: True):
+    """섞은 소리가 준비되기 전에 틀 소리 배치: [(소재 id 또는 None(무음), 소재 시작, 길이)]가 0부터 끝까지 빈틈없이.
+    기본 소리 트랙만 (여러 트랙을 섞는 일은 섞은 소리가 한다). 소리가 없는 소재·빈 곳·무음 표시는 None.
+    재생기에 영상 속 소리를 맡기면 소리 트랙이 없는 영상을 건너뛰어 뒤 영상 소리가 앞당겨지므로 이 배치를 따로 준다."""
+    base = next((t.id for t in tl.tracks if t.kind == "audio"), None)
+    rows, t = [], 0
+
+    def add(m, src, dur):
+        if dur <= 0:
+            return
+        last = rows[-1] if rows else None
+        if last and last[0] is None and m is None:
+            rows[-1] = (None, 0, last[2] + dur)
+        elif last and m is not None and last[0] == m and last[1] + last[2] == src:
+            rows[-1] = (m, last[1], last[2] + dur)
+        else:
+            rows.append((m, src if m is not None else 0, dur))
+    for seg in sorted((x for x in audio_layout(tl) if x.track == base), key=lambda x: x.start):
+        if seg.start + seg.dur <= t:
+            continue
+        cut = max(0, t - seg.start)                      # 겹치면 앞 조각을 그대로 두고 뒤 조각은 이어지는 부분만
+        start, src, dur = seg.start + cut, seg.src_in + cut, seg.dur - cut
+        add(None, 0, start - t)
+        if not has_audio(seg.media):
+            add(None, 0, dur)
+        else:
+            mutes = []
+            for k, v in seg.fx:
+                if k == "mute":
+                    mutes += json.loads(v).get("ranges", [])
+            pos = src
+            for r0, r1 in sorted(mutes):
+                r0, r1 = max(r0, pos), min(r1, src + dur)
+                if r0 >= r1:
+                    continue
+                add(seg.media, pos, r0 - pos)
+                add(None, 0, r1 - r0)
+                pos = r1
+            add(seg.media, pos, src + dur - pos)
+        t = start + dur
+    add(None, 0, tl.end - t)
+    return rows
+
+
 def changed_ranges(old, new):
     """두 소리 배치에서 달라진 시간 구간만. 미리 듣기 소리는 이 구간만 다시 섞는다."""
     diff = set(old) ^ set(new)

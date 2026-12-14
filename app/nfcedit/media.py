@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import subprocess
+import threading
 import sys
 from fractions import Fraction
 
@@ -127,19 +128,33 @@ def image_preview(path, cache_dir, sig, size=1600):
         return "data:image/png;base64," + base64.b64encode(f.read()).decode()
 
 
-def black_clip(cache_dir, fps):
-    """빈자리에 틀 검은 화면 (10분짜리). 화면에서 늘려 보이므로 작게 만들어 금방 끝난다."""
+_BLACK_LOCK = threading.Lock()
+
+
+def black_clip(cache_dir, fps, wait=True):
+    """빈자리에 틀 검은 화면 (10분짜리, 무음 소리 포함). 화면에서 늘려 보이므로 작게 만들어 금방 끝난다.
+    한 번에 하나만 만들고, 다 만든 뒤에만 보이게 한다. wait=False면 다른 곳에서 만드는 중일 때 기다리지 않고 None."""
     size = (128, 72)
     out = os.path.join(cache_dir, f"black2_{fps[0]}_{fps[1]}.mp4")
-    if not os.path.exists(out):
+    if os.path.exists(out):
+        return out
+    if not _BLACK_LOCK.acquire(blocking=wait):
+        return None
+    try:
+        if os.path.exists(out):
+            return out
         os.makedirs(cache_dir, exist_ok=True)
+        part = out + ".part.mp4"
         ffmpeg, _ = tools()
         subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
                         f"color=c=black:s={size[0]}x{size[1]}:r={fps[0]}/{fps[1]}:d=600",
                         "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "600", "-shortest",
                         "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage", "-g", str(2 * fps[0] // fps[1]),
-                        "-c:a", "aac", "-b:a", "32k", out], capture_output=True, **_NOWIN)
-    return out
+                        "-c:a", "aac", "-b:a", "32k", part], capture_output=True, **_NOWIN)
+        os.replace(part, out)      # 다 만든 뒤에만 보이게 (만드는 중인 파일을 재생기가 열지 않게)
+        return out
+    finally:
+        _BLACK_LOCK.release()
 
 
 def _beside(src, suffix, ext):

@@ -487,11 +487,16 @@ class Api:
         self._viewer = viewer
         self._schedule_reload(0)
 
-    def _prepare_black(self):
+    def _prepare_black(self, wait=True):
         try:
-            self._gap = mediamod.black_clip(self._cache, self._ed.timeline.fps)
+            g = mediamod.black_clip(self._cache, self._ed.timeline.fps, wait)
         except OSError:
-            pass
+            return
+        if g:
+            first = not self._gap
+            self._gap = g
+            if first and wait:
+                self._schedule_reload()          # 무음·빈자리 파일이 생겼으니 재생 목록을 다시 (재생 중에 막지 않게 뒤에서 만든 경우)
 
     def _on_view_event(self, e):
         if e.get("type") == "pos":
@@ -513,7 +518,7 @@ class Api:
         """지금 타임라인을 재생 화면에 넣는다. 사본·섞은 소리가 준비된 만큼 쓰고, 모자란 것은 뒤에서 만든다."""
         try:
             if not self._gap:
-                self._prepare_black()
+                self._prepare_black(wait=False)   # 다른 곳에서 만드는 중이면 기다리지 않는다 (다 되면 다시 넣음)
             p = self._ed.project
             tl, by = p.timeline, p.media_by_id()
             sigs = {m.id: m.sig for m in p.media}
@@ -628,16 +633,41 @@ class Api:
     def _audio_edl(self, tl, by, sigs):
         """섞은 소리 조각이 모두 준비됐으면 그 목록, 아니면 None (영상에 든 원래 소리로 재생)."""
         lay = resolve.audio_layout(tl)
-        if not lay or not tl.end:
+        if not tl.end:
             return None
+        if not lay:
+            return self._fallback_audio(tl, by)      # 소리 클립이 없으면 무음 (영상 속 소리가 새어 나오지 않게)
         parts = []
         for _, t0, n in prep.chunks(tl.end):
             segs = prep.chunk_segs(lay, t0, n)
             path = prep.chunk_path(self._cache, prep.chunk_key(segs, t0, n, sigs))
             if not os.path.exists(path):
-                return None
+                return self._fallback_audio(tl, by)
             parts.append((path, n))
         return prep.audio_edl(parts)
+
+    def _fallback_audio(self, tl, by):
+        """섞은 소리를 만드는 동안 틀 소리: 원본 소리를 타임라인 자리 그대로, 소리 없는 클립·빈 곳은 무음.
+        (영상 속 소리에 맡기면 소리 트랙이 없는 클립을 건너뛰어 뒤 클립 대사가 앞당겨 나온다)"""
+        gap = getattr(self, "_gap", None)
+        if not gap or not os.path.exists(gap):
+            return None
+        rows = resolve.fallback_audio(tl, lambda mid: bool(by.get(mid) and by[mid].audio and os.path.exists(by[mid].path)))
+        if not rows:
+            return None
+
+        def q(p):
+            return f"%{len(p.encode('utf-8'))}%{p}"
+        lines = ["# mpv EDL v0"]
+        for mid, src, dur in rows:
+            if mid is None:
+                while dur > 0:                          # 무음은 검은 화면 파일(10분)의 소리를 잘라 쓴다
+                    n = min(dur, 590 * TPS)
+                    lines.append(f"{q(gap)},0,{n / TPS:.6f}")
+                    dur -= n
+            else:
+                lines.append(f"{q(by[mid].path)},{src / TPS:.6f},{dur / TPS:.6f}")
+        return "\n".join(lines) + "\n"
 
     def _queue_prep(self, p):
         """모자란 준비물을 대기열에 넣는다. 재생 위치에 가까운 소리 조각부터."""

@@ -316,6 +316,18 @@ class OpsTest(unittest.TestCase):
         segs = resolve.video_segments(tl3, sigs, cached=lambda k: k in have, prev=prev)
         self.assertFalse(any(g.kind == "cache" and g.ref == k1 for g in segs))
 
+    def test_fallback_audio(self):
+        """섞은 소리가 준비되기 전 소리: 소리 없는 클립·무음 표시 자리는 무음으로 채워 뒤 클립 소리가 앞당겨지지 않는다."""
+        ed = editor(2)
+        tl = ed.timeline
+        rows = resolve.fallback_audio(tl, lambda m: m != "m1")
+        self.assertEqual(rows, [(None, 0, 120 * F), ("m2", 0, 120 * F)])
+        self.assertEqual(sum(r[2] for r in rows), tl.end)
+        tl2 = ops.silence(tl, 130 * F, 140 * F)
+        rows = resolve.fallback_audio(tl2)
+        self.assertEqual(rows, [("m1", 0, 120 * F), ("m2", 0, 10 * F), (None, 0, 10 * F), ("m2", 20 * F, 100 * F)])
+        self.assertEqual(sum(r[2] for r in rows), tl2.end)
+
     def test_still_detect(self):
         """정지 찾기: 움직이다 멈춘 끝·멈췄다 움직이는 시작만 찾고, 원래 느린 장면은 멈춤으로 보지 않는다."""
         import numpy as np
