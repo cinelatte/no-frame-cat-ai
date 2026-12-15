@@ -16,6 +16,7 @@ rm -rf "$S/app/lib/"*.dist-info "$W"
 cp -r "$ROOT/app/nfc" "$ROOT/app/nfcore" "$ROOT/app/nfcedit" "$ROOT/app/ui2" "$ROOT/app/run_editor.py" "$S/app/"
 cp -r "$ROOT/app/ui/fonts" "$S/app/ui/"
 [ -d "$ROOT/app/assets/icon" ] && mkdir -p "$S/app/assets" && cp -r "$ROOT/app/assets/icon" "$S/app/assets/"
+mkdir -p "$S/app/assets" && cp -r "$ROOT/app/assets/faces" "$S/app/assets/"
 cp "$HERE/편집 미리보기 시작.bat" "$HERE/읽어보기.txt" "$S/"
 find "$S" -name __pycache__ -type d -prune -exec rm -rf {} +
 mkdir -p "$ROOT/dist"

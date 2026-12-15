@@ -18,9 +18,9 @@ from nfcore.time import TPS
 
 from . import prep
 from . import seamwork as sw
-from . import stillcut
+from . import faces, seamfit, stillcut
 
-SEAM_VER = 3            # 3: 점수 기준 다시 맞춤 (이음매가 바뀌는 곳만 재기, 겹쳐 흐려짐, 처리가 적은 방법 먼저)
+SEAM_VER = 4            # 4: 이어진 시점 찾기·고정 보정·자체 검사 (3: 점수 기준 다시 맞춤)
 # 점수가 거의 같으면 화면을 덜 건드리는 방법을 먼저: 디졸브·모핑은 이만큼 더한 것처럼 견준다
 # (사용자 판단: 깔끔하게 이을 수 있으면 모핑·디졸브로 물컹하게 잇지 않는다)
 PRIOR = {"dissolve": 0.3, "morph": 0.4, "overlap": 0.2}
@@ -42,6 +42,7 @@ class SeamDesk:
         self.fails = {}          # 열쇠 → 실패 횟수 (같은 것을 계속 다시 하지 않게)
         self.note = {}           # (left, right) → 화면에 띄울 짧은 상태
         self.errors = {}         # (left, right) → 분석하지 못한 까닭
+        self.fail_note = {}      # (left, right) → 자동으로 적용하지 않은 까닭과 방법
         self.busy_pair = None
         self.toasts = []
         self._toast_timer = None
@@ -177,6 +178,9 @@ class SeamDesk:
                 t1 = time.time()
                 data = {"cands": res["cands"], "kind": res["kind"], "n": res["n"],
                         "raw": [sw._clean(c) for c in sj._raw]}
+                ctx.progress(0.2, "이어진 시점 찾는 중")
+                self._sync(sj, data)
+                sj._raw = data["raw"]
                 data["variants"] = self._trials(sj, data, ar, br, ctx)
                 data["methods"] = self._ranking(data["variants"], res["kind"])
                 os.makedirs(os.path.dirname(self.res_path(key)), exist_ok=True)
@@ -188,12 +192,20 @@ class SeamDesk:
                 log.info("이음매 분석 %s: 후보 %s · %.1f초 + 시험 %.1f초 (RIFE %s)", pair,
                          [(c["kind"], c.get("a"), c.get("b"), c.get("grade")) for c in res["cands"]],
                          t1 - t0, time.time() - t1, self.rife)
+                for pk, v in (data.get("sync") or {}).items():
+                    log.info("  이어진 시점 후보%s: %s", pk, v)
                 for m in data["methods"]:
-                    log.info("  %s %s 점수 %.2f (%s)", "추천" if m.get("best") else "    ", m["label"], m["score"], m["desc"])
-                dec = None
+                    log.info("  %s %s 점수 %.2f (%s)%s", "추천" if m.get("best") else "    ", m["label"], m["score"], m["desc"],
+                             f" · 검사 {m['check']['ratio']}{'' if m['check']['pass'] else ' 통과 못 함'}" if m.get("check") else "")
+                dec, fail = None, None
                 if auto:
-                    dec = data["variants"][data["methods"][0]["vi"]]["dec"]
-                return {"pair": pair, "key": key, "dec": dec, "auto": auto, "ranges": (ar, br)}
+                    top = data["methods"][0]
+                    if top.get("ok"):
+                        dec = data["variants"][top["vi"]]["dec"]
+                    else:
+                        fail = self._fail_text(data)
+                        log.info("  자동 적용 안 함: %s", fail)
+                return {"pair": pair, "key": key, "dec": dec, "auto": auto, "ranges": (ar, br), "fail": fail}
             finally:
                 sj.close()
         self.api._q.add("seam", run, lane="seam", prio=9, key="seam-" + key, label="이음매 분석")
@@ -208,16 +220,73 @@ class SeamDesk:
             return (out, sj.decide(sw.hardcut_cand(sj), {"color": False})) if full else out
         if m["key"] == "hardcut":
             cand = sw.hardcut_cand(sj) if cand.get("kind") != "hardcut" else cand
-        dec = sj.decide(cand, m.get("opts") or {})
-        g = sj.b_grade(dec)
-        grade = {"gk": sw.save_obj(self.root, g.grade), "base": g.base, "b": g.b} if g else None
-        p = {"method": m["key"], "pick": m.get("pick"), "opts": dec["opts"], "cand": sw._clean(cand),
-             "orig": ar + br, "ramp": dec["ramp"]}
-        out = {"method": m["key"], "a_end": dec["a_end"], "b_start": dec["b_start"], "pre": dec["pre"],
-               "post": dec["post"], "grade": grade, "p": p, "info": dec["info"]}
+        fit = self._fit_of(data, m) if m["key"] in ("morph", "dissolve", "cut") else None
+        dec = sj.decide(cand, m.get("opts") or {}, fit=fit)
+        out = self._storable(sj, m, dec, cand, ar, br)
         if full:
             return out, dec
         return out
+
+    def _sync(self, sj, data):
+        """자를 지점 후보마다: 뒤 영상 자를 자리가 앞 영상 몇 번과 같은 순간인지(되감김·건너뜀) + 고정 보정.
+        같은 순간에서 자르는 후보가 없으면 '이어진 시점' 후보를 더한다."""
+        from . import seamfit as sf
+        data["fits"], data["sync"] = {}, {}
+        cuts = [i for i, c in enumerate(data["cands"]) if c["kind"] == "cut"][:2]
+        best = None
+        for i in cuts:
+            c = data["raw"][i]
+            a, b = int(c["a"]), int(c["b"])
+            fb = sj.B.get(b)
+            try:
+                loc = sf.locate(sj.get_a, a, sj.A.last, fb)
+            except Exception as e:      # noqa: BLE001  찾지 못하면 이 후보는 전처럼
+                self.api._log.warning("이어진 시점 찾기 실패 후보%d: %s", i, e)
+                continue
+            rep = loc["clear"] and abs(loc["delta"]) >= sf.REPEAT_MIN
+            data["sync"][str(i)] = dict(loc, repeat=rep)
+            if not rep:
+                data["fits"][str(i)] = sf.estimate(sj.get_a(a), fb)
+            if loc["clear"] and loc["delta"] != 0 and (best is None or loc["d"] < best[2]):
+                best = (loc["at"], b, loc["d"], i)
+        if best is None:
+            return
+        at, b, _, i = best
+        if any(int(c.get("a", -9)) == at and int(c.get("b", -9)) == b for c in data["raw"]):
+            return
+        fit = sf.estimate(sj.get_a(at), sj.B.get(b))
+        last = sj.A.last
+        c = dict(data["raw"][i], a=at, b=b, sync=True, cut_a_sec=round((last - at) / sw.FPS, 2),
+                 cut_b_sec=round((b + 1) / sw.FPS, 2))
+        data["raw"].append(c)
+        data["cands"].append({k: c[k] for k in ("kind", "a", "b", "score", "grade", "cut_a_sec", "cut_b_sec", "sync")
+                              if k in c})
+        k = len(data["raw"]) - 1
+        data["fits"][str(k)] = fit
+        data["sync"][str(k)] = {"at": at, "delta": 0, "clear": True, "repeat": False, "from": i}
+
+    @staticmethod
+    def _fit_of(data, m):
+        pk = m.get("pick")
+        return (data.get("fits") or {}).get(str(pk)) if pk is not None else None
+
+    @staticmethod
+    def _fail_text(data):
+        """자동으로 적용하지 않을 때 알릴 이유와 방법."""
+        vs = data.get("variants") or []
+        meth = data.get("methods") or []
+        top = vs[meth[0]["vi"]] if meth else None
+        why = ""
+        if top and top.get("check"):
+            why = f"가장 나은 방법({top['label']})도 컷 순간 화면 변화가 평소 움직임의 {top['check']['ratio']:.1f}배입니다"
+        reps = [v for v in (data.get("sync") or {}).values() if v.get("repeat")]
+        if reps:
+            r = reps[0]
+            how = (f"뒤 영상이 앞 영상 {r['at'] / sw.FPS:.1f}초 장면부터 이어져 있습니다. 그 자리에서 자르거나, "
+                   "앞 영상 마지막 장면에서 이어 다시 생성하면 깔끔하게 이어집니다")
+        else:
+            how = "뒤 영상을 앞 영상 마지막 장면에서 이어 다시 생성하거나, 이음매 패널에서 방법을 직접 고를 수 있습니다"
+        return (why + ". " if why else "") + how
 
     def _trials(self, sj, data, ar, br, ctx):
         """잇기 방법을 하나씩 시험으로 이어 보고 매끄러움 점수를 잰다. 각 방법의 적용 값도 미리 만들어 둔다.
@@ -234,30 +303,63 @@ class SeamDesk:
                     if v["pick"] not in fams:
                         sj.forget()
                         fams.clear()
-                        fams[v["pick"]] = sj.decide_family(data["raw"][v["pick"]])
+                        fams[v["pick"]] = sj.decide_family(data["raw"][v["pick"]], fit=self._fit_of(data, v))
                     full = fams[v["pick"]][v["key"]]
                     dec = self._storable(sj, v, full, data["raw"][v["pick"]], ar, br)
                 else:
                     dec, full = self._decide(sj, data, v, ar, br, full=True)
                 plain = v["key"] == "plain"
                 fr, z0, z1 = sj.timeline_frames(full, pad=24, method=method, plain=plain)
-                score = sc.score([sc.small(f) for f in fr], z0, z1)
+                sm = [sc.small(f) for f in fr]
+                score = sc.score(sm, z0, z1)
+                chk = sc.check(sm, z0, z1)
+                if v["key"] in ("morph", "overlap"):          # 새로 만든 프레임: 얼굴 번짐·떨림
+                    fc = faces.zone_check(sm, z0, z1)
+                    if fc:
+                        chk["face"] = fc
             except Exception as e:      # noqa: BLE001  한 방법이 안 되면 그 방법만 뺀다
                 self.api._log.warning("이음매 방법 시험 실패 %s: %s", v["label"], e)
                 continue
             dec["p"]["vi"] = len(out)
             dec["info"]["score"] = score["total"]
-            out.append(dict(v, dec=dec, score=score))
+            dec["info"]["check"] = chk
+            out.append(dict(v, dec=dec, score=score, check=chk))
         sj.forget()
+        self._face_rule(out)
         return out
+
+    @staticmethod
+    def _face_rule(out):
+        """새로 만든 프레임의 얼굴 검사는 같은 자리 바로 붙이기(실제 프레임만)와 견준다 — 원래 영상의 움직임·흐림을
+        새로 만든 프레임 탓으로 보지 않게. 같은 자리 바로 붙이기가 없으면(겹치기 등) 크게 틀릴 때만."""
+        base = {v.get("pick"): (v.get("check") or {}).get("face") for v in out if v["key"] == "cut"}
+        for v in out:
+            f = (v.get("check") or {}).get("face")
+            if not f:
+                continue
+            b = base.get(v.get("pick"))
+            if b:
+                bad = f["smear"] < 0.75 * b["smear"] or f["shake"] > b["shake"] + 1
+            else:
+                bad = f["smear"] < 0.5 or f["shake"] >= 3
+            f["pass"] = not bad
+            if bad:
+                v["check"]["pass"] = False
+                v["check"]["why"] = "얼굴 번짐·떨림"
 
     def _storable(self, sj, m, dec, cand, ar, br):
         g = sj.b_grade(dec)
         grade = {"gk": sw.save_obj(self.root, g.grade), "base": g.base, "b": g.b} if g else None
+        fit = dec.get("fit")
         p = {"method": m["key"], "pick": m.get("pick"), "opts": dec["opts"], "cand": sw._clean(cand),
              "orig": ar + br, "ramp": dec["ramp"]}
+        if fit:
+            p["fit"] = fit
+        info = dict(dec["info"])
+        if fit:
+            info["fit"] = fit
         return {"method": m["key"], "a_end": dec["a_end"], "b_start": dec["b_start"], "pre": dec["pre"],
-                "post": dec["post"], "grade": grade, "p": p, "info": dec["info"]}
+                "post": dec["post"], "grade": grade, "fit": fit, "p": p, "info": info}
 
     @staticmethod
     def _ranking(variants, kind=None):
@@ -266,8 +368,12 @@ class SeamDesk:
         — 점수는 화면이 이어지는지를 재므로, 끊는 게 맞는 자리에서는 하드컷이 낮게 나온다."""
         from . import seamscore as sc
         hard = bool((kind or {}).get("hardcut"))
+
+        def ok(v):        # 자체 검사 통과 (일부러 끊는 하드컷 자리는 검사하지 않음)
+            return (hard and v["key"] == "hardcut") or (v.get("check") or {}).get("pass", True)
         order = sorted(range(len(variants)), key=lambda i: (
             0 if hard and variants[i]["key"] == "hardcut" else 1,
+            0 if ok(variants[i]) else 1,
             round((variants[i]["score"]["total"] + PRIOR.get(variants[i]["key"], 0.0)) / 0.15),
             variants[i].get("rank", 0), METHOD_ORDER.get(variants[i]["key"], 9), i))
         out = []
@@ -277,9 +383,12 @@ class SeamDesk:
             why = f"{v['where']} · {desc}"
             if hard and v["key"] == "hardcut":
                 why = "서로 다른 숏이라 끊어 잇고 색감만 맞춥니다 (이어지는 화면이 아니므로 점수보다 앞에 둠)"
+            if v.get("check") and not ok(v):
+                why += (" · 새로 만든 프레임에서 얼굴이 번지거나 떨림 (검사 통과 못 함)" if v["check"].get("why")
+                        else f" · 컷 변화 평소의 {v['check']['ratio']:.1f}배 (검사 통과 못 함)")
             out.append({"vi": i, "key": v["key"], "pick": v.get("pick"), "opts": v["opts"], "label": v["label"],
                         "score": v["score"]["total"], "desc": desc, "why": why, "best": r == 0,
-                        "pinned": hard and v["key"] == "hardcut"})
+                        "pinned": hard and v["key"] == "hardcut", "check": v.get("check"), "ok": ok(v)})
         return out
 
     # ── 작업이 끝났을 때 (작업 일꾼 스레드에서 불림) ─────────
@@ -299,6 +408,10 @@ class SeamDesk:
         else:
             self.busy = None
             self.note.pop(pair, None)
+            if r.get("fail"):
+                self.fail_note[pair] = r["fail"]
+                self.api._notify({"type": "seam_fail", "left": pair[0], "right": pair[1],
+                                  "text": "깔끔하게 이어지는 방법을 찾지 못해 자동으로 적용하지 않았습니다. " + r["fail"]})
         self.api._notify({"type": "seams"})
 
     def on_error(self, job):
@@ -341,7 +454,7 @@ class SeamDesk:
             try:
                 tl2 = ops.set_nfc_seam(tl, pair[0], pair[1], dec["a_end"], dec["b_start"], pre=dec["pre"],
                                        post=dec["post"], p=dec["p"], info=dec["info"], grade=dec["grade"],
-                                       media_dur=api._ed.media_dur())
+                                       media_dur=api._ed.media_dur(), fit=dec.get("fit"))
             except ops.EditError as e:
                 self.busy = None
                 self.note.pop(pair, None)
@@ -394,7 +507,7 @@ class SeamDesk:
                             self._render_zone(ctx, s, a, b, by, zout)))
         for c in (a, b):                       # 클립 전체 색감 맞춤
             k = resolve.fx_key(sigs.get(c.media, c.media), c.fx)
-            if k and any(x.kind in ("grade", "color_match") and x.on for x in c.fx):
+            if k and any(x.kind in ("grade", "color_match", "fit") and x.on for x in c.fx):
                 fout = prep.render_path(self.root, k)
                 if not os.path.exists(fout):
                     out.append(("색감 화면", lambda ctx, c=c, fout=fout:
@@ -414,7 +527,7 @@ class SeamDesk:
             try:
                 api._ed.do("set_nfc_seam", left=a.id, right=b.id, a_end=dec["a_end"], b_start=dec["b_start"],
                            pre=dec["pre"], post=dec["post"], p=dec["p"], info=dec["info"], grade=dec["grade"],
-                           media_dur=api._ed.media_dur())
+                           media_dur=api._ed.media_dur(), fit=dec.get("fit"))
             except ops.EditError as e:
                 api._log.warning("이음매 적용 실패 %s: %s", pair, e)
                 api._notify({"type": "error", "text": f"이음매를 적용하지 못했습니다: {e}"})
@@ -440,6 +553,9 @@ class SeamDesk:
             parts.append(f"뒤 영상 앞 {-cb}프레임 늘림")
         txt = " · ".join(parts) + (" 잘림" if (ca > 0 or cb > 0) else "")
         extra = []
+        if dec.get("fit"):
+            from . import seamfit
+            extra.append("뒤 영상 " + seamfit.describe(dec["fit"]) + " 맞춤")
         if dec.get("grade"):
             extra.append("색감 맞춤")
         if dec["p"].get("ramp"):
@@ -505,9 +621,11 @@ class SeamDesk:
                    "info": s.info, "live": resolve.nfc_live(s, a, b), "pre": s.pre, "post": s.post,
                    "cut_a": (ar[1] - s.p.get("a_end", ar[1])) // sw.FRAME,
                    "cut_b": (s.p.get("b_start", br[0]) - br[0]) // sw.FRAME,
-                   "grade": any(x.kind == "grade" and x.on for x in b.fx)}
+                   "grade": any(x.kind == "grade" and x.on for x in b.fx),
+                   "fit": next((seamfit.describe(x.p) for x in b.fx if x.kind == "fit" and x.on), "")}
         out = {"left": left, "right": right, "names": [os.path.basename(by[a.media].path), os.path.basename(by[b.media].path)],
-               "current": cur, "rife": self.rife, "busy": (left, right) in self.note}
+               "current": cur, "rife": self.rife, "busy": (left, right) in self.note,
+               "fail": self.fail_note.get((left, right), "")}
         if s and self.still_ok(s, a, b):
             out["still"] = {"found": self.still_info(tl, by, a, b, s), "done": s.p.get("still") or {},
                             "checking": self.still_info(tl, by, a, b, s) is None, "keep": stillcut.KEEP}
@@ -860,8 +978,9 @@ class SeamDesk:
             pp = {k: v for k, v in s.p.items() if k not in ("still", "a_end", "b_start")}
             if done:
                 pp["still"] = done
+            ffx = next((x for x in b.fx if x.id == ops.SEAM_FIT), None)
             dec = {"method": s.p.get("method"), "a_end": a_end, "b_start": b_start, "pre": s.pre, "post": s.post,
-                   "p": pp, "info": dict(s.info), "grade": grade}
+                   "p": pp, "info": dict(s.info), "grade": grade, "fit": dict(ffx.p) if ffx else None}
             ranges = self.orig(tl, a, b)
         where = "앞 영상 끝" if side == "a" else "뒤 영상 시작"
         msg = (f"{where} 정지 {abs(n) / 24:.1f}초 줄임" if n > 0 else f"{where} 정지 구간 되돌림")
@@ -902,7 +1021,7 @@ class SeamDesk:
                 if c.kind != "media" or c.media not in by or by[c.media].kind != "video":
                     continue
                 k = resolve.fx_key(sigs.get(c.media, c.media), c.fx)
-                if not k or k in done or not any(x.kind in ("grade", "color_match") and x.on for x in c.fx):
+                if not k or k in done or not any(x.kind in ("grade", "color_match", "fit") and x.on for x in c.fx):
                     continue
                 done.add(k)
                 out = prep.render_path(self.root, k)
@@ -924,7 +1043,7 @@ class SeamDesk:
             opts = dict(s.p.get("opts") or {})
             if not s.p.get("ramp"):
                 opts["speed"] = False
-            dec = sj.decide(s.p["cand"], opts)
+            dec = sj.decide(s.p["cand"], opts, fit=s.p.get("fit"))
             if (dec["a_end"], dec["b_start"], dec["pre"], dec["post"]) != (s.p["a_end"], s.p["b_start"], s.pre, s.post):
                 self.api._log.warning("이음매 다시 계산한 자리가 다름 %s %s", s.id,
                                       (dec["a_end"], dec["b_start"], dec["pre"], dec["post"]))
@@ -968,7 +1087,7 @@ class SeamDesk:
         o = s.p["orig"]
         sj = sw.SeamJob(by[a.media].path, o[:2], by[clip.media].path, o[2:], a_fx=sw.fx_chain(self.root, a.fx))
         try:
-            dec = sj.decide(s.p["cand"], s.p.get("opts") or {})
+            dec = sj.decide(s.p["cand"], s.p.get("opts") or {}, fit=s.p.get("fit"))
             g = sj.b_grade(dec)
             if g is None:
                 raise RuntimeError("색감 맞춤을 다시 계산하지 못했습니다")

@@ -23,6 +23,7 @@ import pickle
 import subprocess
 import threading
 
+import cv2
 import numpy as np
 
 from nfcore.time import TPS
@@ -79,6 +80,7 @@ def cadence_of(path):
         return _cad[path]
 
 
+
 def conform_frames(path):
     """24fps로 정리했을 때의 프레임 수 (엔진과 같은 계산)."""
     return len(cadence_of(path)["map"])
@@ -99,6 +101,7 @@ class SeamJob:
         self.a_fx = a_fx            # 앞 클립에 이미 걸린 효과 (앞 이음매의 색감 맞춤 등): f(frame, 소재 번호)
         self.A, self.B = self.job.sources
         self.media_n = (self.job.retimed[0].n, self.job.retimed[1].n)
+        self.fit = None             # 뒤 클립 전체 고정 보정 (seamfit.estimate 결과), 없으면 None
 
     def close(self):
         for S in self.job.sources:
@@ -114,6 +117,21 @@ class SeamJob:
         f = self.A.get(n)
         return self.a_fx(f, self.A.real(n)) if self.a_fx else f
 
+    def get_b(self, n):
+        """뒤 영상 프레임 (고정 보정이 있으면 건 모습 — 클립 전체에 같은 보정이 걸리므로 계산도 그 모습으로)."""
+        f = self.B.get(n)
+        if self.fit:
+            from . import seamfit
+            f = seamfit.apply(f, self.fit["m"])
+        return f
+
+    def set_fit(self, fit, o):
+        """고정 보정을 쓰면 엔진의 '서서히 풀어 주는 위치 맞춤'은 끈다 (물컹하게 돌아오지 않게)."""
+        self.fit = fit or None
+        if self.fit:
+            o["align"] = False
+        return o
+
     # ── 1. 후보 ──
     def analyze(self, cancel=None):
         cands = self.job.analyze(cancel=cancel)[0]
@@ -127,10 +145,12 @@ class SeamJob:
     def plan(self, cand, opts=None, method="opencv"):
         o = dict(DEFAULT_OPTS)
         o.update(opts or {})
+        if self.fit:
+            o["align"] = False
         self.job._set_method(method)
-        return self.job._make(0, cand, o, self.get_a, self.B.get, method)
+        return self.job._make(0, cand, o, self.get_a, self.get_b, method)
 
-    def decide(self, cand, opts=None, method="opencv"):
+    def decide(self, cand, opts=None, method="opencv", fit=None):
         """고른 후보로 계획을 세우고 타임라인에 적용할 값.
 
         a_end, b_start: 앞 클립 끝·뒤 클립 시작의 소재 시간(틱)
@@ -139,15 +159,19 @@ class SeamJob:
         """
         o = dict(DEFAULT_OPTS)
         o.update(opts or {})
-        return self._finish(self.plan(cand, o, method), cand, o, method)
+        self.set_fit(fit, o)
+        d = self._finish(self.plan(cand, o, method), cand, o, method)
+        d["fit"] = self.fit
+        return d
 
-    def decide_family(self, cand, opts=None, method="opencv"):
+    def decide_family(self, cand, opts=None, method="opencv", fit=None):
         """같은 자를 지점에서 모핑·디졸브·바로 붙이기 셋을 한 번의 계산으로 (decide를 셋 부른 것과 같은 결과).
         색감·위치·선명도·속도 계산은 셋이 같고 보간 구간만 다르다."""
         import copy
         o = dict(DEFAULT_OPTS)
         o.update(opts or {})
         o.update(morph=True, blend="morph")
+        self.set_fit(fit, o)
         base = self.plan(cand, o, method)
         out = {}
         fam = object()
@@ -165,6 +189,7 @@ class SeamJob:
                           "move_px", "dissolve_frames"):
                     p.info.pop(k, None)
             out[key] = self._finish(p, cand, ok, method)
+            out[key]["fit"] = self.fit
             if out[key]["plan"] is p:          # 다시 계산하지 않았으면 보정한 뒤 영상 프레임을 셋이 같이 쓴다
                 out[key]["family"] = fam
         return out
@@ -176,7 +201,7 @@ class SeamJob:
             p = self.plan(cand, o, method)
             r = None
         if p.info.get("kind") == "hardcut":
-            return {"plan": p, "opts": o, "a_end": (self.a0 + self.A.n) * FRAME, "b_start": self.b0 * FRAME,
+            return {"plan": p, "opts": o, "a_end": (self.a0 + self.A.n) * FRAME, "b_start": self.b0 * FRAME, "fit": None,
                     "pre": 0, "post": 0, "a_pos": [], "b_pos": [], "ramp": None, "info": _clean(p.info)}
         a_pos, b_pos = self._zone(p, r)
         dn = (r["n"] - r["m"]) if r else 0
@@ -226,12 +251,12 @@ class SeamJob:
     # ── 3. 처리 구간 프레임 ──
     def proc(self, p, memo=None):
         if memo is None:
-            return lambda kk, n: self.get_a(n) if kk == 0 else p.correct_b(self.B.get(n), n)
+            return lambda kk, n: self.get_a(n) if kk == 0 else p.correct_b(self.get_b(n), n)
 
         def run(kk, n):
             k = (kk, n)
             if k not in memo:
-                memo[k] = self.get_a(n) if kk == 0 else p.correct_b(self.B.get(n), n)
+                memo[k] = self.get_a(n) if kk == 0 else p.correct_b(self.get_b(n), n)
             return memo[k]
         return run
 
@@ -267,7 +292,7 @@ class SeamJob:
             out += list(self.zone_frames(dec, method))
         z1 = len(out)
         for i in range(b_from + post, min(self.B.n, b_from + post + pad)):
-            f = self.B.get(i)
+            f = self.B.get(i) if plain else self.get_b(i)
             out.append(gfx(f, self.b0 + i) if gfx else f)
         return out, z0, z1
 
@@ -306,6 +331,17 @@ class GradeFx:
     def __call__(self, frame, f):
         """소재의 24fps f번 프레임에 색감 맞춤."""
         return self.grade.apply(frame, (f - self.base) - self.b)
+
+
+class FitFx:
+    """뒤 클립 전체 고정 보정 (크기·위치, 클립 내내 같음)."""
+
+    def __init__(self, m):
+        self.m = m
+
+    def __call__(self, frame, f):
+        from . import seamfit
+        return seamfit.apply(frame, self.m)
 
 
 class MatchFx:
@@ -356,6 +392,8 @@ def fx_chain(root, fx):
             if g is None:
                 raise KeyError(x.id)
             fns.append(GradeFx(g, x.p["base"], x.p["b"]))
+        elif x.kind == "fit":
+            fns.append(FitFx(x.p["m"]))
         elif x.kind == "color_match":
             cm = load_obj(root, x.p.get("ck"))
             if cm is None:
@@ -545,8 +583,11 @@ def variants(result, top=2):
     멈춘 구간 겹치기 후보, 하드컷(색감만), 그냥 붙이기."""
     cands = result["cands"]
     out = []
-    cuts = [i for i, c in enumerate(cands) if c["kind"] == "cut"][:top]
+    skip = {int(k) for k, v in (result.get("sync") or {}).items() if v.get("repeat")}
+    cuts = [i for i, c in enumerate(cands) if c["kind"] == "cut" and not c.get("sync")][:top]
     for r, i in enumerate(cuts):
+        if i in skip:                             # 컷 뒤 동작이 되감기거나 건너뛰는 후보는 시험하지 않는다
+            continue
         c = cands[i]
         where = f"앞 끝 {c['cut_a_sec']}초·뒤 앞 {c['cut_b_sec']}초 자름"
         far = c.get("grade") == "어긋남 큼"      # 모양 차이가 크면 모핑·디졸브는 물컹하게 섞일 뿐이라 시험하지 않는다
@@ -555,6 +596,10 @@ def variants(result, top=2):
                 continue
             out.append({"key": key, "pick": i, "opts": o, "rank": r,
                         "label": f"{VARIANT_NAMES[key]} · 후보 {r + 1}", "where": where})
+    for i, c in enumerate(cands):                 # 이어진 시점 후보: 바로 붙이기만. 점수가 비슷하면 엔진 후보가 먼저 (rank 2)
+        if c.get("sync"):
+            out.append({"key": "cut", "pick": i, "opts": {"morph": False}, "rank": 2,
+                        "label": "바로 붙이기 · 이어진 시점", "where": f"앞 끝 {c['cut_a_sec']}초·뒤 앞 {c['cut_b_sec']}초 자름"})
     for i, c in enumerate(cands):
         if c["kind"] == "overlap":
             out.append({"key": "overlap", "pick": i, "opts": {}, "rank": 0, "label": VARIANT_NAMES["overlap"],

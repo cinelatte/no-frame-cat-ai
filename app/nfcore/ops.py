@@ -675,6 +675,7 @@ def set_seam(tl, left, right, kind="cut", pre=0, post=0, p=None, info=None, cand
 
 AUDIO_FADE = 21_168_000   # 이음매 처리한 자리의 소리 겹쳐 잇기 길이 (0.03초, 0.1.13과 같음)
 SEAM_GRADE = "seamgrade"  # 이음매 처리가 뒤 클립에 붙이는 색감 맞춤 효과의 id
+SEAM_FIT = "seamfit"      # 이음매 처리가 뒤 클립에 붙이는 고정 보정(크기·위치) 효과의 id
 
 
 def _own_ends(tl, clip, edge):
@@ -760,16 +761,19 @@ def _audio_pair(tl, left, right):
 
 
 def set_nfc_seam(tl, left, right, a_end, b_start, pre=0, post=0, p=None, info=None, cands=(), pick=-1,
-                 grade=None, media_dur=None):
+                 grade=None, media_dur=None, fit=None):
     """이음매 처리(엔진)를 적용한다 — 되돌리기 한 번에 모두 풀린다.
     - 앞·뒤 클립을 고른 지점으로 다시 자르고 모든 트랙을 당기거나 민다
     - 이음매(kind='nfc')에 처리 구간(pre/post)과 설정(p)을 적는다. 'plain'(그냥 붙이기)도 고른 것으로 남긴다
     - 뒤 클립 전체 색감 맞춤 효과(grade: {'gk','base','b'})를 붙이거나 뗀다
+    - 뒤 클립 전체 고정 보정(fit: seamfit.estimate 결과)을 붙이거나 뗀다 — 색감 맞춤보다 먼저 건다
     - 연결된 소리는 이음매 자리에서 짧게 겹쳐 잇는다"""
     p = dict(p or {})
     tl = seam_retrim(tl, left, right, a_end, b_start, media_dur)
     _, b = tl.find(right)
-    fx = [x for x in b.fx if x.id != SEAM_GRADE]
+    fx = [x for x in b.fx if x.id not in (SEAM_GRADE, SEAM_FIT)]
+    if fit:
+        fx.append(Fx("fit", SEAM_FIT, p=dict(fit)))
     if grade:
         fx.append(Fx("grade", SEAM_GRADE, p=dict(grade)))
     tl = _map_clip(tl, right, lambda c: replace(c, fx=tuple(fx)))

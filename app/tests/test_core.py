@@ -343,6 +343,68 @@ class OpsTest(unittest.TestCase):
         rk = SeamDesk._ranking([mk("morph", 0.20), mk("cut", 1.5)])
         self.assertEqual(rk[0]["key"], "morph")           # 바로 붙이기가 확실히 나쁘면 그대로 모핑
 
+    def test_seam_fit(self):
+        """고정 보정: 가로·세로 크기가 다르게 찍힌 뒤 영상을 앞 영상에 맞춘다 / 같은 화면은 건드리지 않는다."""
+        import numpy as np
+        import cv2
+        from nfcedit import seamfit as sf
+        rng = np.random.default_rng(3)
+        base = cv2.GaussianBlur((rng.random((540, 960)) * 255).astype(np.uint8), (0, 0), 3)
+        a = cv2.cvtColor(cv2.normalize(base, None, 0, 255, cv2.NORM_MINMAX), cv2.COLOR_GRAY2BGR)
+        M = np.array([[1 / 1.012, 0, 6], [0, 1 / 1.03, -4]], np.float32)          # 뒤 영상: 조금 작게·옮겨 찍힘
+        b = cv2.warpAffine(a, M, (960, 540), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+        f = sf.estimate(a, b)
+        self.assertIsNotNone(f)
+        self.assertAlmostEqual(f["sy"] / f["sx"], 1.03 / 1.012, delta=0.005)     # 가로·세로 크기 차이 (가장자리 확대 포함)
+        self.assertLessEqual(f["zoom"], 1.02)
+        self.assertLess(f["after"], f["before"] * 0.5)
+        fixed = sf.apply(b, f["m"])
+        c = (slice(60, 480), slice(100, 860))
+        self.assertLess(np.abs(fixed[c].astype(float) - a[c]).mean(), np.abs(b[c].astype(float) - a[c]).mean() * 0.4)
+        self.assertIsNone(sf.estimate(a, a.copy()))
+        self.assertIn("가로", sf.describe(f))
+
+    def test_seam_locate(self):
+        """이어진 시점: 뒤 영상 첫 장이 앞 영상 몇 번과 같은 순간인지 → 되감김 장수."""
+        import numpy as np
+        import cv2
+        from nfcedit import seamfit as sf
+        rng = np.random.default_rng(5)
+        big = cv2.GaussianBlur((rng.random((700, 1400)) * 255).astype(np.uint8), (0, 0), 4)
+        big = cv2.cvtColor(cv2.normalize(big, None, 0, 255, cv2.NORM_MINMAX), cv2.COLOR_GRAY2BGR)
+        frames = [np.ascontiguousarray(big[40:310, 10 + 9 * i:490 + 9 * i]) for i in range(40)]  # 화면이 옆으로 흐름
+        loc = sf.locate(lambda i: frames[i], 39, 39, frames[20], back=30, fwd=0, step=4)
+        self.assertEqual(loc["at"], 20)
+        self.assertEqual(loc["delta"], 19)
+        self.assertTrue(loc["clear"])
+
+    def test_seam_check(self):
+        """자체 검사: 컷에서 평소 움직임보다 크게 튀면 통과 못 함."""
+        import numpy as np
+        from nfcedit import seamscore as sc
+        rng = np.random.default_rng(1)
+        img = (rng.random((270, 480)) * 255).astype(np.uint8)
+        smooth = [np.roll(img, k, axis=1) for k in range(40)]
+        self.assertTrue(sc.check(smooth, 20, 20)["pass"])
+        jump = smooth[:20] + [np.roll(x, 60, axis=0) for x in smooth[20:]]
+        self.assertFalse(sc.check(jump, 20, 20)["pass"])
+
+    def test_seam_fit_fx(self):
+        """고정 보정 효과: 뒤 클립에 색감 맞춤보다 먼저 걸리고, 처리 전 비교 때는 꺼지고, 다시 적용하면 바뀐다."""
+        ed = editor(2)
+        a, b = vclips(ed.timeline)
+        fit = {"m": [1.01, 0, -0.005, 0, 1.02, -0.01], "sx": 1.01, "sy": 1.02, "dx": 0.0, "dy": 0.0}
+        tl = ops.set_nfc_seam(ed.timeline, a.id, b.id, a.src_in + a.dur, b.src_in, p={"method": "cut"},
+                              grade={"gk": "g-x", "base": 0, "b": 0}, fit=fit)
+        b2 = tl.find(b.id)[1]
+        self.assertEqual([x.kind for x in b2.fx], ["fit", "grade"])
+        k = resolve.fx_key("s2", b2.fx)
+        self.assertIsNotNone(k)
+        self.assertNotEqual(k, resolve.fx_key("s2", tuple(x for x in b2.fx if x.kind != "fit")))
+        self.assertIsNone(resolve.fx_key("s2", b2.fx, bypass=True))
+        tl2 = ops.set_nfc_seam(tl, a.id, b.id, a.src_in + a.dur, b.src_in, p={"method": "plain"})
+        self.assertEqual(tl2.find(b.id)[1].fx, ())
+
     def test_conform_text(self):
         """프레임 정리 결과 설명: 복사 프레임 뺌 / 한 장씩 뺌 / 24fps는 설명 없음."""
         from nfcedit import media as M

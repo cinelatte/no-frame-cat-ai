@@ -230,7 +230,7 @@ function nfcInspector(body) {
   if (cur) {
     const cuts = [cur.cut_a ? `앞 끝 ${cur.cut_a > 0 ? fr(cur.cut_a) + " 잘림" : fr(-cur.cut_a) + " 늘림"}` : "", cur.cut_b ? `뒤 앞 ${cur.cut_b > 0 ? fr(cur.cut_b) + " 잘림" : fr(-cur.cut_b) + " 늘림"}` : ""].filter(Boolean).join(" · ") || "자르지 않음";
     const i = cur.info || {};
-    const fixes = [cur.grade ? "색감" : "", i.align && i.align.applied > 0 ? "위치" : "", i.ramp ? "속도" : "", i.sharp && i.sharp.amount > 0.01 ? "선명도" : ""].filter(Boolean).join(" · ");
+    const fixes = [cur.fit ? "크기·위치 고정 (" + cur.fit + ")" : "", cur.grade ? "색감" : "", i.align && i.align.applied > 0 ? "위치" : "", i.ramp ? "속도" : "", i.sharp && i.sharp.amount > 0.01 ? "선명도" : ""].filter(Boolean).join(" · ");
     h += `<span class="k">지금</span><span class="v"><b>${esc(NFC_METHOD[cur.method] || cur.method || "")}</b>${cur.live ? "" : ' <span class="warn">(풀림)</span>'}</span>
       <span class="k">자르기</span><span class="v">${cuts}</span>
       ${cur.pre || cur.post ? `<span class="k">처리 구간</span><span class="v">컷 앞 ${secsText(cur.pre)} · 뒤 ${secsText(cur.post)}</span>` : ""}
@@ -239,6 +239,7 @@ function nfcInspector(body) {
       ${i.ramp ? `<span class="k">속도 맞춤</span><span class="v">${i.ramp.side === "in" ? "뒤 영상 앞" : "앞 영상 끝"} ${i.ramp.sec}초</span>` : ""}`;
   }
   h += `</div>`;
+  if (d.fail && !(cur && cur.method && cur.method !== "plain")) h += `<div class="note warn">${esc(d.fail)}</div>`;
   if (cur && !cur.live) h += `<div class="note">클립 가장자리를 손으로 옮겨서 이음매 처리 화면을 끄고 그 자리를 그대로 두었습니다 (색감 맞춤은 남아 있습니다).</div>
     <div class="btnCol"><button data-nfc="reanalyze">지금 자리에서 다시 분석해 정리하기</button></div>`;
   if (d.analyzing || d.busy) {
@@ -1046,6 +1047,7 @@ window.nfc = {
     else if (e.type === "toast") toast(e.text, { undo: true });
     else if (e.type === "notice") toast(e.text, { long: true });
     else if (e.type === "seam_still") stillToast(e);
+    else if (e.type === "seam_fail") toast(e.text, { buttons: [{ label: "이음매 보기", fn: () => openNfc(e.left, e.right) }] });
     else if (e.type === "seams") { api.state().then(r => { apply(r, { quiet: true }); if (S.nfcSel) loadNfc(); }); }
     else if (e.type === "engine") { S.engine = { state: e.state, detail: e.detail }; if (!S.sel.size && !S.range) renderInspector(); }
   },

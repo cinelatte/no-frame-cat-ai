@@ -17,7 +17,7 @@ from . import CORE_VERSION
 from .time import secs
 
 # 화면에 실제로 그려야만 보이는 효과 (캐시로 만들어 둔다)
-RENDER_FX = ("color_match", "punch_in", "speed", "grade")
+RENDER_FX = ("color_match", "punch_in", "speed", "grade", "fit")
 
 
 def cache_key(kind, *parts):
@@ -26,7 +26,7 @@ def cache_key(kind, *parts):
     return f"{kind}-{hashlib.sha1(raw.encode()).hexdigest()[:20]}"
 
 
-SEAM_FX = ("grade",)       # 이음매 처리가 붙이는 효과 (처리 전 비교 때 끈다)
+SEAM_FX = ("grade", "fit")  # 이음매 처리가 붙이는 효과 (처리 전 비교 때 끈다)
 
 
 def fx_key(media_sig, fx, bypass=False):

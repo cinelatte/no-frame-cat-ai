@@ -177,3 +177,25 @@ def describe(s):
     if not bad:
         return "튀는 곳 없음"
     return ", ".join(f"{REASONS[k]} {v:.1f}" for v, k in bad[:3])
+
+
+CHECK_RATIO = 2.2        # 컷(처리 구간) 변화가 그 영상 평소 움직임의 이 배를 넘으면 '눈에 띄는 이음매'
+
+
+def check(frames, z0, z1, pad=16):
+    """자체 검사: 이음매(처리 구간 포함)에서 화면이 바뀌는 크기를 양쪽 영상의 평소 움직임과 견준다.
+
+    frames: small() 회색 화면들, [z0, z1): 처리 구간 (바로 붙이기면 z0 == z1 이 컷 다음 첫 장).
+    돌려줌: {"ratio", "peak", "base", "pass"}"""
+    g = [cv2.GaussianBlur(f.astype(np.float32), (0, 0), 1.5) for f in frames]
+    h, w = g[0].shape
+    cy, cx = slice(int(h * .08), int(h * .92)), slice(int(w * .08), int(w * .92))
+    d = np.array([float(np.abs(g[i][cy, cx] - g[i + 1][cy, cx]).mean()) for i in range(len(g) - 1)])
+    s0, s1 = max(0, z0 - 1), max(z0, z1)            # d[k]: k → k+1. 컷/처리 구간을 지나는 걸음들
+    seam = d[s0:s1] if s1 > s0 else d[s0:s0 + 1]
+    before = d[max(0, s0 - pad):s0]
+    after = d[s1:s1 + pad]
+    base = max(float(np.median(before)) if len(before) else 0.0, float(np.median(after)) if len(after) else 0.0, 0.4)
+    peak = float(seam.max()) if len(seam) else 0.0
+    ratio = peak / base
+    return {"ratio": round(ratio, 2), "peak": round(peak, 2), "base": round(base, 2), "pass": bool(ratio <= CHECK_RATIO)}
