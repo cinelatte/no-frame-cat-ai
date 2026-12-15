@@ -214,3 +214,47 @@ def save_tail(path, start, seconds):
     if r.returncode or not os.path.exists(out):
         raise ValueError("끝부분 영상을 저장하지 못했습니다")
     return out
+
+
+def conform_info(plan):
+    """프레임 정리 계획 → 미디어에 남길 요약 (타임라인 길이 n과 사용자에게 보일 설명)."""
+    t = plan.get("type", "")
+    fin = plan.get("fps_in") or 0
+    info = {"n": len(plan.get("map") or ()), "type": t, "fps_in": round(float(fin), 3)}
+    if t == "dup":
+        info["dropped"] = int(plan.get("dropped") or (plan.get("n_in", 0) - info["n"]))
+    elif t == "uneven":
+        info["made"] = int(plan.get("interpolated") or 0)
+    return info
+
+
+def conform_text(c, short=False):
+    """프레임 정리 설명. c: Media.conform. 정리하지 않으면 빈 글."""
+    t = (c or {}).get("type", "")
+    f = c.get("fps_in") if c else 0
+    fs = f"{f:g}fps" if f else "24fps가 아닌"
+    if c and c.get("skipped"):              # 편집 화면이 24fps가 아니라 정리하지 않은 경우
+        if t != "dup":
+            return ""
+        return f"실제 24fps 영상 · 복사 프레임 {c.get('dropped', 0)}장 있음" if short else \
+            (f"{fs} 파일이지만 실제로는 24fps로 만든 영상입니다 (복사 프레임 {c.get('dropped', 0)}장). "
+             "편집 화면이 24fps가 아니어서 복사 프레임 때문에 끊겨 보일 수 있습니다.")
+    if t == "dup":
+        if short:
+            return f"실제 24fps 영상 · 복사 프레임 {c.get('dropped', 0)}장 뺌"
+        return (f"{fs} 파일이지만 실제로는 24fps로 만든 영상입니다. 끼어 있는 복사 프레임 {c.get('dropped', 0)}장만 빼서 "
+                "원래 24장을 그대로 씁니다 (새로 만드는 프레임 없음).")
+    if t == "drop":
+        if short:
+            return f"{fs} 영상 · 다섯 장 중 한 장을 빼서 24fps"
+        return (f"변환 흔적이 없는 {fs} 영상입니다. 다섯 장 중 한 장을, 뺀 뒤 움직임이 가장 고르게 남는 자리에서 빼서 "
+                "24fps로 맞춥니다 (새로 만드는 프레임 없음).")
+    if t == "uneven":
+        if short:
+            return f"{fs} 영상(간격 불규칙) · 24fps로 고르게"
+        return (f"프레임 간격이 고르지 않은 {fs} 영상입니다. 24fps 시간 위치에 맞추면서, 실제 프레임이 없는 자리 "
+                f"{c.get('made', 0)}장은 앞뒤 프레임 사이로 채웁니다.")
+    if t == "other":
+        return f"{fs} 영상 · 24fps 시간에 가장 가까운 프레임을 씀" if short else \
+            f"{fs} 영상입니다. 24fps 시간 위치에 가장 가까운 실제 프레임을 골라 씁니다 (새로 만드는 프레임 없음)."
+    return ""

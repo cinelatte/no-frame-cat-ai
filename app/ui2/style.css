@@ -189,6 +189,9 @@ body.scrubbing, body.scrubbing * { cursor: grabbing !important; }
 
 /* 알림 · 대화 상자 */
 #toasts { position: fixed; right: 16px; bottom: 46px; display: flex; flex-direction: column; gap: 8px; z-index: 50; align-items: flex-end; }
+#toasts { pointer-events: none; }
+#toasts > .toast { pointer-events: auto; }
+#toasts > .toast.pass { pointer-events: none; }
 .toast { display: flex; align-items: center; gap: 12px; padding: 9px 12px; border-radius: 8px; background: var(--popup); border: 1px solid var(--line2);
   box-shadow: 0 6px 20px rgba(0,0,0,.3); font-size: 12.5px; max-width: 520px; animation: tin .15s ease-out; }
 .toast.err { border-color: var(--accent); }

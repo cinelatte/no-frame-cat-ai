@@ -163,7 +163,10 @@ class Api:
             "media_rev": self.media_rev,
             "media": [{"id": m.id, "name": names[m.id], "path": m.path, "kind": m.kind, "dur": m.dur,
                        "fps": list(m.fps) if m.fps else None, "size": list(m.size) if m.size else None,
-                       "audio": m.audio, "missing": not os.path.exists(m.path)} for m in p.media],
+                       "audio": m.audio, "missing": not os.path.exists(m.path),
+                       "conform": mediamod.conform_text(m.conform) if m.kind == "video" else "",
+                       "conform_short": mediamod.conform_text(m.conform, short=True) if m.kind == "video" else ""}
+                      for m in p.media],
             "pos": self.pos, "playing": self.playing,
             "seam_badges": self._seams.badges(tl, p.media_by_id()), "bypass": self._bypass,
         }
@@ -276,12 +279,16 @@ class Api:
 
         def one(p):
             m = mediamod.probe(p, fps)
-            if prep.needs_conform(m) and fps == (24, 1):
-                # 30fps 등: 24fps로 정리한 사본과 같은 길이로 (끝에서 1프레임 어긋나지 않게)
+            if prep.needs_conform(m):
+                # 30fps 등: 실제 몇 fps로 만든 영상인지 검사. 24fps 편집 화면이면 정리한 사본과 같은 길이로
+                # (끝에서 1프레임 어긋나지 않게)
                 from . import seamwork
                 try:
-                    n = seamwork.conform_frames(m.path)
-                    m = replace(m, dur=min(m.dur, n * frame), conform={"n": n})
+                    c = mediamod.conform_info(seamwork.cadence_of(m.path))
+                    if fps == (24, 1):
+                        m = replace(m, dur=min(m.dur, c["n"] * frame), conform=c)
+                    else:
+                        m = replace(m, conform=dict(c, skipped=True))
                 except Exception:      # noqa: BLE001
                     self._log.exception("프레임 정리 길이 계산 실패: %s", p)
             return m
@@ -318,7 +325,27 @@ class Api:
             self._save_settings()
             self.media_rev += 1
             threading.Thread(target=self._make_thumbs, args=(new,), daemon=True).start()
+            self._tell_conform(new)
         return self._changed({"added": len(new), "errors": errors})
+
+    def _tell_conform(self, items):
+        """불러온 영상의 프레임 정리 결과를 알린다 (24fps가 아닌 영상만)."""
+        rows = [(os.path.basename(m.path), mediamod.conform_text(m.conform, short=True))
+                for m in items if m.kind == "video" and m.conform.get("type") not in (None, "", "24")]
+        for name, text in rows:
+            self._log.info("프레임 정리 %s: %s", name, text)
+        if not rows:
+            return
+        if self._ed.timeline.fps != (24, 1):
+            real24 = [m for m in items if m.conform.get("type") == "dup"]
+            if real24:
+                self._notify({"type": "notice", "text": f"{os.path.basename(real24[0].path)}"
+                              f"{f' 외 {len(real24) - 1}개' if len(real24) > 1 else ''}는 실제로 24fps로 만든 영상입니다. "
+                              "편집 화면이 24fps가 아니라 복사 프레임 때문에 끊겨 보일 수 있습니다 (24fps 편집 화면을 권합니다)."})
+            return
+        head = rows[0][0] + (f" 외 {len(rows) - 1}개" if len(rows) > 1 else "")
+        body = " / ".join(f"{n}: {t}" for n, t in rows[:4]) + (" …" if len(rows) > 4 else "")
+        self._notify({"type": "notice", "text": f"프레임 정리 · {body}" if len(rows) <= 4 else f"프레임 정리 · {head} — {body}"})
 
     def _make_thumbs(self, items):
         for m in items:

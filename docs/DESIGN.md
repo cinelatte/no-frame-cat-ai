@@ -529,3 +529,12 @@ NO FRAME CAT이 일반 편집 프로그램과 다른 점. 화면에서 가장 �
 - 느낌 기록: seams.label → 자료 폴더 labels/seam.jsonl (파일·지문·자리·적용 방법·방법별 점수·답).
 - 확인: lab/45 scene1·2 자동으로 바로 붙이기 후보1(앞 끝 6732600000 · 뒤 시작 29400000 — 사용자가 전에 직접 고른 것과 같음), 덜 된 화면 없음. test_seam_score.
 
+
+### 18-프레임 정리 알림 (중간본 16)
+- 확인: 실제 fps 판별과 24fps 정리는 nfc.cadence(0.1.x 엔진)에 이미 있음. scene5(30fps 파일) → "dup" 복사 30장 뺌, 남는 번호 0·2·3·4·5·7… (손으로 고른 것과 같음),
+  scene4 → "drop" 움직임 고르게 남는 자리에서 다섯 장 중 한 장. 편집 화면 기본 24fps. 비어 있던 것: 결과를 알려 주지 않음, 24fps가 아닌 편집 화면에서 경고 없음.
+- media.conform_info(plan) → Media.conform {n, type, fps_in, dropped|made}. 24fps가 아닌 편집 화면에서도 검사는 하고 {skipped: True}.
+- media.conform_text(c, short): 목록·알림(짧게)·속성 창(길게) 설명. api._tell_conform: 불러온 뒤 notify "notice" (정리 결과 한 줄, 24fps가 아니면 실제 24fps 영상만 경고). 로그 "프레임 정리 …".
+- 화면: toast {long} 10초, #toasts 자체와 알림 전용 글(.pass)은 pointer-events 없음 (타임라인 클릭·끌기를 막지 않음). 속성 창 note는 영상 트랙 클립에만.
+- 남은 것(중간본 17 이후): "uneven" 형식은 실제 프레임 없는 자리를 흐름 보간으로 채움(scene1: 80장) — 새 프레임을 만드는 처리이므로 얼굴 번짐·떨림 검사 대상.
+- 시험: test_conform_text, lab/52_conform_notice.py(24·30fps 편집 화면), lab/53_conform_ui.py(알림·목록·속성 창), lab/30_editor_ui.py 전과 같음(25 통과, 저장 단계에서 시험 설정 때문에 멈추는 것도 전과 같음).

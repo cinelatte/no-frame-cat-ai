@@ -343,6 +343,21 @@ class OpsTest(unittest.TestCase):
         rk = SeamDesk._ranking([mk("morph", 0.20), mk("cut", 1.5)])
         self.assertEqual(rk[0]["key"], "morph")           # 바로 붙이기가 확실히 나쁘면 그대로 모핑
 
+    def test_conform_text(self):
+        """프레임 정리 결과 설명: 복사 프레임 뺌 / 한 장씩 뺌 / 24fps는 설명 없음."""
+        from nfcedit import media as M
+        dup = M.conform_info({"type": "dup", "fps_in": 30.0, "n_in": 150, "map": [(j, j, 0.0) for j in range(120)],
+                              "dropped": 30})
+        self.assertEqual((dup["n"], dup["dropped"]), (120, 30))
+        self.assertIn("복사 프레임 30장", M.conform_text(dup))
+        self.assertIn("실제 24fps", M.conform_text(dup, short=True))
+        drop = M.conform_info({"type": "drop", "fps_in": 30.0, "map": [(j, j, 0.0) for j in range(120)]})
+        self.assertIn("다섯 장 중 한 장", M.conform_text(drop))
+        self.assertIn("끊겨", M.conform_text(dict(dup, skipped=True)))
+        self.assertEqual(M.conform_text(dict(drop, skipped=True)), "")
+        self.assertEqual(M.conform_text({"type": "24"}), "")
+        self.assertEqual(M.conform_text({}), "")
+
     def test_fallback_audio(self):
         """섞은 소리가 준비되기 전 소리: 소리 없는 클립·무음 표시 자리는 무음으로 채워 뒤 클립 소리가 앞당겨지지 않는다."""
         ed = editor(2)

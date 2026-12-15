@@ -123,7 +123,7 @@ function renderPool() {
   list.innerHTML = media.map(m => {
     const th = S.thumbs[m.id];
     const img = m.kind === "image";
-    const fps = img ? `이미지 ${m.size ? m.size.join("×") : ""}` : m.fps ? `${Math.round(m.fps[0] / m.fps[1] * 100) / 100}fps` : "소리";
+    const fps = img ? `이미지 ${m.size ? m.size.join("×") : ""}` : m.fps ? `${Math.round(m.fps[0] / m.fps[1] * 100) / 100}fps${m.conform_short ? ` (${m.conform_short})` : ""}` : "소리";
     const big = !img && m.size && m.size[1] >= 2000 ? "4K · " : "";
     return `<div class="mitem${S.poolSel === m.id ? " on" : ""}" draggable="true" data-mid="${m.id}" title="${esc(m.path)}\n${big}${fps}${img ? " · 처음 5초로 들어가고, 끝을 끌어 길이를 바꿉니다" : ` · ${secsText(m.dur)}`}\n누르면 고르기 (N: 재생 위치에 갈라 끼우기) · 두 번 누르면 타임라인 끝에 붙이기\n끌어다 놓기: 가까운 경계에 · Ctrl을 누른 채 놓으면 그 자리에서 갈라 끼우기">
       <div class="th" style="${th ? `background-image:url('${th}')` : ""}">${m.missing ? '<span class="warn">파일 없음</span>' : ""}<span class="badge">${img ? "이미지" : big + tc(m.dur)}</span>
@@ -859,8 +859,8 @@ function renderInspector() {
     const [tr, c] = findClip([...S.sel][0]);
     if (c) {
       const m = mediaOf(c.media);
-      const fpsNote = m && m.fps && Math.abs(m.fps[0] / m.fps[1] - v.fps[0] / v.fps[1]) > 0.01
-        ? `<div class="note">이 영상은 ${Math.round(m.fps[0] / m.fps[1] * 100) / 100}fps라서 <b>프레임 정리</b>로 ${base()}fps에 맞춘 가벼운 사본을 만들어 틉니다 (겹친 프레임은 빼고, 이음매 처리와 같은 방식).</div>` : "";
+      const fpsNote = m && m.fps && tr.kind === "video" && Math.abs(m.fps[0] / m.fps[1] - v.fps[0] / v.fps[1]) > 0.01
+        ? `<div class="note"><b>프레임 정리</b> · ${m.conform ? esc(m.conform) : `이 영상은 ${Math.round(m.fps[0] / m.fps[1] * 100) / 100}fps라서 ${base()}fps에 맞춘 가벼운 사본을 만들어 틉니다.`}</div>` : "";
       $("insTitle").textContent = tr.kind === "audio" ? "소리 클립" : tr.kind === "text" ? "자막" : isImageClip(c) ? "이미지 클립" : "영상 클립";
       body.innerHTML = `<div class="prop"><span class="k">이름</span><span class="v">${esc(c.name)}</span>
         <span class="k">트랙</span><span class="v">${esc(tr.name)}</span>
@@ -953,7 +953,7 @@ window.addEventListener("resize", () => { sendLayout(); renderRuler(); });
 // ── 알림 · 대화 상자 ──────────────────────────────────────
 function toast(text, o = {}) {
   const el = document.createElement("div");
-  el.className = "toast" + (o.err ? " err" : "");
+  el.className = "toast" + (o.err ? " err" : "") + (o.long ? " pass" : "");   // 알림만 하는 글은 클릭·끌기를 막지 않음
   if (o.tag) el.dataset.still = o.tag;
   el.innerHTML = `<span>${esc(text)}</span>`;
   if (o.undo) {
@@ -967,7 +967,7 @@ function toast(text, o = {}) {
     el.appendChild(b);
   }
   $("toasts").appendChild(el);
-  if (!o.sticky) setTimeout(() => el.remove(), o.buttons ? 12000 : o.undo ? 7000 : o.err ? 9000 : 4000);
+  if (!o.sticky) setTimeout(() => el.remove(), o.buttons ? 12000 : o.long ? 10000 : o.undo ? 7000 : o.err ? 9000 : 4000);
 }
 let statusTimer = 0;
 function status(text) {
@@ -1044,6 +1044,7 @@ window.nfc = {
     else if (e.type === "jobs") { $("jobs").textContent = e.text || ""; S.jobsBusy = !!e.busy; setLogo(); }
     else if (e.type === "status") status(e.text);
     else if (e.type === "toast") toast(e.text, { undo: true });
+    else if (e.type === "notice") toast(e.text, { long: true });
     else if (e.type === "seam_still") stillToast(e);
     else if (e.type === "seams") { api.state().then(r => { apply(r, { quiet: true }); if (S.nfcSel) loadNfc(); }); }
     else if (e.type === "engine") { S.engine = { state: e.state, detail: e.detail }; if (!S.sel.size && !S.range) renderInspector(); }
