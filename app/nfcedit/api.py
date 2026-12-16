@@ -169,6 +169,7 @@ class Api:
                       for m in p.media],
             "pos": self.pos, "playing": self.playing,
             "seam_badges": self._seams.badges(tl, p.media_by_id()), "bypass": self._bypass,
+            "seam_pending": len(self._seams.pending(tl, p.media_by_id())),
         }
 
     @safe
@@ -817,7 +818,7 @@ class Api:
                 self._seams.on_still(job, what)
             except Exception:      # noqa: BLE001
                 self._log.exception("정지 구간 알림 실패")
-        if job.kind in ("seam", "seamapply", "seamprep", "seamzone", "fxr"):
+        if job.kind in ("seam", "seamapply", "seamprep", "seamzone", "fxr", "seamkind", "seamsimple"):
             if what == "done":
                 try:
                     self._seams.on_done(job)
@@ -830,7 +831,7 @@ class Api:
                 if job.kind in ("seamzone", "fxr") and what == "error":
                     self._seams.fails[job.key] = self._seams.fails.get(job.key, 0) + 1
                     self._notify({"type": "error", "text": f"{job.label}을(를) 만들지 못했습니다. 기록 폴더의 editor.log를 봐 주세요."})
-                elif job.kind in ("seam", "seamapply", "seamprep"):
+                elif job.kind in ("seam", "seamapply", "seamprep", "seamkind", "seamsimple"):
                     if what == "error":
                         self._seams.on_error(job)
                     else:
@@ -958,8 +959,19 @@ class Api:
         self._notify({"type": "refresh"})
 
     @safe
-    def seam_detail(self, left, right):
-        return {"seam": self._seams.detail(left, right)}
+    def seam_detail(self, left, right, run=False):
+        return {"seam": self._seams.detail(left, right, run=bool(run))}
+
+    def seam_table(self):
+        """작업 전 확인표 (이음매 처리가 아직 없는 자리들)."""
+        return self._seams.table()
+
+    def seam_confirm(self, rows):
+        """확인표에서 고른 대로 작업한다. rows: [{left, right, kind: cont|shot|trans, color: bool, still: {a: cut|keep, b: ..}}]"""
+        if not isinstance(rows, list):
+            return {"error": "알 수 없는 요청입니다"}
+        r = self._seams.confirm(rows)
+        return self._changed(r)
 
     @safe
     def seam_choose(self, left, right, method, pick=None, opts=None, vi=None):

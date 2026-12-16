@@ -388,6 +388,13 @@ class OpsTest(unittest.TestCase):
         self.assertTrue(sc.check(smooth, 20, 20)["pass"])
         jump = smooth[:20] + [np.roll(x, 60, axis=0) for x in smooth[20:]]
         self.assertFalse(sc.check(jump, 20, 20)["pass"])
+        # 처리 구간이 길어도 컷 뒤 SEAM_W걸음만 이음매로 본다: 그 뒤 뒤 영상이 빨라지는 것은 탓하지 않음
+        fast = smooth[:30] + [np.roll(smooth[29], 3 * k, axis=1) for k in range(1, 30)]
+        self.assertTrue(sc.check(fast, 20, 40)["pass"])
+        # 거의 멈춘 영상: 평소 움직임이 0에 가까워도 변화 자체가 작으면 통과
+        still = [img.copy() for _ in range(40)]
+        still[21] = np.clip(img.astype(int) + 1, 0, 255).astype(np.uint8)
+        self.assertTrue(sc.check(still, 20, 20)["pass"])
 
     def test_seam_fit_fx(self):
         """고정 보정 효과: 뒤 클립에 색감 맞춤보다 먼저 걸리고, 처리 전 비교 때는 꺼지고, 다시 적용하면 바뀐다."""
@@ -404,6 +411,20 @@ class OpsTest(unittest.TestCase):
         self.assertIsNone(resolve.fx_key("s2", b2.fx, bypass=True))
         tl2 = ops.set_nfc_seam(tl, a.id, b.id, a.src_in + a.dur, b.src_in, p={"method": "plain"})
         self.assertEqual(tl2.find(b.id)[1].fx, ())
+
+    def test_seam_kind_transition(self):
+        """전환 효과: 흰 화면에서 급히 어두워지는 시작(플래시)·검은 화면으로 끝나는 페이드는 전환, 그냥 밝은 화면은 아님."""
+        import numpy as np
+        from nfcedit import seamkind as sk
+        mid = [np.full((27, 48), 60, np.uint8)] * 30
+        flash = [np.full((27, 48), v, np.uint8) for v in (230, 170, 120, 80, 62)] + mid[:25]
+        self.assertEqual(sk.transition(mid, flash)["side"], "b")
+        self.assertEqual(sk.transition(mid, flash)["what"], "흰 화면")
+        fade = mid[:25] + [np.full((27, 48), v, np.uint8) for v in (50, 35, 20, 8, 3)]
+        self.assertEqual(sk.transition(fade, mid)["what"], "검은 화면")
+        bright = [np.full((27, 48), 220, np.uint8)] * 30          # 내내 밝은 장면 (눈밭 등)은 전환이 아님
+        self.assertIsNone(sk.transition(mid, bright))
+        self.assertIsNone(sk.transition(mid, mid))
 
     def test_conform_text(self):
         """프레임 정리 결과 설명: 복사 프레임 뺌 / 한 장씩 뺌 / 24fps는 설명 없음."""

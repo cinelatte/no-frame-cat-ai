@@ -102,6 +102,7 @@ class SeamJob:
         self.A, self.B = self.job.sources
         self.media_n = (self.job.retimed[0].n, self.job.retimed[1].n)
         self.fit = None             # 뒤 클립 전체 고정 보정 (seamfit.estimate 결과), 없으면 None
+        self.base_opts = {}         # 확인표에서 고른 것 (예: 색 맞춤 안 함 → {"color": False}), 모든 방법에 먼저 건다
 
     def close(self):
         for S in self.job.sources:
@@ -144,6 +145,7 @@ class SeamJob:
     # ── 2. 계획 ──
     def plan(self, cand, opts=None, method="opencv"):
         o = dict(DEFAULT_OPTS)
+        o.update(self.base_opts)
         o.update(opts or {})
         if self.fit:
             o["align"] = False
@@ -158,6 +160,7 @@ class SeamJob:
         ramp: 속도 맞춤 {"side","n","m"} 또는 None
         """
         o = dict(DEFAULT_OPTS)
+        o.update(self.base_opts)
         o.update(opts or {})
         self.set_fit(fit, o)
         d = self._finish(self.plan(cand, o, method), cand, o, method)
@@ -169,6 +172,7 @@ class SeamJob:
         색감·위치·선명도·속도 계산은 셋이 같고 보간 구간만 다르다."""
         import copy
         o = dict(DEFAULT_OPTS)
+        o.update(self.base_opts)
         o.update(opts or {})
         o.update(morph=True, blend="morph")
         self.set_fit(fit, o)
@@ -601,6 +605,8 @@ def variants(result, top=2):
             out.append({"key": "cut", "pick": i, "opts": {"morph": False}, "rank": 2,
                         "label": "바로 붙이기 · 이어진 시점", "where": f"앞 끝 {c['cut_a_sec']}초·뒤 앞 {c['cut_b_sec']}초 자름"})
     for i, c in enumerate(cands):
+        if c["kind"] == "overlap" and result.get("keep_still"):
+            continue                     # 확인표에서 정지 구간을 '그대로'로 골랐으면 멈춘 부분을 겹쳐 줄이지 않는다
         if c["kind"] == "overlap":
             out.append({"key": "overlap", "pick": i, "opts": {}, "rank": 0, "label": VARIANT_NAMES["overlap"],
                         "where": f"{c.get('lmax_sec', 0)}초 겹침"})

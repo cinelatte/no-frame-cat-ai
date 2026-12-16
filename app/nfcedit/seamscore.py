@@ -180,22 +180,55 @@ def describe(s):
 
 
 CHECK_RATIO = 2.2        # 컷(처리 구간) 변화가 그 영상 평소 움직임의 이 배를 넘으면 '눈에 띄는 이음매'
+SEAM_W = 8               # 검사: 컷 뒤 몇 걸음까지를 이음매로 보나
+CHECK_ABS = 2.0          # 그래도 변화 자체가 이만큼 작으면 통과 (거의 멈춘 영상은 평소 움직임이 0에 가까워서)
+CUT_MIN, CUT_X = 10.0, 8.0   # 영상 안에 들어 있는 장면 전환(한 클립 안의 컷): 한 걸음 변화가 이만큼·평소의 이 배를 넘음
 
 
-def check(frames, z0, z1, pad=16):
-    """자체 검사: 이음매(처리 구간 포함)에서 화면이 바뀌는 크기를 양쪽 영상의 평소 움직임과 견준다.
-
-    frames: small() 회색 화면들, [z0, z1): 처리 구간 (바로 붙이기면 z0 == z1 이 컷 다음 첫 장).
-    돌려줌: {"ratio", "peak", "base", "pass"}"""
+def _steps(frames):
     g = [cv2.GaussianBlur(f.astype(np.float32), (0, 0), 1.5) for f in frames]
     h, w = g[0].shape
     cy, cx = slice(int(h * .08), int(h * .92)), slice(int(w * .08), int(w * .92))
-    d = np.array([float(np.abs(g[i][cy, cx] - g[i + 1][cy, cx]).mean()) for i in range(len(g) - 1)])
-    s0, s1 = max(0, z0 - 1), max(z0, z1)            # d[k]: k → k+1. 컷/처리 구간을 지나는 걸음들
+    return np.array([float(np.abs(g[i][cy, cx] - g[i + 1][cy, cx]).mean()) for i in range(len(g) - 1)])
+
+
+def trim_cuts(frames, z0, z1, d=None):
+    """이어 본 화면에 앞·뒤 영상 자체의 장면 전환(클립 안의 컷)이 있으면 그 너머는 잘라 낸다
+    (이음매와 상관없는 전환이 점수·검사에 들어가지 않게). 돌려줌: frames, z0, z1"""
+    d = _steps(frames) if d is None else d
+    if len(d) < 4:
+        return frames, z0, z1
+    med = float(np.median(d))
+    s0, s1 = max(0, z0 - 2), z0 + 2                    # 이음매 바로 앞뒤 걸음은 빼고 본다
+    lo, hi = 0, len(frames)
+    for i, x in enumerate(d):
+        if s0 <= i <= s1 or x < max(CUT_MIN, CUT_X * med):
+            continue
+        if i > s1:
+            hi = min(hi, i + 1)
+        else:
+            lo = max(lo, i + 1)
+    if lo == 0 and hi == len(frames):
+        return frames, z0, z1
+    return frames[lo:hi], z0 - lo, min(z1, hi) - lo
+
+
+def check(frames, z0, z1, pad=16, cut=None):
+    """자체 검사: 이음매(처리 구간 포함)에서 화면이 바뀌는 크기를 양쪽 영상의 평소 움직임과 견준다.
+
+    frames: small() 회색 화면들, [z0, z1): 처리 구간 (바로 붙이기면 z0 == z1 이 컷 다음 첫 장).
+    cut: 처리 구간 안에서 앞 영상이 끝나는 자리 (없으면 z0 — 앞쪽 처리 구간이 없을 때).
+    돌려줌: {"ratio", "peak", "base", "pass"}"""
+    d = _steps(frames)
+    # d[k]: k → k+1. 재는 곳: 처리 구간 시작 앞 한 걸음 ~ 컷 뒤 SEAM_W걸음 (모핑·디졸브가 넘어가는 부분).
+    # 처리 구간의 나머지(선명도·색이 천천히 돌아오는 부분)와 그 뒤 영상 자체의 움직임은 평소 모습으로 본다.
+    c = z0 if cut is None else max(z0, min(cut, z1))
+    s0, s1 = max(0, z0 - 1), min(len(d), max(c, z0) + SEAM_W)
     seam = d[s0:s1] if s1 > s0 else d[s0:s0 + 1]
     before = d[max(0, s0 - pad):s0]
     after = d[s1:s1 + pad]
     base = max(float(np.median(before)) if len(before) else 0.0, float(np.median(after)) if len(after) else 0.0, 0.4)
     peak = float(seam.max()) if len(seam) else 0.0
     ratio = peak / base
-    return {"ratio": round(ratio, 2), "peak": round(peak, 2), "base": round(base, 2), "pass": bool(ratio <= CHECK_RATIO)}
+    return {"ratio": round(ratio, 2), "peak": round(peak, 2), "base": round(base, 2),
+            "pass": bool(ratio <= CHECK_RATIO or peak <= CHECK_ABS)}

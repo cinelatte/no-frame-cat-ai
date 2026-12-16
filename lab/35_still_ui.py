@@ -1,4 +1,4 @@
-"""정지 구간 줄이기 화면 시험. 끝에 정지가 있는 영상과 시작에 정지가 있는 다른 숏 영상으로, 자동 처리를 켜고 띄운다."""
+"""정지 구간 줄이기 화면 시험 (확인표 흐름). 끝에 정지가 있는 영상과 시작에 정지가 있는 다른 숏 영상(16·17번 컷)으로 띄운다."""
 import os
 import sys
 
@@ -24,19 +24,21 @@ with sync_playwright() as p:
     page.goto(URL)
     page.wait_for_function("window.__nfcState && window.__nfcState.v")
     page.keyboard.press("Control+i")
-    page.wait_for_selector(".nfcb.done", timeout=600000)
-    page.wait_for_selector(".toast[data-still]", timeout=120000)
-    page.wait_for_timeout(800)
-    toasts = page.locator(".toast[data-still]")
-    check("정지 알림 두 개 (제안·질문)", toasts.count() == 2, str(toasts.count()))
-    page.screenshot(path=f"{OUT}/1_toasts.png")
-    check("이음매 표시에 정지 표시", page.locator(".nfcb .stl").count() == 1)
+    # 확인표 흐름: 정지 구간은 따로 알리지 않고 확인표에 나온다
+    t = page.wait_for_selector(".toast[data-still='seamtable']", timeout=900000)
+    check("정지 알림 대신 확인표 알림", page.locator(".toast[data-still]:not([data-still='seamtable'])").count() == 0)
+    t.query_selector("button:has-text('확인표 열기')").click()
+    page.wait_for_selector("table.seamTable", timeout=20000)
+    sa = page.locator("select[data-i='0'][data-still='a']"); sb = page.locator("select[data-i='0'][data-still='b']")
+    check("확인표에 앞 끝·뒤 시작 정지 (기본 그대로)", sa.count() == 1 and sb.count() == 1 and sa.input_value() == "keep" and sb.input_value() == "keep")
+    page.screenshot(path=f"{OUT}/1_table.png")
+    sb.select_option("cut")
     end0 = page.evaluate("window.__nfcState.v.end")
-    page.locator(".toast:has-text('줄일까요') button:has-text('줄이기')").click()
-    page.wait_for_function(f"window.__nfcState.v.end < {end0}", timeout=120000)
-    check("질문에서 줄이기 → 타임라인 짧아짐", True)
-    page.wait_for_timeout(500)
-    check("질문 알림은 닫힘", page.locator(".toast:has-text('줄일까요')").count() == 0)
+    page.locator("#modal button:has-text('이대로 작업')").click()
+    page.wait_for_function(f"window.__nfcState.v.end < {end0}", timeout=300000)
+    check("확인표에서 뒤 시작 줄이기 → 타임라인 짧아짐", True)
+    page.wait_for_selector(".nfcb.done", timeout=300000); page.wait_for_timeout(800)
+    check("정한 정지는 이음매 표시에 안 남음", page.locator(".nfcb .stl").count() == 0)
     page.locator(".nfcb").first.click()
     page.wait_for_selector("#insBody h4:has-text('정지 구간')", timeout=20000)
     page.wait_for_timeout(500)
@@ -47,6 +49,9 @@ with sync_playwright() as p:
     page.wait_for_function(f"window.__nfcState.v.end < {end1}", timeout=120000)
     page.wait_for_timeout(800)
     check("패널에서 앞 끝 줄이기", page.locator("#insBody [data-act='undo']").count() == 2)
+    ins = page.locator("#insBody").inner_text()
+    check("패널: 확인표대로 붙임·방법 시험은 누를 때만", "시험은 하지 않았습니다" in ins and "후보를 찾고" not in ins
+          and page.locator("#insBody [data-nfc='try']").count() == 1, ins[-160:].replace("\n", " "))
     page.screenshot(path=f"{OUT}/2_panel.png")
     check("화면 오류 없음", not errors, "; ".join(errors[:3]))
     b.close()

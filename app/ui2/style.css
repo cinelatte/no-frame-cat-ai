@@ -319,3 +319,20 @@ button.on { border-color: #2ec4b6; }
 .nfcLabel { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 4px 0 8px; }
 .nfcLabel .mini { margin-left: 0; }
 .nfcLabel .mini.on { background: var(--accent, #e0533d); color: #fff; }
+
+/* 작업 전 확인표 */
+#modal.wide .card { width: 980px; }
+.stTitle { font-weight: 600; margin-bottom: 8px; }
+.stWrap { max-height: 60vh; overflow: auto; margin-bottom: 10px; border: 1px solid var(--line2); border-radius: 8px; }
+table.seamTable { width: 100%; border-collapse: collapse; font-size: 12px; }
+table.seamTable th { position: sticky; top: 0; background: var(--panel); text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line2); }
+table.seamTable td { padding: 6px 8px; border-bottom: 1px solid var(--line2); vertical-align: top; }
+table.seamTable tr.amb td { background: rgba(255, 196, 0, .08); }
+table.seamTable tr.wait td { opacity: .55; }
+table.seamTable .why { margin-top: 3px; opacity: .75; }
+table.seamTable .ambTxt { color: #e8b400; opacity: 1; }
+table.seamTable label.stl { display: block; margin-bottom: 3px; }
+table.seamTable select { background: var(--field); color: var(--text); border: 1px solid var(--line2); border-radius: 4px; padding: 2px 4px; font: inherit; }
+table.seamTable input[type=checkbox] { accent-color: var(--accent); }
+button.warnbtn { border-color: #e8b400; color: #e8b400; }
+.dim { opacity: .7; }
