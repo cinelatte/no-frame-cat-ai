@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import pickle
 import subprocess
@@ -33,6 +34,8 @@ FRAME = TPS // FPS
 _lock = threading.RLock()
 _cad = {}
 _cad_locks = {}
+CAD_DIR = None        # 프레임 간격 검사 결과를 남겨 둘 폴더 (Api가 정함) — 다시 불러올 때 영상을 다시 풀지 않게
+CAD_VER = 1
 
 DEFAULT_OPTS = {"color": True, "align": True, "morph": True, "sharp": True, "speed": True, "blend": "auto"}
 METHOD_NAMES = {"auto": "자동", "morph": "모핑", "dissolve": "디졸브", "cut": "바로 붙이기", "overlap": "멈춘 구간 겹치기",
@@ -74,10 +77,38 @@ def cadence_of(path):
         one = _cad_locks.setdefault(path, threading.Lock())
     with one:                                # 영상마다 따로 (여러 개를 함께 불러올 때 나란히 검사)
         if path not in _cad:
-            r = cadence.analyze(path, nio.probe(path))
+            r, f = None, _cad_file(path)
+            if f and os.path.exists(f):
+                try:
+                    with open(f, encoding="utf-8") as fh:
+                        r = json.load(fh)
+                    r["map"] = [tuple(x) for x in r["map"]]
+                except (OSError, ValueError, KeyError, TypeError):
+                    r = None
+            if r is None:
+                r = cadence.analyze(path, nio.probe(path))
+                if f:
+                    try:
+                        os.makedirs(os.path.dirname(f), exist_ok=True)
+                        with open(f + ".part", "w", encoding="utf-8") as fh:
+                            json.dump(r, fh)
+                        os.replace(f + ".part", f)
+                    except (OSError, TypeError, ValueError):
+                        pass
             with _lock:
                 _cad[path] = r
         return _cad[path]
+
+
+def _cad_file(path):
+    if not CAD_DIR:
+        return None
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    k = hashlib.sha1(f"{CAD_VER}|{os.path.abspath(path)}|{st.st_size}|{st.st_mtime_ns}".encode("utf-8")).hexdigest()[:24]
+    return os.path.join(CAD_DIR, "cadence", k + ".json")
 
 
 

@@ -20,7 +20,7 @@ from . import prep
 from . import seamwork as sw
 from . import seamfit, seamkind, stillcut
 
-SEAM_VER = 5            # 5: 확인표·클립 안 장면 전환 빼고 재기 (4: 이어진 시점·고정 보정·자체 검사)
+SEAM_VER = 6            # 6: 바로 붙이기가 통과하면 섞는 방법 건너뜀·검사 범위 (5: 확인표·클립 안 장면 전환 빼고 재기) (4: 이어진 시점·고정 보정·자체 검사)
 # 점수가 거의 같으면 화면을 덜 건드리는 방법을 먼저: 디졸브·모핑은 이만큼 더한 것처럼 견준다
 # (사용자 판단: 깔끔하게 이을 수 있으면 모핑·디졸브로 물컹하게 잇지 않는다)
 PRIOR = {"dissolve": 0.3, "morph": 0.4, "overlap": 0.2}
@@ -106,7 +106,42 @@ class SeamDesk:
 
     def akey(self, by, a_media, a_rng, b_media, b_rng, opts=None):
         k = cache_key("seamA", SEAM_VER, by[a_media].sig, list(a_rng), by[b_media].sig, list(b_rng))
-        return k + ("-c0" if opts and opts.get("color") is False else "") + ("-k" if opts and opts.get("keep_still") else "")
+        return (k + ("-c0" if opts and opts.get("color") is False else "") + ("-k" if opts and opts.get("keep_still") else "")
+                + ("-f" if opts and opts.get("full") else ""))
+
+    @staticmethod
+    def aopts(opts):
+        """분석 열쇠에 들어가는 고른 것만 (이음매 기록 p["aopts"]에 남겨 패널·바꾸기에서 같은 분석을 찾는다)."""
+        o = {}
+        if opts and opts.get("color") is False:
+            o["color"] = False
+        for k in ("keep_still", "full"):
+            if opts and opts.get(k):
+                o[k] = True
+        return o
+
+    def rkey(self, by, a, ar, b, br, s=None):
+        """이 자리의 분석 열쇠 (적용한 이음매가 있으면 그때 고른 것으로)."""
+        o = dict((s.p.get("aopts") if s else None) or {})
+        if not o.get("full"):          # '다른 방법도 시험'을 해 두었으면 그 결과로
+            fk = self.akey(by, a.media, ar, b.media, br, dict(o, full=True))
+            if fk in self.res or os.path.exists(self.res_path(fk)):
+                return fk
+        return self.akey(by, a.media, ar, b.media, br, o)
+
+    def more(self, left, right):
+        """바로 붙이기가 통과해 건너뛴 모핑·디졸브·겹치기까지 모두 시험한다 (적용은 사용자가 고를 때만)."""
+        api = self.api
+        p = api._ed.project
+        tl, by = p.timeline, p.media_by_id()
+        (_, a), (_, b) = tl.find(left), tl.find(right)
+        if self.busy:
+            raise ValueError("다른 이음매를 계산하는 중입니다. 잠시 뒤 다시 눌러 주세요")
+        ar, br = self.orig(tl, a, b)
+        s = self.seam_of(tl, a, b)
+        o = dict((s.p.get("aopts") if s else None) or {}, full=True)
+        self._queue_analyze(tl, by, a, b, ar, br, self.akey(by, a.media, ar, b.media, br, o), opts=o)
+        return {"pending": True}
 
     def orig(self, tl, a, b):
         s = self.seam_of(tl, a, b)
@@ -378,11 +413,15 @@ class SeamDesk:
                 res = sj.analyze(cancel=_Cancel(ctx))
                 t1 = time.time()
                 data = {"cands": res["cands"], "kind": res["kind"], "n": res["n"],
-                        "raw": [sw._clean(c) for c in sj._raw], "keep_still": bool(opts and opts.get("keep_still"))}
+                        "raw": [sw._clean(c) for c in sj._raw], "keep_still": bool(opts and opts.get("keep_still")),
+                        "full": bool(opts and opts.get("full"))}
                 ctx.progress(0.2, "이어진 시점 찾는 중")
                 self._sync(sj, data)
                 sj._raw = data["raw"]
                 data["variants"] = self._trials(sj, data, ar, br, ctx)
+                ao = self.aopts(opts)
+                for v in data["variants"]:
+                    v["dec"]["p"]["aopts"] = ao
                 data["methods"] = self._ranking(data["variants"], res["kind"])
                 os.makedirs(os.path.dirname(self.res_path(key)), exist_ok=True)
                 with open(self.res_path(key) + ".part", "w", encoding="utf-8") as f:
@@ -501,7 +540,17 @@ class SeamDesk:
         sj.keep_frames()
         vs = sw.variants(data)
         out, fams = [], {}
+        # 바로 붙이기·끊어 잇기부터. 바로 붙이기가 자체 검사를 통과하면 모핑·디졸브·겹치기는 시험하지 않는다
+        # (깔끔하게 자를 수 있으면 섞지 않음 — 패널에서 '다른 방법도 시험'을 누르면 전부, data["full"])
+        cheap = [v for v in vs if v["key"] in ("cut", "hardcut", "plain")]
+        rest = [v for v in vs if v["key"] not in ("cut", "hardcut", "plain")]
+        data["skipped"] = []
+        vs = cheap + rest
         for i, v in enumerate(vs):
+            if (i == len(cheap) and rest and not data.get("full")
+                    and any(o["key"] == "cut" and (o.get("check") or {}).get("pass") for o in out)):
+                data["skipped"] = [x["label"] for x in rest]
+                break
             ctx.progress(0.25 + 0.7 * i / len(vs), f"잇기 방법 시험 중 ({i + 1}/{len(vs)})")
             try:
                 if v["key"] in ("morph", "dissolve", "cut"):
@@ -815,9 +864,9 @@ class SeamDesk:
         tl, by = p.timeline, p.media_by_id()
         (_, a), (_, b) = tl.find(left), tl.find(right)
         ar, br = self.orig(tl, a, b)
-        key = self.akey(by, a.media, ar, b.media, br)
-        res = self.load_res(key)
         s = self.seam_of(tl, a, b)
+        key = self.rkey(by, a, ar, b, br, s)
+        res = self.load_res(key)
         cur = None
         if s:
             cur = {"method": s.p.get("method"), "pick": s.p.get("pick"), "opts": s.p.get("opts") or {}, "vi": s.p.get("vi"),
@@ -826,6 +875,8 @@ class SeamDesk:
                    "cut_b": (s.p.get("b_start", br[0]) - br[0]) // sw.FRAME,
                    "grade": any(x.kind == "grade" and x.on for x in b.fx),
                    "fit": next((seamfit.describe(x.p) for x in b.fx if x.kind == "fit" and x.on), "")}
+            if key != self.akey(by, a.media, ar, b.media, br, s.p.get("aopts")):
+                cur["vi"] = None       # '다른 방법도 시험'한 목록은 번호가 다르다 → 방법·후보로 맞춰 표시
         out = {"left": left, "right": right, "names": [os.path.basename(by[a.media].path), os.path.basename(by[b.media].path)],
                "current": cur, "rife": self.rife, "busy": (left, right) in self.note,
                "fail": self.fail_note.get((left, right), "")}
@@ -839,11 +890,12 @@ class SeamDesk:
                 out["manual"] = True       # 확인표에서 '다른 숏/전환'으로 고른 자리: 사용자가 누를 때만 방법을 시험한다
                 return out
             if not self.busy and self.ok:
-                self._queue_analyze(tl, by, a, b, ar, br, key)
+                self._queue_analyze(tl, by, a, b, ar, br, key, opts=(s.p.get("aopts") if s else None))
             out["analyzing"] = True
             return out
         out["methods"] = res["methods"]
         out["kind"] = res["kind"]
+        out["skipped"] = res.get("skipped") or []
         if s and s.kind == "nfc":
             out["label"] = self.labels.get(self._label_key(s))
         out["cands"] = [dict(c, i=i) for i, c in enumerate(res["cands"])][:8]
@@ -866,7 +918,7 @@ class SeamDesk:
             if not s or s.kind != "nfc":
                 raise ValueError("이음매 처리가 적용된 자리에서만 기록할 수 있습니다")
             ar, br = self.orig(tl, a, b)
-            res = self.load_res(self.akey(by, a.media, ar, b.media, br)) or {}
+            res = self.load_res(self.rkey(by, a, ar, b, br, s)) or {}
             ma, mb = by.get(a.media), by.get(b.media)
             row = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "kind": "seam", "answer": answer, "ver": SEAM_VER,
                    "files": [ma and os.path.basename(ma.path), mb and os.path.basename(mb.path)],
@@ -892,7 +944,7 @@ class SeamDesk:
         tl, by = p.timeline, p.media_by_id()
         (_, a), (_, b) = tl.find(left), tl.find(right)
         ar, br = self.orig(tl, a, b)
-        key = self.akey(by, a.media, ar, b.media, br)
+        key = self.rkey(by, a, ar, b, br, self.seam_of(tl, a, b))
         res = self.load_res(key)
         m = {"key": method, "pick": pick, "opts": dict(opts or {})}
         if vi is not None and res and 0 <= vi < len(res.get("variants", [])):
@@ -945,14 +997,15 @@ class SeamDesk:
             raise ValueError("다른 이음매를 계산하는 중입니다. 잠시 뒤 다시 눌러 주세요")
         ar, br = _rng(a), _rng(b)
         s = self.seam_of(tl, a, b)
-        key = self.akey(by, a.media, ar, b.media, br)
+        ro = {k: v for k, v in ((s.p.get("aopts") if s else None) or {}).items() if k != "full"}
+        key = self.akey(by, a.media, ar, b.media, br, ro)
         if s:      # 지금 자리를 기준으로 다시: 기존 처리를 기록만 바꿔 둔다 (자르기는 그대로)
             with api._lock:
                 api._ed.do("set_nfc_seam", left=a.id, right=b.id, a_end=ar[1], b_start=br[0],
                            p={"method": "plain", "orig": ar + br}, media_dur=api._ed.media_dur())
             tl = api._ed.timeline
             (_, a), (_, b) = tl.find(left), tl.find(right)
-        self._queue_analyze(tl, by, a, b, ar, br, key, auto=True)
+        self._queue_analyze(tl, by, a, b, ar, br, key, auto=True, opts=ro)
         return {"pending": True}
 
     # ── 정지 구간 줄이기 (끊어 잇는 자리) ───────────────────
@@ -966,6 +1019,7 @@ class SeamDesk:
         """정지 찾기에 쓸 24fps 파일 (30fps 등은 24fps 사본이 다 만들어진 뒤에)."""
         if prep.needs_proxy(m) and prep.needs_conform(m):
             px = prep.proxy_path(self.root, m)
+            # 정지 판단은 사용자가 보는 24fps 사본으로 (원본을 작게 다시 맞추면 '머무는 동작' 길이가 사본과 달라짐: 12번 컷 23→26·38장)
             return px if os.path.exists(px) else None
         return m.path if os.path.exists(m.path) else None
 

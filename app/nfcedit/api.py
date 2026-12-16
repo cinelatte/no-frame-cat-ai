@@ -59,6 +59,7 @@ class Api:
         self._layout_seen = None
         self._settings = self._load_settings()
         self._cache = self._settings.get("cache_root") or os.path.join(data_dir, "cache")
+        self._set_cad_dir()
         self._q = Queue(on_event=self._job_event)
         self._waves = {}
         self._last_load = None
@@ -97,6 +98,7 @@ class Api:
             self._save_settings()
             if root != self._cache:
                 self._cache = root
+                self._set_cad_dir()
                 self._log.info("캐시 위치: %s", root)
                 self._schedule_reload(0)
         try:
@@ -194,6 +196,14 @@ class Api:
     def thumbs(self):
         """미디어 썸네일 (바뀔 때만 화면이 가져간다)."""
         return {"media_rev": self.media_rev, "thumbs": {m.id: self._thumbs.get(m.sig, "") for m in self._ed.project.media}}
+
+    def _set_cad_dir(self):
+        """프레임 간격 검사 결과를 캐시 폴더에 남긴다 (다시 불러올 때 빠르게)."""
+        try:
+            from . import seamwork
+            seamwork.CAD_DIR = self._cache
+        except Exception:      # noqa: BLE001  엔진이 없으면 검사도 없다
+            pass
 
     def _changed(self, extra=None):
         self._schedule_reload()
@@ -889,6 +899,7 @@ class Api:
         if not got:
             return {"root": self._cache}
         self._cache = os.path.join(got, "NoFrameCat_cache") if os.path.basename(got) != "NoFrameCat_cache" else got
+        self._set_cad_dir()
         self._settings["cache_root"] = self._cache
         self._save_settings()
         self._waves.clear()
@@ -981,6 +992,11 @@ class Api:
     @safe
     def seam_reanalyze(self, left, right):
         r = self._seams.reanalyze(left, right)
+        return self._changed(r)
+
+    @safe
+    def seam_more(self, left, right):
+        r = self._seams.more(left, right)
         return self._changed(r)
 
     @safe

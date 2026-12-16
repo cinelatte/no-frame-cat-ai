@@ -43,7 +43,7 @@ def to_px(m, W, H):
 
 def apply(frame, m):
     H, W = frame.shape[:2]
-    return cv2.warpAffine(frame, to_px(m, W, H).astype(np.float32), (W, H), flags=cv2.INTER_LANCZOS4,
+    return cv2.warpAffine(frame, to_px(m, W, H).astype(np.float32), (W, H), flags=cv2.INTER_CUBIC,
                           borderMode=cv2.BORDER_REPLICATE)
 
 

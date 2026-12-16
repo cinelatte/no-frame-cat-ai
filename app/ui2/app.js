@@ -263,12 +263,15 @@ function nfcInspector(body) {
     body.innerHTML = h; return;
   }
   const ms = d.methods || [];
-  h += `<h4>잇는 방법 (모두 시험해 매끄러운 순)</h4><div class="nfcList">` + ms.map((m, i) => {
+  const skipped = d.skipped || [];
+  h += `<h4>잇는 방법 (${skipped.length ? "시험한 것 중" : "모두 시험해"} 매끄러운 순)</h4><div class="nfcList">` + ms.map((m, i) => {
     const on = cur && (cur.vi != null ? cur.vi === m.vi : cur.method === m.key && (m.pick == null || cur.pick === m.pick));
     return `<button class="nfcm${on ? " on" : ""}" data-nfc="method" data-m="${m.key}" data-pick="${m.pick == null ? "" : m.pick}" data-vi="${m.vi ?? ""}">
       <span class="t">${i === 0 ? '<span class="rec">추천</span>' : `${i + 1}.`} ${esc(m.label || NFC_METHOD[m.key] || m.key)}${on ? " · 지금" : ""}<span class="sc">${m.pinned ? "서로 다른 숏" : m.score != null ? "점수 " + m.score.toFixed(2) : ""}</span></span>
       <span class="w">${esc(m.why)}</span></button>`;
   }).join("") + `</div><div class="note">점수는 이어 본 화면에서 이음매가 바뀌는 부분의 툭 튐·물컹함·움직임 끊김·겹쳐 흐려짐·밝기 튐을, 그 영상의 평소 모습과 견준 값입니다 (낮을수록 매끄러움). 점수 차이가 작으면 화면을 덜 건드리는 바로 붙이기를 먼저 둡니다 (디졸브 +0.3, 모핑 +0.4로 견줌).</div>`;
+  if (skipped.length) h += `<div class="note">바로 붙이기가 검사를 통과해 섞는 방법(${esc(skipped.join(", "))})은 시험하지 않았습니다 — 깔끔하게 자를 수 있으면 섞지 않습니다.</div>
+    <div class="btnCol"><button data-nfc="more">다른 방법도 시험해 보기</button></div>`;
   const o = (cur && cur.opts) || {};
   if (cur && ["morph", "dissolve", "cut", "overlap"].includes(cur.method)) {
     const ck = (k, label, dflt = true) => `<label><input type="checkbox" data-o="${k}" ${o[k] ?? dflt ? "checked" : ""}> ${label}</label>`;
@@ -355,6 +358,7 @@ function nfcClick(b) {
   }
   if (act === "reanalyze") return api.seam_reanalyze(k.left, k.right).then(done);
   if (act === "try") return api.seam_detail(k.left, k.right, true).then(() => loadNfc());
+  if (act === "more") return api.seam_more(k.left, k.right).then(done);
   if (act === "still") return stillAct(k.left, k.right, b.dataset.side, b.dataset.act);
   if (act === "label") return api.seam_label(k.left, k.right, b.dataset.a).then(r => {
     if (!r.ok) return toast(r.error, { err: true });

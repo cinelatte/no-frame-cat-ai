@@ -46,6 +46,12 @@ with sync_playwright() as p:
     page.locator(".nfcb.done").first.click(); page.wait_for_timeout(1500)
     ins = page.locator("#insBody").inner_text()
     check("4→5 패널: 크기·위치 고정", "크기·위치 고정" in ins, ins[:160].replace("\n", " "))
+    check("4→5 패널: 바로 붙이기가 통과해 섞는 방법은 건너뜀 + 다른 방법도 시험 버튼",
+          "시험하지 않았습니다" in ins and page.locator("#insBody [data-nfc='more']").count() == 1)
+    page.locator("#insBody [data-nfc='more']").click()
+    page.wait_for_function("document.querySelector('#insBody') && document.querySelector('#insBody').innerText.includes('모두 시험해')", timeout=900000)
+    ins = page.locator("#insBody").inner_text()
+    check("다른 방법도 시험 → 모핑·디졸브도 목록에, 지금 방법은 그대로", "모핑" in ins and "디졸브" in ins and "바로 붙이기" in ins and "· 지금" in ins)
     page.screenshot(path=f"{OUT}/3_done.png", full_page=True)
     check("화면 오류 없음", not errors, "; ".join(errors[:3]))
     b.close()
