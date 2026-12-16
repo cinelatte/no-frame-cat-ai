@@ -412,6 +412,17 @@ class OpsTest(unittest.TestCase):
         tl2 = ops.set_nfc_seam(tl, a.id, b.id, a.src_in + a.dur, b.src_in, p={"method": "plain"})
         self.assertEqual(tl2.find(b.id)[1].fx, ())
 
+    def test_seam_kind_bars(self):
+        import numpy as np
+        from nfcedit import seamkind as sk
+        rng = np.random.default_rng(1)
+        f = rng.integers(40, 200, (270, 480, 3), dtype=np.uint8)
+        lb = f.copy(); lb[:35] = 0; lb[-35:] = 0
+        self.assertEqual(sk.bars([lb, lb]), (35, 35, 0, 0))
+        self.assertEqual(sk.bars([f, f]), (0, 0, 0, 0))
+        dark = f.copy(); dark[:35] = 0                       # 한쪽만 어두운 것은 띠가 아님
+        self.assertEqual(sk.bars([dark]), (0, 0, 0, 0))
+
     def test_seam_kind_transition(self):
         """전환 효과: 흰 화면에서 급히 어두워지는 시작(플래시)·검은 화면으로 끝나는 페이드는 전환, 그냥 밝은 화면은 아님."""
         import numpy as np

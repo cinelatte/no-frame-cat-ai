@@ -15,6 +15,8 @@ MAX_SHIFT = 0.03         # 위치 보정 한도 (화면 대비)
 MAX_TILT = 0.015         # 기울기·비틀림 한도 (넘으면 크기·위치만)
 MAX_ZOOM = 1.05          # 가장자리 빈 곳을 가리는 확대 한도
 EDGE_OK = 0.004          # 이만큼(화면 대비)까지의 가장자리 빈 곳은 확대 없이 가장자리 픽셀로 채움
+BAR = 24                 # 검은 띠(레터박스·필러박스): 이 밝기 아래인 줄이 두 화면 모두에서
+BAR_MIN = 0.02           # 한쪽 띠가 화면의 이 비율 이상이고 위아래(양옆) 모두 있을 때만
 REPEAT_MIN = 3           # 이 장수 이상 되감기거나 건너뛰면 '반복/건너뜀'
 
 
@@ -41,8 +43,43 @@ def to_px(m, W, H):
     return (S @ M @ np.linalg.inv(S))[:2]
 
 
-def apply(frame, m):
+def bars_of(ga, gb):
+    """두 회색 화면 모두에서 늘 검은 위·아래·왼쪽·오른쪽 띠 → (t, b, l, r) 화면 비율, 없으면 None."""
+    mx = np.maximum(ga, gb)
+    h, w = mx.shape
+    rows, cols = mx.max(axis=1) < BAR, mx.max(axis=0) < BAR
+
+    def run(v):
+        n = 0
+        for x in v:
+            if not x:
+                break
+            n += 1
+        return n
+    t, b, l, r = run(rows), run(rows[::-1]), run(cols), run(cols[::-1])
+    t, b = (t, b) if min(t, b) >= BAR_MIN * h and h - t - b >= h // 2 else (0, 0)
+    l, r = (l, r) if min(l, r) >= BAR_MIN * w and w - l - r >= w // 2 else (0, 0)
+    if not (t or l):
+        return None
+    return [round(t / h, 4), round(b / h, 4), round(l / w, 4), round(r / w, 4)]
+
+
+def _bar_px(bars, H, W):
+    t, b, l, r = bars
+    return int(round(t * H)), H - int(round(b * H)), int(round(l * W)), W - int(round(r * W))
+
+
+def apply(frame, m, bars=None):
+    """고정 보정을 건다. bars가 있으면 검은 띠는 그대로 두고 그 안의 화면에만 (띠 가장자리가 움직이지 않게)."""
     H, W = frame.shape[:2]
+    if bars:
+        y0, y1, x0, x1 = _bar_px(bars, H, W)
+        if y1 - y0 > 8 and x1 - x0 > 8:
+            out = frame.copy()
+            c = np.ascontiguousarray(frame[y0:y1, x0:x1])
+            out[y0:y1, x0:x1] = cv2.warpAffine(c, to_px(m, x1 - x0, y1 - y0).astype(np.float32), (x1 - x0, y1 - y0),
+                                               flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+            return out
     return cv2.warpAffine(frame, to_px(m, W, H).astype(np.float32), (W, H), flags=cv2.INTER_CUBIC,
                           borderMode=cv2.BORDER_REPLICATE)
 
@@ -77,6 +114,10 @@ def estimate(fa, fb, iters=200):
     fa, fb 대신 _small()로 줄인 회색 화면을 줘도 된다 (여러 번 견줄 때)."""
     ga = fa if fa.ndim == 2 else _small(fa)[0]
     gb = fb if fb.ndim == 2 else _small(fb)[0]
+    bars = bars_of(ga, gb)               # 검은 띠가 있으면 띠 안의 화면만 맞춘다 (띠가 크기 맞춤을 막지 않게)
+    if bars:
+        y0, y1, x0, x1 = _bar_px(bars, *ga.shape)
+        ga, gb = np.ascontiguousarray(ga[y0:y1, x0:x1]), np.ascontiguousarray(gb[y0:y1, x0:x1])
     h, w = ga.shape
     before = _diff(ga, gb)
     # 1) 크기 하나 + 이동 (넓게 찾기: 화면 전체 위상 상관으로 이동을 먼저)
@@ -133,7 +174,8 @@ def estimate(fa, fb, iters=200):
     m = (np.linalg.inv(S) @ F @ S)[:2]
     return {"m": [round(float(x), 6) for x in m.ravel()], "sx": round(sx * z, 4), "sy": round(sy * z, 4),
             "dx": round(float(mv[0] / w), 4), "dy": round(float(mv[1] / h), 4), "zoom": round(float(z), 4),
-            "cc": round(float(cc), 3), "before": round(before, 2), "after": round(after, 2)}
+            "cc": round(float(cc), 3), "before": round(before, 2), "after": round(after, 2),
+            **({"bars": bars} if bars else {})}
 
 
 def residual(ga, gb, iters=60):

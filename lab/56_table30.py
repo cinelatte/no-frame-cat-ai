@@ -37,7 +37,7 @@ if KINDS_ONLY:
     api._close(); sys.exit()
 api.seam_confirm(pick)
 t2 = time.time()
-while time.time() - t2 < 5400:
+while time.time() - t2 < 6600:
     tl = api._ed.timeline
     left = sum(1 for p in pick if not any(s.left == p["left"] and s.right == p["right"] and s.kind == "nfc" for s in tl.seams))
     if not left and not api._seams.go and not api._seams.busy:

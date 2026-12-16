@@ -20,7 +20,7 @@ from . import prep
 from . import seamwork as sw
 from . import seamfit, seamkind, stillcut
 
-SEAM_VER = 6            # 6: 바로 붙이기가 통과하면 섞는 방법 건너뜀·검사 범위 (5: 확인표·클립 안 장면 전환 빼고 재기) (4: 이어진 시점·고정 보정·자체 검사)
+SEAM_VER = 7            # 7: 검은 띠 안만 고정 보정 · 가벼운 판단 대비 기준 (6: 바로 붙이기가 통과하면 섞는 방법 건너뜀·검사 범위 (5: 확인표·클립 안 장면 전환 빼고 재기) (4: 이어진 시점·고정 보정·자체 검사)
 # 점수가 거의 같으면 화면을 덜 건드리는 방법을 먼저: 디졸브·모핑은 이만큼 더한 것처럼 견준다
 # (사용자 판단: 깔끔하게 이을 수 있으면 모핑·디졸브로 물컹하게 잇지 않는다)
 PRIOR = {"dissolve": 0.3, "morph": 0.4, "overlap": 0.2}
@@ -318,6 +318,28 @@ class SeamDesk:
             self._toast("확인표대로 작업합니다 — " + txt)
         api._changed_async()
         return {"ok": True, **n}
+
+    def _clamp_end(self, dec, a, by):
+        """앞 끝이 소재 길이를 반 프레임 남짓 넘는 경우(24fps로 맞춘 프레임 수와 소재 길이 반올림 차이)는 소재 끝으로.
+        처리 구간이 앞쪽에 없을 때(바로 붙이기·그냥 붙이기)만 — 앞쪽 처리 구간이 있으면 그 화면이 어긋나므로 건드리지 않는다."""
+        try:
+            md = by[a.media].dur
+        except (KeyError, AttributeError):
+            return
+        F = sw.FRAME
+        if dec["a_end"] > md and dec["a_end"] - md < F and not dec.get("pre"):
+            self.api._log.info("앞 끝을 소재 끝에 맞춤: %s → %s", dec["a_end"], md // F * F)
+            dec["a_end"] = md // F * F
+
+    def _apply_failed(self, pair, dec, ranges, auto, e):
+        """적용이 실패하면: 자동(확인표) 자리는 원본대로 그냥 붙이고 알린다 — 처리 안 된 채로 남지 않게."""
+        self.go.pop(pair, None)
+        if (auto or dec["p"].get("by") == "table") and dec.get("method") != "plain":
+            self._plain(pair, ranges, "", fail=f"적용하지 못함: {e}")
+            self.api._notify({"type": "seam_fail", "left": pair[0], "right": pair[1],
+                              "text": "깔끔하게 이어지는 방법을 적용하지 못해 원본대로 그냥 붙여 두었습니다."})
+        else:
+            self.api._notify({"type": "error", "text": f"이음매를 적용하지 못했습니다: {e}"})
 
     def _plain(self, pair, ranges, msg, fail=None):
         """원본대로 그냥 붙이기 (자르지 않고 색도 건드리지 않음)."""
@@ -691,11 +713,13 @@ class SeamDesk:
         with api._lock:
             p = api._ed.project
             tl, by = p.timeline, p.media_by_id()
-            if not self._still(tl, pair, ranges):
+            ab = self._still(tl, pair, ranges)
+            if not ab:
                 self.busy = None
                 self.note.pop(pair, None)
                 api._log.info("이음매 적용 건너뜀 (그사이 바뀜) %s", pair)
                 return
+            self._clamp_end(dec, ab[0], by)
             try:
                 tl2 = ops.set_nfc_seam(tl, pair[0], pair[1], dec["a_end"], dec["b_start"], pre=dec["pre"],
                                        post=dec["post"], p=dec["p"], info=dec["info"], grade=dec["grade"],
@@ -704,7 +728,7 @@ class SeamDesk:
                 self.busy = None
                 self.note.pop(pair, None)
                 api._log.warning("이음매 적용 실패 %s: %s", pair, e)
-                api._notify({"type": "error", "text": f"이음매를 적용하지 못했습니다: {e}"})
+                self._apply_failed(pair, dec, ranges, auto, e)
                 return
             todo = self._needed(p, tl2, pair)
             if todo and check and self.busy:
@@ -769,13 +793,14 @@ class SeamDesk:
                 return
             a, b = ab
             ar, br = ranges
+            self._clamp_end(dec, a, api._ed.project.media_by_id())
             try:
                 api._ed.do("set_nfc_seam", left=a.id, right=b.id, a_end=dec["a_end"], b_start=dec["b_start"],
                            pre=dec["pre"], post=dec["post"], p=dec["p"], info=dec["info"], grade=dec["grade"],
                            media_dur=api._ed.media_dur(), fit=dec.get("fit"))
             except ops.EditError as e:
                 api._log.warning("이음매 적용 실패 %s: %s", pair, e)
-                api._notify({"type": "error", "text": f"이음매를 적용하지 못했습니다: {e}"})
+                self._apply_failed(pair, dec, ranges, auto, e)
                 return
         self.seen.add(pair)
         api._log.info("이음매 적용 %s: %s%s, 앞 끝 %s · 뒤 시작 %s, 처리 구간 %d/%d프레임", pair, dec["method"],

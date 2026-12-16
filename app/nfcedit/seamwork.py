@@ -121,6 +121,17 @@ def frames(t):
     return int(round(t / FRAME))
 
 
+def _media_frames(path, n):
+    """편집 화면이 쓰는 소재 길이(프레임): '원본 길이 × 24'를 내림 (media.probe와 같게). 24fps로 맞춘 프레임이
+    그보다 한 장 많을 수 있어(25fps 7.04초 → 169장 대 168장) 앞 끝을 늘리는 후보가 소재 끝을 넘지 않게."""
+    try:
+        from nfc import io as nio
+        m = int(float(nio.probe(path)["duration"]) * 24 + 1e-6)
+        return min(n, m) if m > 0 else n
+    except Exception:      # noqa: BLE001  길이를 못 읽으면 엔진 그대로
+        return n
+
+
 class SeamJob:
     """맞닿은 두 클립(앞 a_rng, 뒤 b_rng: 소재 시간 틱 [시작, 끝)) 하나를 다루는 엔진 작업."""
 
@@ -131,7 +142,7 @@ class SeamJob:
         self.a0, self.b0 = frames(a_rng[0]), frames(b_rng[0])
         self.a_fx = a_fx            # 앞 클립에 이미 걸린 효과 (앞 이음매의 색감 맞춤 등): f(frame, 소재 번호)
         self.A, self.B = self.job.sources
-        self.media_n = (self.job.retimed[0].n, self.job.retimed[1].n)
+        self.media_n = (_media_frames(a_path, self.job.retimed[0].n), _media_frames(b_path, self.job.retimed[1].n))
         self.fit = None             # 뒤 클립 전체 고정 보정 (seamfit.estimate 결과), 없으면 None
         self.base_opts = {}         # 확인표에서 고른 것 (예: 색 맞춤 안 함 → {"color": False}), 모든 방법에 먼저 건다
 
@@ -154,7 +165,7 @@ class SeamJob:
         f = self.B.get(n)
         if self.fit:
             from . import seamfit
-            f = seamfit.apply(f, self.fit["m"])
+            f = seamfit.apply(f, self.fit["m"], self.fit.get("bars"))
         return f
 
     def set_fit(self, fit, o):
@@ -371,12 +382,12 @@ class GradeFx:
 class FitFx:
     """뒤 클립 전체 고정 보정 (크기·위치, 클립 내내 같음)."""
 
-    def __init__(self, m):
-        self.m = m
+    def __init__(self, m, bars=None):
+        self.m, self.bars = m, bars
 
     def __call__(self, frame, f):
         from . import seamfit
-        return seamfit.apply(frame, self.m)
+        return seamfit.apply(frame, self.m, self.bars)
 
 
 class MatchFx:
@@ -428,7 +439,7 @@ def fx_chain(root, fx):
                 raise KeyError(x.id)
             fns.append(GradeFx(g, x.p["base"], x.p["b"]))
         elif x.kind == "fit":
-            fns.append(FitFx(x.p["m"]))
+            fns.append(FitFx(x.p["m"], x.p.get("bars")))
         elif x.kind == "color_match":
             cm = load_obj(root, x.p.get("ck"))
             if cm is None:
