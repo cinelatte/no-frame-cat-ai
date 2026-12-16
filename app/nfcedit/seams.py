@@ -18,7 +18,7 @@ from nfcore.time import TPS
 
 from . import prep
 from . import seamwork as sw
-from . import faces, seamfit, stillcut
+from . import seamfit, stillcut
 
 SEAM_VER = 4            # 4: 이어진 시점 찾기·고정 보정·자체 검사 (3: 점수 기준 다시 맞춤)
 # 점수가 거의 같으면 화면을 덜 건드리는 방법을 먼저: 디졸브·모핑은 이만큼 더한 것처럼 견준다
@@ -313,10 +313,6 @@ class SeamDesk:
                 sm = [sc.small(f) for f in fr]
                 score = sc.score(sm, z0, z1)
                 chk = sc.check(sm, z0, z1)
-                if v["key"] in ("morph", "overlap"):          # 새로 만든 프레임: 얼굴 번짐·떨림
-                    fc = faces.zone_check(sm, z0, z1)
-                    if fc:
-                        chk["face"] = fc
             except Exception as e:      # noqa: BLE001  한 방법이 안 되면 그 방법만 뺀다
                 self.api._log.warning("이음매 방법 시험 실패 %s: %s", v["label"], e)
                 continue
@@ -325,27 +321,7 @@ class SeamDesk:
             dec["info"]["check"] = chk
             out.append(dict(v, dec=dec, score=score, check=chk))
         sj.forget()
-        self._face_rule(out)
         return out
-
-    @staticmethod
-    def _face_rule(out):
-        """새로 만든 프레임의 얼굴 검사는 같은 자리 바로 붙이기(실제 프레임만)와 견준다 — 원래 영상의 움직임·흐림을
-        새로 만든 프레임 탓으로 보지 않게. 같은 자리 바로 붙이기가 없으면(겹치기 등) 크게 틀릴 때만."""
-        base = {v.get("pick"): (v.get("check") or {}).get("face") for v in out if v["key"] == "cut"}
-        for v in out:
-            f = (v.get("check") or {}).get("face")
-            if not f:
-                continue
-            b = base.get(v.get("pick"))
-            if b:
-                bad = f["smear"] < 0.75 * b["smear"] or f["shake"] > b["shake"] + 1
-            else:
-                bad = f["smear"] < 0.5 or f["shake"] >= 3
-            f["pass"] = not bad
-            if bad:
-                v["check"]["pass"] = False
-                v["check"]["why"] = "얼굴 번짐·떨림"
 
     def _storable(self, sj, m, dec, cand, ar, br):
         g = sj.b_grade(dec)
@@ -384,8 +360,7 @@ class SeamDesk:
             if hard and v["key"] == "hardcut":
                 why = "서로 다른 숏이라 끊어 잇고 색감만 맞춥니다 (이어지는 화면이 아니므로 점수보다 앞에 둠)"
             if v.get("check") and not ok(v):
-                why += (" · 새로 만든 프레임에서 얼굴이 번지거나 떨림 (검사 통과 못 함)" if v["check"].get("why")
-                        else f" · 컷 변화 평소의 {v['check']['ratio']:.1f}배 (검사 통과 못 함)")
+                why += f" · 컷 변화 평소의 {v['check']['ratio']:.1f}배 (검사 통과 못 함)"
             out.append({"vi": i, "key": v["key"], "pick": v.get("pick"), "opts": v["opts"], "label": v["label"],
                         "score": v["score"]["total"], "desc": desc, "why": why, "best": r == 0,
                         "pinned": hard and v["key"] == "hardcut", "check": v.get("check"), "ok": ok(v)})
