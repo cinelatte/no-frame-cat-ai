@@ -23,7 +23,6 @@
       <button id="bRedo" class="icon" title="다시 하기 (Ctrl+Y)" disabled>↷</button>
       <span class="sep"></span>
       <button id="bCompare" class="ghost" aria-pressed="false" title="원본과 수정 예시를 나란히 보기">비교 꺼짐</button>
-      <button id="bTheme" class="icon" title="밝게 / 어둡게">◐</button>
     </div>
   </header>
 
@@ -81,20 +80,26 @@
   <section id="timeline">
     <div id="seamBanner" class="seamBanner" hidden><span id="sbText"></span><button id="sbOpen" class="primary">확인표 열기</button></div>
     <div id="tools">
-      <button data-cmd="split" title="재생 위치에서 나누기 (S)"><kbd>S</kbd>나누기</button>
-      <button data-cmd="delete" title="지우기 (Delete)"><kbd>Del</kbd>지우기</button>
-      <button data-cmd="ripple_delete" title="지우고 당겨 붙이기 (Ctrl+Delete)"><kbd>Ctrl+Del</kbd>당겨 붙이기</button>
-      <button data-cmd="silence" title="고른 구간 무음으로 (Shift+S)"><kbd>Shift+S</kbd>무음</button>
-      <button data-cmd="insert_media" title="미디어 목록에서 고른 영상을 재생 위치에서 갈라 끼우기 (N)"><kbd>N</kbd>끼워 넣기</button>
-      <button data-cmd="mark_in" title="구간 시작 (I) · 눈금자를 Shift+끌기로도 고를 수 있습니다"><kbd>I</kbd></button>
-      <button data-cmd="mark_out" title="구간 끝 (O)"><kbd>O</kbd>구간</button>
+      <span class="tg" title="편집">
+        <button data-cmd="split" title="재생 위치에서 나누기 (S)">나누기<kbd>S</kbd></button>
+        <button data-cmd="delete" title="지우기 (Delete)">지우기<kbd>Del</kbd></button>
+        <button data-cmd="ripple_delete" title="지우고 당겨 붙이기 (Ctrl+Delete)">당겨 붙이기<kbd>Ctrl+Del</kbd></button>
+        <button data-cmd="insert_media" title="미디어 목록에서 고른 영상을 재생 위치에서 갈라 끼우기 (N)">끼워 넣기<kbd>N</kbd></button>
+      </span>
+      <span class="tg" title="구간">
+        <button data-cmd="mark_in" title="구간 시작 (I) · 눈금자를 Shift+끌기로도 고를 수 있습니다">시작<kbd>I</kbd></button>
+        <button data-cmd="mark_out" title="구간 끝 (O)">끝<kbd>O</kbd></button>
+        <button data-cmd="silence" title="고른 구간 무음으로 (Shift+S)">무음<kbd>Shift+S</kbd></button>
+      </span>
       <span id="hint" class="hint"></span>
-      <button id="bSeamTable" hidden title="이음매마다 판단·색 맞춤·정지 구간을 확인하고, 작업한 뒤에도 다시 고릅니다">이음매 확인표</button>
-      <button id="bSnap" class="toggle on" aria-pressed="true" title="가장자리·재생 위치에 붙기">자석</button>
-      <button data-cmd="zoom_out" class="icon" title="좁게 (Ctrl+-)">－</button>
-      <input id="zoom" type="range" min="0" max="1000" value="400" title="확대 (Ctrl+휠)">
-      <button data-cmd="zoom_in" class="icon" title="넓게 (Ctrl+=)">＋</button>
-      <button data-cmd="zoom_fit" title="전체 보기 (Shift+Z)">전체</button>
+      <button id="bSeamTable" class="tgSolo" hidden title="이음매마다 판단·색 맞춤·정지 구간을 확인하고, 작업한 뒤에도 다시 고릅니다">이음매 확인표</button>
+      <span class="tg" title="보기">
+        <button id="bSnap" class="toggle on" aria-pressed="true" title="가장자리·재생 위치에 붙기">자석</button>
+        <button data-cmd="zoom_out" class="icon" title="좁게 (Ctrl+-)">－</button>
+        <input id="zoom" type="range" min="0" max="1000" value="400" title="확대 (Ctrl+휠)">
+        <button data-cmd="zoom_in" class="icon" title="넓게 (Ctrl+=)">＋</button>
+        <button data-cmd="zoom_fit" title="전체 보기 (Shift+Z)">전체</button>
+      </span>
     </div>
     <div id="tlBody">
       <div id="heads"><div class="rulerHead addTrack"><button id="addV" class="small" title="맨 위에 영상 트랙 추가">+ 영상</button><button id="addA" class="small" title="맨 위에 소리 트랙 추가">+ 소리</button></div>

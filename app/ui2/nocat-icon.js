@@ -26,10 +26,10 @@
     return '<svg viewBox="' + VB.join(' ') + '" width="100%" height="100%" role="img" aria-label="NO FRAME CAT" style="display:block;overflow:visible">' +
       '<g fill="none" style="stroke:var(--nc-line)" stroke-linecap="round" stroke-linejoin="round" stroke-width="5.2">' +
       '<g class="face" style="transform-origin:150px 188px">' +
-        '<path class="earL" style="transform-origin:96px 84px" d="M86 96 L80 44 L130 62"/>' +
-        '<path class="earR" style="transform-origin:204px 84px" d="M214 96 L220 44 L170 62"/>' +
-        '<path d="M76 124 C72 78 108 54 150 54 C192 54 228 78 224 124 C222 168 190 188 150 188 C110 188 78 168 76 124 Z"/>' +
-        '<g transform="translate(116 70) rotate(-28)"><rect x="-17" y="-7" width="34" height="14" rx="7"/><path d="M-5 -7 V7 M5 -7 V7" stroke-width="3.3"/></g>' +
+        '<path class="earL" style="transform-origin:96px 84px;fill:var(--nc-face)" d="M86 96 L80 44 L130 62"/>' +
+        '<path class="earR" style="transform-origin:204px 84px;fill:var(--nc-face)" d="M214 96 L220 44 L170 62"/>' +
+        '<path style="fill:var(--nc-face)" d="M76 124 C72 78 108 54 150 54 C192 54 228 78 224 124 C222 168 190 188 150 188 C110 188 78 168 76 124 Z"/>' +
+        '<g transform="translate(116 70) rotate(-28)"><rect x="-17" y="-7" width="34" height="14" rx="7" style="fill:var(--nc-face)"/><path d="M-5 -7 V7 M5 -7 V7" stroke-width="3.3"/></g>' +
         '<g class="eyes" style="transform-origin:150px 112px"><circle cx="122" cy="112" r="7" style="fill:var(--nc-line)" stroke="none"/><circle cx="178" cy="112" r="7" style="fill:var(--nc-line)" stroke="none"/></g>' +
         '<g class="eyesC" style="opacity:0"><path d="M113 112 H131 M169 112 H187"/></g>' +
         '<path class="brL" style="transform-origin:132px 102px" d="M108 97 L132 102" stroke-width="4.4"/>' +
@@ -77,7 +77,10 @@
   Cat.prototype.setTheme = function(t){
     this.theme = t === 'light' ? 'light' : 'dark';
     this.el.style.setProperty('--nc-line', LINES[this.color][this.theme]);
-    this.el.style.setProperty('--nc-fill', 'var(--nc-bg, ' + FILL[this.theme] + ')');
+    // 빨간 선 노캣은 선 안을 흰색으로 채운다 (얼굴·귀·마스크·반창고·앞발). 흰 선 노캣은 예전처럼 속을 비움(바탕색)
+    var face = this.color === 'red' ? '#ffffff' : 'none';
+    this.el.style.setProperty('--nc-face', face);
+    this.el.style.setProperty('--nc-fill', this.color === 'red' ? '#ffffff' : 'var(--nc-bg, ' + FILL[this.theme] + ')');
   };
   Cat.prototype.setColor = function(c){ this.color = LINES[c] ? c : 'red'; this.setTheme(this.theme); };
   Cat.prototype.an = function(part, frames, opt){

@@ -82,7 +82,7 @@ async function busy(fn) {
 function setLogo() { if (S.cat) S.cat.setBusy(!!(S.busy || S.jobsBusy)); }
 function mountLogo() {
   if (S.cat || !window.NoCatIcon) return;
-  S.cat = window.NoCatIcon.mount($("logo"), { theme: S.settings.theme || "dark", color: S.settings.logo || "red" });
+  S.cat = window.NoCatIcon.mount($("logo"), { theme: "dark", color: S.settings.logo || "red" });
 }
 async function loadThumbs() {
   const want = S.v.media_rev;
@@ -109,7 +109,7 @@ function renderTop() {
   const cmp = !!S.settings.compare;
   $("bCompare").setAttribute("aria-pressed", String(cmp)); $("bCompare").textContent = cmp ? "비교 켜짐" : "비교 꺼짐";
   $("viewers").classList.toggle("cmp", cmp); $("vwR").hidden = !cmp;
-  document.documentElement.dataset.theme = S.settings.theme || "dark";
+  document.documentElement.dataset.theme = "dark";      // 화면은 짙은 흑연색 하나 (밝은 화면은 없앰)
   const pend = v.seam_pending || 0, amb = v.seam_amb || 0;
   $("bSeamTable").hidden = !(v.seam_total || 0);
   $("bSeamTable").textContent = pend ? `이음매 확인표 ${pend}` : "이음매 확인표";
@@ -119,9 +119,7 @@ function renderTop() {
     ? `<b>이음매 ${pend}곳 판단이 끝났습니다</b>${amb ? ` · <span class="ambTxt">❓ 애매한 곳 ${amb}곳</span>` : ""} — 작업 전에 확인표에서 확인해 주세요. 확인하기 전에는 아무것도 자르거나 바꾸지 않습니다.`
     : `<b>이음매 ${pend}곳을 살펴보는 중…</b> 끝나면 확인표가 열립니다.`;
   $("sbOpen").disabled = !v.seam_ready;
-  $("bTheme").textContent = (S.settings.theme || "dark") === "dark" ? "☀" : "☾";
-  if (S.cat) { S.cat.setTheme(S.settings.theme || "dark"); S.cat.setColor(S.settings.logo || "red"); }
-  $("bTheme").title = (S.settings.theme || "dark") === "dark" ? "밝은 화면으로" : "어두운 화면으로";
+  if (S.cat) S.cat.setColor(S.settings.logo || "red");
   renderPlayhead();
 }
 
@@ -1761,10 +1759,6 @@ $("bNew").onclick = newProject;
 $("bOpen").onclick = () => openProject();
 $("bSave").onclick = e => save(e.shiftKey);
 $("bUndo").onclick = CMD.undo; $("bRedo").onclick = CMD.redo;
-$("bTheme").onclick = () => {
-  const t = (S.settings.theme || "dark") === "dark" ? "light" : "dark";
-  S.settings.theme = t; renderTop(); drawWaves(); api.set_setting("theme", t);
-};
 $("bCompare").onclick = () => { S.settings.compare = !S.settings.compare; renderTop(); sendLayout(); api.set_setting("compare", S.settings.compare); };
 $("bSeamTable").onclick = () => seamTable();
 $("sbOpen").onclick = () => seamTable();
@@ -1797,7 +1791,7 @@ $("split").addEventListener("pointerdown", e => {
 async function start() {
   const r = await api.state();
   apply(r);
-  document.documentElement.dataset.theme = S.settings.theme || "dark";
+  document.documentElement.dataset.theme = "dark";      // 화면은 짙은 흑연색 하나 (밝은 화면은 없앰)
   mountLogo(); renderTop(); renderTrPane();
   loadWaves();
   zoomTo(S.pps, 0);
