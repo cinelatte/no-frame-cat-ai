@@ -792,6 +792,17 @@ def set_nfc_seam(tl, left, right, a_end, b_start, pre=0, post=0, p=None, info=No
     return tl
 
 
+def clear_nfc_seam(tl, left, right, a_end, b_start, media_dur=None):
+    """이음매 처리를 걷어 낸다: 앞·뒤 클립을 처리 전 자리로 다시 자르고, 뒤 클립의 색감 맞춤·고정 보정을 떼고,
+    이음매 기록을 지운다 (확인표에서 다시 고를 때). 소리 겹침(xfade)은 그대로."""
+    tl = seam_retrim(tl, left, right, a_end, b_start, media_dur)
+    _, b = tl.find(right)
+    fx = tuple(x for x in b.fx if x.id not in (SEAM_GRADE, SEAM_FIT))
+    if fx != b.fx:
+        tl = _map_clip(tl, right, lambda c: replace(c, fx=fx))
+    return replace(tl, seams=tuple(s for s in tl.seams if not (s.left == left and s.right == right and s.kind == "nfc")))
+
+
 def unsilence(tl, t0, t1, track_ids=None):
     """무음 풀기: 고른 구간의 무음 표시를 지운다 (일부만 고르면 그 부분만)."""
     if t1 <= t0:
@@ -949,7 +960,7 @@ OPS = {
     "set_seam": set_seam, "set_markers": set_markers,
     "set_transition": set_transition, "remove_seam": remove_seam,
     "move_track": move_track, "set_xform": set_xform,
-    "set_nfc_seam": set_nfc_seam, "unsilence": unsilence,
+    "set_nfc_seam": set_nfc_seam, "clear_nfc_seam": clear_nfc_seam, "unsilence": unsilence,
 }
 
 # 되돌리기 목록에 보일 이름
@@ -960,5 +971,5 @@ LABELS = {
     "unlink": "연결 풀기", "silence": "무음으로", "set_seam": "이음매 처리", "set_markers": "표시",
     "set_transition": "전환", "remove_seam": "전환 지우기",
     "move_track": "트랙 순서 바꾸기", "set_xform": "이미지 크기·위치",
-    "set_nfc_seam": "이음매 정리", "unsilence": "무음 풀기",
+    "set_nfc_seam": "이음매 정리", "clear_nfc_seam": "이음매 다시 고르기", "unsilence": "무음 풀기",
 }

@@ -25,10 +25,8 @@ with sync_playwright() as p:
     page.wait_for_function("window.__nfcState && window.__nfcState.v")
     page.keyboard.press("Control+i")
     # 확인표 흐름: 정지 구간은 따로 알리지 않고 확인표에 나온다
-    t = page.wait_for_selector(".toast[data-still='seamtable']", timeout=900000)
-    check("정지 알림 대신 확인표 알림", page.locator(".toast[data-still]:not([data-still='seamtable'])").count() == 0)
-    t.query_selector("button:has-text('확인표 열기')").click()
-    page.wait_for_selector("table.seamTable", timeout=20000)
+    page.wait_for_selector("table.seamTable", timeout=900000)     # 분석이 끝나면 확인표가 저절로 열림
+    check("정지 알림 대신 확인표", page.locator(".toast[data-still]").count() == 0)
     sa = page.locator("select[data-i='0'][data-still='a']"); sb = page.locator("select[data-i='0'][data-still='b']")
     check("확인표에 앞 끝·뒤 시작 정지 (기본 그대로)", sa.count() == 1 and sb.count() == 1 and sa.input_value() == "keep" and sb.input_value() == "keep")
     page.screenshot(path=f"{OUT}/1_table.png")

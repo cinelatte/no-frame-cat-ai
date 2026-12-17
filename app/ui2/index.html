@@ -79,6 +79,7 @@
 
   <!-- 타임라인 -->
   <section id="timeline">
+    <div id="seamBanner" class="seamBanner" hidden><span id="sbText"></span><button id="sbOpen" class="primary">확인표 열기</button></div>
     <div id="tools">
       <button data-cmd="split" title="재생 위치에서 나누기 (S)"><kbd>S</kbd>나누기</button>
       <button data-cmd="delete" title="지우기 (Delete)"><kbd>Del</kbd>지우기</button>
@@ -88,7 +89,7 @@
       <button data-cmd="mark_in" title="구간 시작 (I) · 눈금자를 Shift+끌기로도 고를 수 있습니다"><kbd>I</kbd></button>
       <button data-cmd="mark_out" title="구간 끝 (O)"><kbd>O</kbd>구간</button>
       <span id="hint" class="hint"></span>
-      <button id="bSeamTable" class="warnbtn" hidden title="작업 전에 이음매마다 판단·색 맞춤·정지 구간을 확인합니다">이음매 확인</button>
+      <button id="bSeamTable" hidden title="이음매마다 판단·색 맞춤·정지 구간을 확인하고, 작업한 뒤에도 다시 고릅니다">이음매 확인표</button>
       <button id="bSnap" class="toggle on" aria-pressed="true" title="가장자리·재생 위치에 붙기">자석</button>
       <button data-cmd="zoom_out" class="icon" title="좁게 (Ctrl+-)">－</button>
       <input id="zoom" type="range" min="0" max="1000" value="400" title="확대 (Ctrl+휠)">

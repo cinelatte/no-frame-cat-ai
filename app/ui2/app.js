@@ -110,8 +110,15 @@ function renderTop() {
   $("bCompare").setAttribute("aria-pressed", String(cmp)); $("bCompare").textContent = cmp ? "비교 켜짐" : "비교 꺼짐";
   $("viewers").classList.toggle("cmp", cmp); $("vwR").hidden = !cmp;
   document.documentElement.dataset.theme = S.settings.theme || "dark";
-  const pend = v.seam_pending || 0;
-  $("bSeamTable").hidden = !pend; $("bSeamTable").textContent = `이음매 확인 ${pend}`;
+  const pend = v.seam_pending || 0, amb = v.seam_amb || 0;
+  $("bSeamTable").hidden = !(v.seam_total || 0);
+  $("bSeamTable").textContent = pend ? `이음매 확인표 ${pend}` : "이음매 확인표";
+  $("bSeamTable").classList.toggle("warnbtn", !!pend);
+  $("seamBanner").hidden = !pend;
+  $("sbText").innerHTML = v.seam_ready
+    ? `<b>이음매 ${pend}곳 판단이 끝났습니다</b>${amb ? ` · <span class="ambTxt">❓ 애매한 곳 ${amb}곳</span>` : ""} — 작업 전에 확인표에서 확인해 주세요. 확인하기 전에는 아무것도 자르거나 바꾸지 않습니다.`
+    : `<b>이음매 ${pend}곳을 살펴보는 중…</b> 끝나면 확인표가 열립니다.`;
+  $("sbOpen").disabled = !v.seam_ready;
   $("bTheme").textContent = (S.settings.theme || "dark") === "dark" ? "☀" : "☾";
   if (S.cat) { S.cat.setTheme(S.settings.theme || "dark"); S.cat.setColor(S.settings.logo || "red"); }
   $("bTheme").title = (S.settings.theme || "dark") === "dark" ? "밝은 화면으로" : "어두운 화면으로";
@@ -207,6 +214,8 @@ function nfcHtml(b) {
   const tip = b.state === "done" ? `이음매 처리: ${b.label}` : b.state === "stale" ? "가장자리를 손으로 옮겨 이음매 처리가 풀렸습니다"
     : b.state === "busy" ? `이음매 ${b.label}` : b.state === "error" ? `분석하지 못했습니다: ${b.error || ""}` : b.label;
   const st = b.still && (b.still.a || b.still.b) ? [b.still.a ? `앞 영상 끝 정지 ${b.still.a}초` : "", b.still.b ? `뒤 영상 시작 정지 ${b.still.b}초` : ""].filter(Boolean).join(" · ") : "";
+  if (b.pend) return `<div class="nfcb none pend${b.amb ? " amb" : ""}${on ? " sel" : ""}" data-nl="${b.left}" data-nr="${b.right}" data-pend="1"
+    style="left:${t2x(b.t)}px" title="확인 전 이음매${b.amb ? " (판단이 애매함)" : ""} — 눌러서 확인표 열기"><i>${b.amb ? "❓" : "?"}</i><em>확인 전</em></div>`;
   return `${zone}<div class="nfcb ${b.state}${on ? " sel" : ""}${S.v.bypass ? " bypass" : ""}" data-nl="${b.left}" data-nr="${b.right}"
     style="left:${t2x(b.t)}px" title="${esc(tip)}${st ? "\n" + esc(st) + " — 줄일 수 있음" : ""}\n눌러서 방법 보기·바꾸기">${st ? '<b class="stl">⏸</b>' : ""}<i>${NFC_ICON[b.state] || "?"}</i>${b.state === "done" ? `<em>${esc(b.label)}</em>` : b.state === "busy" ? `<em>${esc(b.label === "분석 중" ? "분석 중" : "준비 중")}</em>` : ""}</div>`;
 }
@@ -241,6 +250,7 @@ function nfcInspector(body) {
       ${i.ramp ? `<span class="k">속도 맞춤</span><span class="v">${i.ramp.side === "in" ? "뒤 영상 앞" : "앞 영상 끝"} ${i.ramp.sec}초</span>` : ""}`;
   }
   h += `</div>`;
+  if (cur) h += `<div class="btnCol"><button data-nfc="table">확인표에서 다시 고르기</button></div>`;
   if (d.fail && !(cur && cur.method && cur.method !== "plain")) h += `<div class="note warn">${esc(d.fail)}</div>`;
   if (cur && !cur.live) h += `<div class="note">클립 가장자리를 손으로 옮겨서 이음매 처리 화면을 끄고 그 자리를 그대로 두었습니다 (색감 맞춤은 남아 있습니다).</div>
     <div class="btnCol"><button data-nfc="reanalyze">지금 자리에서 다시 분석해 정리하기</button></div>`;
@@ -270,7 +280,9 @@ function nfcInspector(body) {
       <span class="t">${i === 0 ? '<span class="rec">추천</span>' : `${i + 1}.`} ${esc(m.label || NFC_METHOD[m.key] || m.key)}${on ? " · 지금" : ""}<span class="sc">${m.pinned ? "서로 다른 숏" : m.score != null ? "점수 " + m.score.toFixed(2) : ""}</span></span>
       <span class="w">${esc(m.why)}</span></button>`;
   }).join("") + `</div><div class="note">점수는 이어 본 화면에서 이음매가 바뀌는 부분의 툭 튐·물컹함·움직임 끊김·겹쳐 흐려짐·밝기 튐을, 그 영상의 평소 모습과 견준 값입니다 (낮을수록 매끄러움). 점수 차이가 작으면 화면을 덜 건드리는 바로 붙이기를 먼저 둡니다 (디졸브 +0.3, 모핑 +0.4로 견줌).</div>`;
-  if (skipped.length) h += `<div class="note">바로 붙이기가 검사를 통과해 섞는 방법(${esc(skipped.join(", "))})은 시험하지 않았습니다 — 깔끔하게 자를 수 있으면 섞지 않습니다.</div>
+  if (skipped.length) h += `<div class="note">${d.skip_why === "override"
+      ? `앱은 다른 숏으로 봤는데 확인표에서 '이어짐'으로 고른 자리라, 섞는 방법(${esc(skipped.join(", "))})은 자동으로 쓰지 않았습니다.`
+      : `바로 붙이기가 검사를 통과해 섞는 방법(${esc(skipped.join(", "))})은 시험하지 않았습니다 — 깔끔하게 자를 수 있으면 섞지 않습니다.`}</div>
     <div class="btnCol"><button data-nfc="more">다른 방법도 시험해 보기</button></div>`;
   const o = (cur && cur.opts) || {};
   if (cur && ["morph", "dissolve", "cut", "overlap"].includes(cur.method)) {
@@ -359,6 +371,7 @@ function nfcClick(b) {
   if (act === "reanalyze") return api.seam_reanalyze(k.left, k.right).then(done);
   if (act === "try") return api.seam_detail(k.left, k.right, true).then(() => loadNfc());
   if (act === "more") return api.seam_more(k.left, k.right).then(done);
+  if (act === "table") return seamTable({ focus: [k.left, k.right] });
   if (act === "still") return stillAct(k.left, k.right, b.dataset.side, b.dataset.act);
   if (act === "label") return api.seam_label(k.left, k.right, b.dataset.a).then(r => {
     if (!r.ok) return toast(r.error, { err: true });
@@ -1004,50 +1017,99 @@ function ask(html, buttons) {
   });
 }
 const KIND_NAME = { cont: "이어짐", shot: "다른 숏", trans: "전환 효과" };
-async function seamTable() {
-  const r = await api.seam_table();
+function seamWarn(x, kind, color) {
+  // 앱이 확실하게 본 판단과 크게 다른 선택 (애매한 줄은 무엇을 골라도 안내하지 않음)
+  if (!x.amb && x.prog && kind !== x.prog) {
+    if (kind === "cont") return `앱은 '${KIND_NAME[x.prog]}'으로 봤습니다 — 화면 차이가 커서 이어지지 않을 수 있습니다. 안 되면 원본대로 붙이고, 디졸브·모핑은 자동으로 쓰지 않습니다.`;
+    if (x.prog === "cont") return "앱은 '이어짐'으로 봤습니다 — 이어서 생성한 영상이면 겹친 동작이 남을 수 있습니다.";
+  }
+  if (kind === "trans" && color) return "흰·검은 전환 화면까지 색이 바뀔 수 있습니다.";
+  return "";
+}
+async function seamTable(opt = {}) {
+  if (S.tableOpen) return;
+  const r = await api.seam_table(true);
   const rows = r.rows || [];
   if (!rows.length) { status("확인할 이음매가 없습니다"); return; }
+  const init = opt.init || {};
+  const keyOf = x => x.left + "|" + x.right;
+  const val = (x, k, d) => (init[keyOf(x)] && init[keyOf(x)][k] !== undefined) ? init[keyOf(x)][k] : d;
   const stillCell = (x, i) => {
     const out = [];
     for (const [side, name] of [["a", "앞 끝"], ["b", "뒤 시작"]]) {
       const st = x.still[side];
       if (!st) continue;
-      out.push(`<label class="stl">${name} 정지 ${st.sec}초 <select data-i="${i}" data-still="${side}">
-        <option value="keep" selected>그대로</option><option value="cut">줄이기 (${st.cut}초)</option></select></label>`);
+      const c = val(x, "still_" + side, st.choice || "keep");
+      out.push(`<label class="stl">${name} 정지 ${st.sec}초 <select data-i="${i}" data-still="${side}"${x.busy ? " disabled" : ""}>
+        <option value="keep"${c === "keep" ? " selected" : ""}>그대로</option><option value="cut"${c === "cut" ? " selected" : ""}>줄이기${st.cut ? ` (${st.cut}초)` : ""}</option></select></label>`);
     }
     return out.join("") || `<span class="dim">없음</span>`;
   };
-  const html = `<div class="stTitle">작업 전 확인표 <span class="dim">— 바꿀 곳만 고치고 [이대로 작업]을 누르세요. 고른 대로만 작업합니다.</span></div>
-  <div class="stWrap"><table class="seamTable"><thead><tr><th>#</th><th>이음매</th><th>판단</th><th>색 맞춤</th><th>정지 구간</th></tr></thead><tbody>
-  ${rows.map((x, i) => `<tr class="${x.amb ? "amb" : ""}${x.ready ? "" : " wait"}">
+  const npend = rows.filter(x => !x.done).length;
+  const html = `<div class="stTitle">이음매 확인표 <span class="dim">— ${npend ? `확인 전 ${npend}곳. ` : ""}바꿀 곳만 고치고 [이대로 작업]을 누르세요. 고른 대로만 작업하고, 이미 작업한 줄은 바꾼 줄만 다시 작업합니다.</span></div>
+  <div class="stWrap"><table class="seamTable"><thead><tr><th>#</th><th>이음매</th><th>지금 상태</th><th>판단</th><th>색 맞춤</th><th>정지 구간</th></tr></thead><tbody>
+  ${rows.map((x, i) => { const kind = val(x, "kind", x.kind), color = val(x, "color", x.color), w = x.ready ? seamWarn(x, kind, color) : "";
+    return `<tr data-row="${i}" class="${x.amb ? "amb" : ""}${x.ready ? "" : " wait"}${x.done ? " done" : " pend"}">
     <td>${i + 1}</td>
     <td><div>${esc(x.names[0])}</div><div class="dim">→ ${esc(x.names[1])}</div>
       ${x.why ? `<div class="why${x.amb ? " ambTxt" : ""}">${x.amb ? "❓ " : ""}${esc(x.why)}</div>` : ""}</td>
-    <td>${x.ready ? `<select data-i="${i}" data-k="kind">${["cont", "shot", "trans"].map(k => `<option value="${k}"${k === x.kind ? " selected" : ""}>${KIND_NAME[k]}</option>`).join("")}</select>`
-                  : `<span class="dim">분석 중…</span>`}</td>
-    <td>${x.ready ? `<label><input type="checkbox" data-i="${i}" data-k="color"${x.color ? " checked" : ""}> 맞춤</label>
+    <td>${x.busy ? `<span class="dim">작업 중…</span>` : x.done ? esc(x.state) : `<span class="pendTxt">확인 전</span>`}</td>
+    <td>${x.ready ? `<select data-i="${i}" data-k="kind"${x.busy ? " disabled" : ""}>${["cont", "shot", "trans"].map(k => `<option value="${k}"${k === kind ? " selected" : ""}>${KIND_NAME[k]}${k === x.prog ? " (앱 판단)" : ""}</option>`).join("")}</select>`
+                  : `<span class="dim">분석 중…</span>`}
+      <div class="rowWarn" data-w="${i}"${w ? "" : " hidden"}>${esc(w)}</div></td>
+    <td>${x.ready ? `<label><input type="checkbox" data-i="${i}" data-k="color"${color ? " checked" : ""}${x.busy ? " disabled" : ""}> 맞춤</label>
       ${x.dcol != null ? `<div class="dim">색 차이 ${x.dcol}</div>` : ""}` : ""}</td>
-    <td>${x.ready ? stillCell(x, i) : ""}</td></tr>`).join("")}
+    <td>${x.ready ? stillCell(x, i) : ""}</td></tr>`; }).join("")}
   </tbody></table></div>
   <div class="dim">이어짐: 이어지는 자리를 찾아 바로 붙입니다 (색 맞춤을 켜면 색도 이어지게). 다른 숏·전환 효과: 자르지 않고 그냥 붙입니다 (색 맞춤을 켜면 색감만 맞춤).
-  이어짐의 정지 구간: '줄이기'면 멈춘 부분을 겹쳐 줄이고, '그대로'면 정지 화면을 남기고 이어지는 자리에서 바로 붙입니다.</div>`;
-  $("modal").classList.add("wide");
-  const go = await ask(html, [["나중에", null], ["이대로 작업", "go", "primary"]]);
-  $("modal").classList.remove("wide");
-  if (go !== "go") return;
-  const pick = [];
-  rows.forEach((x, i) => {
-    if (!x.ready) return;
-    const kind = $("mBody").querySelector(`[data-i="${i}"][data-k="kind"]`).value;
-    const color = $("mBody").querySelector(`[data-i="${i}"][data-k="color"]`).checked;
+  이어짐의 정지 구간: '줄이기'면 멈춘 부분을 겹쳐 줄이고, '그대로'면 정지 화면을 남기고 이어지는 자리에서 바로 붙입니다.
+  확인표로 한 작업은 Ctrl+Z 한 번에 되돌아갑니다 (그사이 다른 편집을 하지 않았다면).</div>`;
+  const q = (i, sel) => $("mBody").querySelector(`[data-i="${i}"]${sel}`);
+  const read = (x, i) => {
+    const kind = q(i, '[data-k="kind"]') ? q(i, '[data-k="kind"]').value : x.kind;
+    const color = q(i, '[data-k="color"]') ? q(i, '[data-k="color"]').checked : x.color;
     const still = {};
     for (const el of $("mBody").querySelectorAll(`select[data-i="${i}"][data-still]`)) still[el.dataset.still] = el.value;
-    pick.push({ left: x.left, right: x.right, kind, color, still });
+    return { kind, color, still };
+  };
+  const changed = (x, p) => p.kind !== x.kind || p.color !== x.color
+    || Object.entries(p.still).some(([sd, v]) => v !== ((x.still[sd] || {}).choice || "keep"));
+  const refresh = () => rows.forEach((x, i) => {
+    if (!x.ready) return;
+    const p = read(x, i), w = seamWarn(x, p.kind, p.color), el = $("mBody").querySelector(`[data-w="${i}"]`);
+    el.textContent = w; el.hidden = !w;
+    $("mBody").querySelector(`tr[data-row="${i}"]`).classList.toggle("chg", x.done && changed(x, p));
   });
-  if (!pick.length) { status("분석이 끝난 이음매가 아직 없습니다"); return; }
-  for (const t of document.querySelectorAll('.toast[data-still="seamtable"]')) t.remove();
-  apply(await api.seam_confirm(pick));
+  $("modal").classList.add("wide");
+  S.tableOpen = true;
+  const pr = ask(html, [["나중에", null], ["이대로 작업", "go", "primary"]]);
+  $("mBody").onchange = refresh; refresh();
+  if (opt.focus) {
+    const i = rows.findIndex(x => x.left === opt.focus[0] && x.right === opt.focus[1]);
+    const tr = i >= 0 && $("mBody").querySelector(`tr[data-row="${i}"]`);
+    if (tr) { tr.classList.add("focus"); tr.scrollIntoView({ block: "center" }); }
+  }
+  const go = await pr;
+  const picks = rows.map((x, i) => x.ready ? read(x, i) : null);
+  $("mBody").onchange = null;
+  $("modal").classList.remove("wide");
+  S.tableOpen = false;
+  if (go !== "go") return;
+  const send = [], warns = [], keep = {};
+  rows.forEach((x, i) => {
+    const p = picks[i]; if (!p || x.busy) return;
+    keep[keyOf(x)] = Object.assign({ kind: p.kind, color: p.color }, ...Object.entries(p.still).map(([sd, v]) => ({ ["still_" + sd]: v })));
+    if (x.done && !changed(x, p)) return;
+    send.push(Object.assign({ left: x.left, right: x.right, redo: x.done }, p));
+    const w = seamWarn(x, p.kind, p.color); if (w) warns.push(`${i + 1}번: ${w}`);
+  });
+  if (!send.length) { status("바뀐 것이 없습니다"); return; }
+  if (warns.length) {
+    const a = await ask(`<b>앱 판단과 다르게 고른 곳이 ${warns.length}곳 있습니다.</b><div class="dim" style="margin-top:6px">${warns.map(esc).join("<br>")}</div><div style="margin-top:8px">이대로 작업할까요?</div>`,
+      [["다시 보기", "back"], ["이대로 작업", "go", "primary"]]);
+    if (a !== "go") return seamTable({ init: keep });
+  }
+  apply(await api.seam_confirm(send));
 }
 async function confirmDiscard() {
   if (!S.v.dirty) return true;
@@ -1106,9 +1168,8 @@ window.nfc = {
     else if (e.type === "notice") toast(e.text, { long: true });
     else if (e.type === "seam_still") stillToast(e);
     else if (e.type === "seam_table") {
-      for (const t of document.querySelectorAll('.toast[data-still="seamtable"]')) t.remove();
-      toast(`이음매 ${e.n}곳을 분석했습니다${e.amb ? ` (꼭 확인할 곳 ${e.amb}곳)` : ""}. 작업 전에 확인표를 봐 주세요.`,
-        { buttons: [{ label: "확인표 열기", fn: seamTable }], sticky: true, tag: "seamtable" });
+      // 분석이 끝나면 확인표를 가운데에 바로 연다 (다른 창이 떠 있으면 알림 띠만 — 띠는 확인할 때까지 남는다)
+      if (!S.modal && !S.tableOpen) seamTable();
     }
     else if (e.type === "seam_fail") toast(e.text, { buttons: [{ label: "이음매 보기", fn: () => openNfc(e.left, e.right) }] });
     else if (e.type === "seams") { api.state().then(r => { apply(r, { quiet: true }); if (S.nfcSel) loadNfc(); }); }
@@ -1298,7 +1359,7 @@ $("scroller").addEventListener("pointerdown", e => {
     return;
   }
   const nb = e.target.closest(".nfcb");
-  if (nb) { openNfc(nb.dataset.nl, nb.dataset.nr); return; }
+  if (nb) { if (nb.dataset.pend) seamTable({ focus: [nb.dataset.nl, nb.dataset.nr] }); else openNfc(nb.dataset.nl, nb.dataset.nr); return; }
   if (S.selSeam) { S.selSeam = null; }
   if (S.nfcSel) { S.nfcSel = null; S.nfcD = null; }
   const clipEl = e.target.closest(".clip");
@@ -1706,6 +1767,7 @@ $("bTheme").onclick = () => {
 };
 $("bCompare").onclick = () => { S.settings.compare = !S.settings.compare; renderTop(); sendLayout(); api.set_setting("compare", S.settings.compare); };
 $("bSeamTable").onclick = () => seamTable();
+$("sbOpen").onclick = () => seamTable();
 $("bSnap").onclick = () => { S.snap = !S.snap; $("bSnap").classList.toggle("on", S.snap); $("bSnap").setAttribute("aria-pressed", String(S.snap)); };
 $("tPlay").onclick = () => CMD.play_pause();
 $("tBack").onclick = () => CMD["step_-1"](); $("tFwd").onclick = () => CMD["step_+1"]();

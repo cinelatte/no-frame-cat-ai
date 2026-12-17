@@ -48,7 +48,11 @@ class SeamDesk:
         self.go = {}             # 확인표에서 '이어짐'으로 확인한 자리 (left, right) → {"color": bool}
         self.after = {}          # 적용한 뒤 할 정지 구간 처리 (left, right) → [(side, act)]
         self._table_told = None
-        self.tried = set()       # 확인표로 정한 자리 중 사용자가 '방법 시험'을 누른 곳
+        self.tried = set()
+        self.flow = {}           # 확인표 한 번에서 이어지는 자동 작업: 자리 → 되돌리기 묶음 열쇠 (Ctrl+Z 한 번에 풀리게)
+        self.choices = {}        # 확인표에서 마지막으로 고른 것: 자리 → {kind, color, still{side: {choice, sec, cut}}}
+        self._rows_info = {}     # 마지막 확인표의 정지 구간 정보 (고른 것을 기억할 때 초를 같이 남기려고)
+        self._flow_n = 0       # 확인표로 정한 자리 중 사용자가 '방법 시험'을 누른 곳
         self._kinds_at = None
         self.busy_pair = None
         self.toasts = []
@@ -107,7 +111,7 @@ class SeamDesk:
     def akey(self, by, a_media, a_rng, b_media, b_rng, opts=None):
         k = cache_key("seamA", SEAM_VER, by[a_media].sig, list(a_rng), by[b_media].sig, list(b_rng))
         return (k + ("-c0" if opts and opts.get("color") is False else "") + ("-k" if opts and opts.get("keep_still") else "")
-                + ("-f" if opts and opts.get("full") else ""))
+                + ("-f" if opts and opts.get("full") else "") + ("-nb" if opts and opts.get("no_blend") else ""))
 
     @staticmethod
     def aopts(opts):
@@ -115,7 +119,7 @@ class SeamDesk:
         o = {}
         if opts and opts.get("color") is False:
             o["color"] = False
-        for k in ("keep_still", "full"):
+        for k in ("keep_still", "full", "no_blend"):
             if opts and opts.get(k):
                 o[k] = True
         return o
@@ -131,6 +135,7 @@ class SeamDesk:
 
     def more(self, left, right):
         """바로 붙이기가 통과해 건너뛴 모핑·디졸브·겹치기까지 모두 시험한다 (적용은 사용자가 고를 때만)."""
+        self.flow.pop((left, right), None)
         api = self.api
         p = api._ed.project
         tl, by = p.timeline, p.media_by_id()
@@ -167,14 +172,20 @@ class SeamDesk:
         return None
 
     # ── 작업 전 확인표 ────────────────────────────────────
-    def kkey(self, by, a, b):
-        return cache_key("seamK", seamkind.KIND_VER, by[a.media].sig, a.src_in + a.dur, by[b.media].sig, b.src_in)
+    def kkey(self, by, a, b, ae=None, bs=None):
+        return cache_key("seamK", seamkind.KIND_VER, by[a.media].sig, a.src_in + a.dur if ae is None else ae,
+                         by[b.media].sig, b.src_in if bs is None else bs)
 
     def _kind_path(self, key):
         return os.path.join(self.root, "seam", "kind-" + key + ".json")
 
-    def kind_of(self, by, a, b):
-        key = self.kkey(by, a, b)
+    def kind_at(self, tl, by, a, b):
+        """처리한 자리도: 처리 전 자리(orig)의 판단."""
+        ar, br = self.orig(tl, a, b)
+        return self.kind_of(by, a, b, ar[1], br[0])
+
+    def kind_of(self, by, a, b, ae=None, bs=None):
+        key = self.kkey(by, a, b, ae, bs)
         if key not in self.kinds and os.path.exists(self._kind_path(key)):
             try:
                 with open(self._kind_path(key), encoding="utf-8") as f:
@@ -189,6 +200,14 @@ class SeamDesk:
             return []
         return [(a, b) for a, b in self.boundaries(tl, by)
                 if not self.seam_of(tl, a, b) and (a.id, b.id) not in self.go]
+
+    def pending_view(self, tl, by):
+        """위 막대·알림 띠: 확인 전 자리 수, 그중 애매한 곳, 확인표를 열 수 있는 자리 수."""
+        pend = self.pending(tl, by)
+        amb = sum(1 for a, b in pend if (self.kind_of(by, a, b) or {}).get("amb"))
+        ready = all(self.kind_of(by, a, b) for a, b in pend) if pend else True
+        total = len(self.boundaries(tl, by)) if self.ok and self.auto else 0
+        return {"seam_pending": len(pend), "seam_amb": amb, "seam_ready": ready, "seam_total": total}
 
     def _queue_kinds(self, tl, by):
         for a, b in self.pending(tl, by):
@@ -249,33 +268,77 @@ class SeamDesk:
         self._table_told = told
         api._notify({"type": "seam_table", "n": len(rows), "amb": amb})
 
-    def table(self):
-        """확인표: 자리마다 앱의 판단·색 차이·정지 구간과 기본 선택."""
+    def _still_row(self, tl, by, a, b):
+        st = self.still_info(tl, by, a, b) or {}
+        still = {}
+        for side in ("a", "b"):
+            v = st.get(side)
+            if v and not v.get("kept"):
+                still[side] = {"sec": round(v["still"] / 24, 1), "cut": round(v["cut"] / 24, 2),
+                               "sound": v.get("sound"), "level": v.get("level")}
+        return still
+
+    def _row_now(self, tl, by, a, b, s, k):
+        """처리한 자리의 '지금 상태'와 그때 고른 것 (기억에 없으면 이음매 기록에서 짐작)."""
+        pair = (a.id, b.id)
+        m = s.p.get("method", "")
+        ch = self.choices.get(pair)
+        if ch:
+            kind, color, still = ch["kind"], ch["color"], {sd: dict(v) for sd, v in ch["still"].items()}
+        else:
+            kind = s.p.get("tkind") or ("cont" if s.p.get("by") != "table" else
+                                        ((k or {}).get("kind") if (k or {}).get("kind") in ("shot", "trans") else "shot"))
+            color = (kind == "cont" and (s.p.get("aopts") or {}).get("color") is not False) or (kind != "cont" and m == "hardcut")
+            still = {sd: {"choice": "cut", "sec": round(v.get("cut", 0) / 24, 1), "cut": round(v.get("cut", 0) / 24, 2)}
+                     for sd, v in (s.p.get("still") or {}).items() if v.get("cut", 0) > 0}
+        live = resolve.nfc_live(s, a, b)
+        parts = [sw.METHOD_NAMES.get(m, m) + ("" if live else " (손으로 바뀜)")]
+        if s.p.get("fail"):
+            parts[0] = "원본대로 붙임 (방법 못 찾음)"
+        if any(x.id == ops.SEAM_GRADE and x.on for x in b.fx):
+            parts.append("색 맞춤")
+        if any(x.id == ops.SEAM_FIT and x.on for x in b.fx):
+            parts.append("크기·위치 고정")
+        cut = [("앞 끝" if sd == "a" else "뒤 시작") + f" 정지 {v['sec']}초 줄임" for sd, v in still.items() if v.get("choice") == "cut"]
+        return kind, color, still, " · ".join(parts + cut)
+
+    def table(self, all=False):
+        """확인표: 자리마다 앱의 판단·색 차이·정지 구간과 기본 선택.
+        all: 이미 작업한 자리도 (확인표 다시 열기) — '지금 상태'와 그때 고른 것을 함께."""
         api = self.api
         with api._lock:
             tl, by = api._ed.project.timeline, api._ed.project.media_by_id()
             rows = []
-            for a, b in self.pending(tl, by):
-                k = self.kind_of(by, a, b)
-                st = self.still_info(tl, by, a, b) or {}
-                kind = (k or {}).get("kind")
-                still = {}
-                for side in ("a", "b"):
-                    v = st.get(side)
-                    if v and not v.get("kept"):
-                        still[side] = {"sec": round(v["still"] / 24, 1), "cut": round(v["cut"] / 24, 2),
-                                       "sound": v.get("sound"), "level": v.get("level")}
-                rows.append({"left": a.id, "right": b.id, "at": a.end,
-                             "names": [os.path.basename(by[a.media].path), os.path.basename(by[b.media].path)],
-                             "kind": kind, "amb": bool((k or {}).get("amb")), "why": (k or {}).get("why", ""),
-                             "lum": (k or {}).get("lum"), "dcol": (k or {}).get("dcol"),
-                             "color": kind == "cont", "still": still, "ready": k is not None})
+            pend = {(a.id, b.id) for a, b in self.pending(tl, by)}
+            for a, b in self.boundaries(tl, by):
+                s = self.seam_of(tl, a, b)
+                if (a.id, b.id) not in pend and not (all and s and s.kind == "nfc"):
+                    continue
+                k = self.kind_at(tl, by, a, b) if s else self.kind_of(by, a, b)
+                prog = (k or {}).get("kind")
+                row = {"left": a.id, "right": b.id, "at": a.end,
+                       "names": [os.path.basename(by[a.media].path), os.path.basename(by[b.media].path)],
+                       "prog": prog, "amb": bool((k or {}).get("amb")), "why": (k or {}).get("why", ""),
+                       "lum": (k or {}).get("lum"), "dcol": (k or {}).get("dcol"), "ready": k is not None or bool(s),
+                       "done": bool(s), "busy": (a.id, b.id) in self.note or (a.id, b.id) in self.go}
+                if s:
+                    kind, color, still, state = self._row_now(tl, by, a, b, s, k)
+                    row.update(kind=kind, color=color, still=still, state=state)
+                else:
+                    still = self._still_row(tl, by, a, b)
+                    row.update(kind=prog, color=prog == "cont", still={sd: dict(v, choice="keep") for sd, v in still.items()},
+                               state="")
+                self._rows_info[(a.id, b.id)] = row["still"]
+                rows.append(row)
         return {"rows": rows}
 
     def confirm(self, rows):
-        """확인표에서 고른 대로: 이어짐 → 방법 시험(무거움), 다른 숏·전환 → 그냥 붙이기(색 맞춤을 고르면 하드컷 색감만)."""
+        """확인표에서 고른 대로: 이어짐 → 방법 시험(무거움), 다른 숏·전환 → 그냥 붙이기(색 맞춤을 고르면 하드컷 색감만).
+        이미 작업한 자리(redo)는 처리를 걷어 내고 새로 고른 대로 다시. 이번 확인표에서 이어지는 작업은 되돌리기 한 번에 풀린다."""
         api = self.api
-        n = {"cont": 0, "plain": 0, "hard": 0, "still": 0}
+        n = {"cont": 0, "plain": 0, "hard": 0, "still": 0, "redo": 0, "override": 0}
+        self._flow_n += 1
+        mk = f"seamtable-{self._flow_n}"
         for row in rows:
             pair = (row["left"], row["right"])
             kind, color = row.get("kind"), bool(row.get("color"))
@@ -285,8 +348,25 @@ class SeamDesk:
                     (_, a), (_, b) = tl.find(pair[0]), tl.find(pair[1])
                 except KeyError:
                     continue
-                if self.seam_of(tl, a, b) or pair in self.go:
+                if pair in self.go or pair in self.note:
                     continue
+                s = self.seam_of(tl, a, b)
+                k = self.kind_at(tl, by, a, b) if s else self.kind_of(by, a, b)
+                if s:
+                    if not row.get("redo"):
+                        continue
+                    ar, br = self.orig(tl, a, b)
+                    try:
+                        api._ed.do("clear_nfc_seam", merge=mk, left=a.id, right=b.id, a_end=ar[1], b_start=br[0],
+                                   media_dur=api._ed.media_dur())
+                    except ops.EditError as e:
+                        api._log.warning("확인표 다시 고르기 못 함 %s: %s", pair, e)
+                        continue
+                    self.seen.discard(pair)
+                    self.tried.discard(pair)
+                    n["redo"] += 1
+                    tl = api._ed.project.timeline
+                    (_, a), (_, b) = tl.find(pair[0]), tl.find(pair[1])
                 ranges = (_rng(a), _rng(b))
                 ctx = self._still_ctx(tl, by, a, b)
             if ctx:                      # 확인표에서 답했으니 나중에 따로 묻지 않는다
@@ -297,23 +377,33 @@ class SeamDesk:
                 self._save_answers()
             acts = [(side, "cut" if v == "cut" else "keep") for side, v in (row.get("still") or {}).items()
                     if v in ("cut", "keep")]
+            info = self._rows_info.get(pair) or {}
+            self.choices[pair] = {"kind": kind, "color": color,
+                                  "still": {sd: dict(info.get(sd) or {}, choice=v) for sd, v in acts}}
+            self.flow[pair] = mk
+            prog, amb = (k or {}).get("kind"), bool((k or {}).get("amb"))
             if kind == "cont":
-                self.go[pair] = {"color": color, "keep_still": any(x == "keep" for _, x in acts)}
+                o = {"color": color, "keep_still": any(x == "keep" for _, x in acts), "tkind": "cont"}
+                if prog in ("shot", "trans") and not amb:
+                    o["no_blend"] = True          # 앱은 확실히 다른 숏으로 봤는데 '이어짐'으로 고름: 섞는 방법은 자동으로 쓰지 않음
+                    n["override"] += 1
+                self.go[pair] = o
                 n["cont"] += 1
                 continue
             n["still"] += sum(1 for _, x in acts if x == "cut")
+            self.after[pair] = acts
             if color and kind == "shot":
-                self.after[pair] = acts
                 self._queue_simple(pair, ranges)
                 n["hard"] += 1
             else:
-                self.after[pair] = acts
-                self._plain(pair, ranges, "")
+                self._plain(pair, ranges, "", tkind=kind)
                 n["plain"] += 1
-        parts = [f"이어짐 {n['cont']}곳 (방법 시험 중)" if n["cont"] else "", f"그냥 붙이기 {n['plain']}곳" if n["plain"] else "",
-                 f"하드컷(색감 맞춤) {n['hard']}곳" if n["hard"] else "", f"정지 줄이기 {n['still']}곳" if n["still"] else ""]
+        self._table_told = None          # 되돌려서 다시 확인 전이 되면 확인표를 다시 알린다
+        parts = [f"다시 고른 곳 {n['redo']}곳" if n["redo"] else "", f"이어짐 {n['cont']}곳 (방법 시험 중)" if n["cont"] else "",
+                 f"그냥 붙이기 {n['plain']}곳" if n["plain"] else "", f"하드컷(색감 맞춤) {n['hard']}곳" if n["hard"] else "",
+                 f"정지 줄이기 {n['still']}곳" if n["still"] else ""]
         txt = " · ".join(x for x in parts if x)
-        api._log.info("확인표 적용: %s", txt or "없음")
+        api._log.info("확인표 적용: %s%s", txt or "없음", f" (판단과 다르게 이어짐 {n['override']}곳)" if n["override"] else "")
         if txt:
             self._toast("확인표대로 작업합니다 — " + txt)
         api._changed_async()
@@ -341,10 +431,12 @@ class SeamDesk:
         else:
             self.api._notify({"type": "error", "text": f"이음매를 적용하지 못했습니다: {e}"})
 
-    def _plain(self, pair, ranges, msg, fail=None):
+    def _plain(self, pair, ranges, msg, fail=None, tkind=None):
         """원본대로 그냥 붙이기 (자르지 않고 색도 건드리지 않음)."""
         ar, br = ranges
         p = {"method": "plain", "orig": ar + br, "by": "table"}   # 확인표에서 고른 대로 (방법 시험은 하지 않음)
+        if tkind:
+            p["tkind"] = tkind
         if fail:
             p["fail"] = fail
         dec = {"method": "plain", "a_end": ar[1], "b_start": br[0], "pre": 0, "post": 0, "grade": None, "fit": None,
@@ -366,6 +458,7 @@ class SeamDesk:
                 sj.analyze(cancel=_Cancel(ctx))
                 dec = self._decide(sj, {"raw": []}, {"key": "hardcut", "pick": None, "opts": {}}, ar, br)
                 dec["p"]["by"] = "table"
+                dec["p"]["tkind"] = "shot"
                 return {"pair": pair, "dec": dec, "ranges": ranges, "auto": False}
             finally:
                 sj.close()
@@ -436,7 +529,7 @@ class SeamDesk:
                 t1 = time.time()
                 data = {"cands": res["cands"], "kind": res["kind"], "n": res["n"],
                         "raw": [sw._clean(c) for c in sj._raw], "keep_still": bool(opts and opts.get("keep_still")),
-                        "full": bool(opts and opts.get("full"))}
+                        "full": bool(opts and opts.get("full")), "no_blend": bool(opts and opts.get("no_blend"))}
                 ctx.progress(0.2, "이어진 시점 찾는 중")
                 self._sync(sj, data)
                 sj._raw = data["raw"]
@@ -444,6 +537,8 @@ class SeamDesk:
                 ao = self.aopts(opts)
                 for v in data["variants"]:
                     v["dec"]["p"]["aopts"] = ao
+                    if opts and opts.get("tkind"):
+                        v["dec"]["p"]["tkind"] = opts["tkind"]      # 확인표에서 고른 판단
                 data["methods"] = self._ranking(data["variants"], res["kind"])
                 os.makedirs(os.path.dirname(self.res_path(key)), exist_ok=True)
                 with open(self.res_path(key) + ".part", "w", encoding="utf-8") as f:
@@ -570,8 +665,10 @@ class SeamDesk:
         vs = cheap + rest
         for i, v in enumerate(vs):
             if (i == len(cheap) and rest and not data.get("full")
-                    and any(o["key"] == "cut" and (o.get("check") or {}).get("pass") for o in out)):
+                    and (data.get("no_blend")         # 판단과 달리 '이어짐'으로 고른 자리: 섞는 방법은 사용자가 패널에서 고를 때만
+                         or any(o["key"] == "cut" and (o.get("check") or {}).get("pass") for o in out))):
                 data["skipped"] = [x["label"] for x in rest]
+                data["skip_why"] = "override" if data.get("no_blend") else "cut_ok"
                 break
             ctx.progress(0.25 + 0.7 * i / len(vs), f"잇기 방법 시험 중 ({i + 1}/{len(vs)})")
             try:
@@ -790,12 +887,13 @@ class SeamDesk:
             ab = self._still(tl, pair, ranges)
             if not ab:
                 self.api._log.info("이음매 적용 건너뜀 (그사이 바뀜) %s", pair)
+                self.flow.pop(pair, None)
                 return
             a, b = ab
             ar, br = ranges
             self._clamp_end(dec, a, api._ed.project.media_by_id())
             try:
-                api._ed.do("set_nfc_seam", left=a.id, right=b.id, a_end=dec["a_end"], b_start=dec["b_start"],
+                api._ed.do("set_nfc_seam", merge=self.flow.get(pair), left=a.id, right=b.id, a_end=dec["a_end"], b_start=dec["b_start"],
                            pre=dec["pre"], post=dec["post"], p=dec["p"], info=dec["info"], grade=dec["grade"],
                            media_dur=api._ed.media_dur(), fit=dec.get("fit"))
             except ops.EditError as e:
@@ -808,9 +906,11 @@ class SeamDesk:
         if msg != "":
             self._toast(msg or self.summary(dec, ar, br, auto))
         acts = self.after.pop(pair, None)
+        if not [x for x in (acts or ()) if x[1] != "keep"] and pair not in self.go:
+            self.flow.pop(pair, None)          # 이 자리의 확인표 작업이 끝남 (뒤에 사용자가 하는 것은 따로 되돌리기)
         for side, act in acts or ():
             try:
-                self.still_act(pair[0], pair[1], side, act)
+                self.still_act(pair[0], pair[1], side, act, _internal=True)
             except Exception as e:      # noqa: BLE001  정지 구간 처리를 못 해도 이음매는 그대로
                 api._log.warning("정지 구간 %s %s 못 함 %s: %s", side, act, pair, e)
         api._changed_async()
@@ -879,6 +979,9 @@ class SeamDesk:
                 d.update(state="error", label="분석 못 함", error=self.errors[pair])
             else:
                 d.update(state="none", label="처리 안 함")
+                if self.ok and self.auto:
+                    k = self.kind_of(by, a, b)
+                    d.update(pend=True, label="확인 전", amb=bool((k or {}).get("amb")))
             out.append(d)
         return out
 
@@ -911,6 +1014,7 @@ class SeamDesk:
         if res is None:
             if run:
                 self.tried.add((left, right))
+                self.flow.pop((left, right), None)
             if s and s.p.get("by") == "table" and (left, right) not in self.tried:
                 out["manual"] = True       # 확인표에서 '다른 숏/전환'으로 고른 자리: 사용자가 누를 때만 방법을 시험한다
                 return out
@@ -921,6 +1025,7 @@ class SeamDesk:
         out["methods"] = res["methods"]
         out["kind"] = res["kind"]
         out["skipped"] = res.get("skipped") or []
+        out["skip_why"] = res.get("skip_why") or ("cut_ok" if out["skipped"] else "")
         if s and s.kind == "nfc":
             out["label"] = self.labels.get(self._label_key(s))
         out["cands"] = [dict(c, i=i) for i, c in enumerate(res["cands"])][:8]
@@ -964,6 +1069,7 @@ class SeamDesk:
 
     def choose(self, left, right, method, pick=None, opts=None, vi=None):
         """다른 방법·후보·옵션으로 바꾼다. 미리 시험해 둔 방법(vi)은 바로, 옵션을 바꾼 것은 계산한 뒤 적용."""
+        self.flow.pop((left, right), None)
         api = self.api
         p = api._ed.project
         tl, by = p.timeline, p.media_by_id()
@@ -1014,6 +1120,7 @@ class SeamDesk:
 
     def reanalyze(self, left, right):
         """가장자리를 손으로 옮겨 풀린 이음매: 지금 자리를 새 기준으로 다시 분석하고 가장 나은 방법을 적용."""
+        self.flow.pop((left, right), None)
         api = self.api
         p = api._ed.project
         tl, by = p.timeline, p.media_by_id()
@@ -1224,10 +1331,12 @@ class SeamDesk:
         except OSError:
             self.api._log.warning("정지 구간 답 기록 실패")
 
-    def still_act(self, left, right, side, act):
+    def still_act(self, left, right, side, act, _internal=False):
         """act: cut(줄이기) · force(소리가 있어도 줄이기) · keep(그대로 두기) · undo(되돌리기)."""
         if side not in ("a", "b") or act not in ("cut", "force", "keep", "undo"):
             raise ValueError("알 수 없는 요청입니다")
+        if not _internal:
+            self.flow.pop((left, right), None)     # 사용자가 직접 한 것은 확인표 작업과 따로 되돌린다
         api = self.api
         with api._lock:
             p = api._ed.project

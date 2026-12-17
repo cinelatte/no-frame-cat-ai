@@ -171,7 +171,7 @@ class Api:
                       for m in p.media],
             "pos": self.pos, "playing": self.playing,
             "seam_badges": self._seams.badges(tl, p.media_by_id()), "bypass": self._bypass,
-            "seam_pending": len(self._seams.pending(tl, p.media_by_id())),
+            **self._seams.pending_view(tl, p.media_by_id()),
         }
 
     @safe
@@ -973,9 +973,9 @@ class Api:
     def seam_detail(self, left, right, run=False):
         return {"seam": self._seams.detail(left, right, run=bool(run))}
 
-    def seam_table(self):
-        """작업 전 확인표 (이음매 처리가 아직 없는 자리들)."""
-        return self._seams.table()
+    def seam_table(self, all=False):
+        """작업 전 확인표 (이음매 처리가 아직 없는 자리들). all: 이미 작업한 자리도 (확인표 다시 열기)."""
+        return self._seams.table(bool(all))
 
     def seam_confirm(self, rows):
         """확인표에서 고른 대로 작업한다. rows: [{left, right, kind: cont|shot|trans, color: bool, still: {a: cut|keep, b: ..}}]"""

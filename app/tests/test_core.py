@@ -543,6 +543,11 @@ class OpsTest(unittest.TestCase):
         # 늘리기: 처음 자리로 되돌리면(그냥 붙이기) 원래 배치와 같다
         t2 = ops.set_nfc_seam(t1, a.id, b.id, 120 * F, 0, p={"method": "plain"}, media_dur=md)
         self.assertEqual([(x.start, x.dur, x.src_in) for x in vclips(t2)], [(x.start, x.dur, x.src_in) for x in vclips(tl)])
+        # 확인표에서 다시 고르기: 처리를 걷어 내면 처음 배치·효과 없음·이음매 기록 없음 (소리 겹침은 남음)
+        t3 = ops.clear_nfc_seam(t1, a.id, b.id, 120 * F, 0, media_dur=md)
+        self.assertEqual([(x.start, x.dur, x.src_in) for x in vclips(t3)], [(x.start, x.dur, x.src_in) for x in vclips(tl)])
+        self.assertEqual([x.kind for x in vclips(t3)[1].fx], [])
+        self.assertEqual(sorted(x.kind for x in t3.seams), ["tr_black", "xfade"])
         self.assertEqual(t2.tracks[2].clips[0].start, 110 * F)
         s2 = next(x for x in t2.seams if x.kind == "nfc")                 # 그냥 붙이기도 고른 것으로 남는다
         self.assertEqual((s2.pre, s2.post, s2.p["method"]), (0, 0, "plain"))

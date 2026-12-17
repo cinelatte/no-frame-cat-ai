@@ -336,3 +336,19 @@ table.seamTable select { background: var(--field); color: var(--text); border: 1
 table.seamTable input[type=checkbox] { accent-color: var(--accent); }
 button.warnbtn { border-color: #e8b400; color: #e8b400; }
 .dim { opacity: .7; }
+/* 이음매 확인표: 알림 띠 · 확인 전 표시 · 다시 고르기 */
+.seamBanner { display: flex; align-items: center; gap: 12px; padding: 7px 12px; background: #f4a259; color: #1b1b1b; font-size: 13px; }
+.seamBanner[hidden] { display: none; }
+.seamBanner span { flex: 1; }
+.seamBanner .ambTxt { color: #7a2e00; font-weight: 700; }
+.seamBanner button { background: #1b1b1b; color: #fff; border: 0; border-radius: 4px; padding: 5px 14px; font-weight: 700; cursor: pointer; }
+.seamBanner button:disabled { opacity: .5; cursor: default; }
+.nfcb.pend { border-color: #f4a259; border-style: dashed; }
+.nfcb.pend i { background: #f4a259; color: #1b1b1b; }
+.nfcb.pend.amb i { background: #ffd166; }
+table.seamTable tr.done td { opacity: .85; }
+table.seamTable tr.chg td { background: rgba(255, 209, 102, .16); opacity: 1; }
+table.seamTable tr.focus td { box-shadow: inset 0 0 0 9999px rgba(46, 196, 182, .12); }
+table.seamTable .pendTxt { color: #f4a259; font-weight: 700; }
+table.seamTable .rowWarn { margin-top: 4px; font-size: 11px; color: #f4a259; max-width: 220px; line-height: 1.35; }
+table.seamTable .rowWarn[hidden] { display: none; }

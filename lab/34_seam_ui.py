@@ -28,9 +28,7 @@ with sync_playwright() as p:
     page.wait_for_function("window.__nfcState.v.tracks[0].clips.length === 2", timeout=20000)
     check("불러오면 이음매 표시가 바로 생김", page.locator(".nfcb").count() == 1)
     # 확인표 흐름: 표를 열어 '이어짐'으로 확인해야 방법을 시험해 적용한다
-    t = page.wait_for_selector(".toast[data-still='seamtable']", timeout=900000)
-    t.query_selector("button:has-text('확인표 열기')").click()
-    page.wait_for_selector("table.seamTable", timeout=20000)
+    page.wait_for_selector("table.seamTable", timeout=900000)     # 분석이 끝나면 확인표가 저절로 열림
     page.locator("select[data-i='0'][data-k='kind']").select_option("cont")
     page.locator("#modal button:has-text('이대로 작업')").click()
     page.wait_for_selector(".nfcb.done", timeout=900000)
