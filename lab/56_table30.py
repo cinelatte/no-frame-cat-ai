@@ -29,18 +29,18 @@ for i, r in enumerate(tab):
     good = r["kind"] == want; ok += good
     st = {s: v["sec"] for s, v in r["still"].items()}
     print(f"  {k} {r['names'][0][:-9]} → {r['names'][1][:-9]}: {r['kind']}{' ❓' if r['amb'] else ''} (정답 {want} {'맞음' if good else '다름'}) "
-          f"색 {'켬' if r['color'] else '끔'} 정지 {st or '없음'}")
-    pick.append({"left": r["left"], "right": r["right"], "kind": want, "color": want == "cont",
+          f"색 {'켬' if r['color'] else '끔'} 선명도 {'켬' if r.get('sharp') else '끔'} {(r.get('sharp_info') or {}).get('by', '')} {(r.get('sharp_info') or {}).get('gain', '')} 정지 {st or '없음'}")
+    pick.append({"left": r["left"], "right": r["right"], "kind": want, "color": want == "cont", "sharp": bool(r.get("sharp")),
                  "still": {s: ("cut" if k == "15" else "keep") for s in r["still"]}})
 print(f"판단 맞음 {ok}/{len(tab)}", flush=True)
 if KINDS_ONLY:
     api._close(); sys.exit()
 api.seam_confirm(pick)
 t2 = time.time()
-while time.time() - t2 < 6600:
+while time.time() - t2 < 9000:
     tl = api._ed.timeline
     left = sum(1 for p in pick if not any(s.left == p["left"] and s.right == p["right"] and s.kind == "nfc" for s in tl.seams))
-    if not left and not api._seams.go and not api._seams.busy:
+    if not left and not api._seams.go and not api._seams.busy and not api._seams.sharp_wait:
         break
     time.sleep(2)
 print(f"작업 끝 {time.time() - t2:.0f}초 (남은 자리 {left})", flush=True)
@@ -51,10 +51,13 @@ for i, p in enumerate(pick):
     if not s:
         print(f"  {k}: 처리 없음"); continue
     c = s.p.get("cand") or {}
+    _, bc = tl.find(p["right"])
+    mfx = next((x for x in bc.fx if x.id == "seammatch"), None)
+    mtxt = f" 맞춤(색 {mfx.p.get('strength')} 선명도 {mfx.p.get('sharp')}{' 서서히' if mfx.p.get('ramp') else ''})" if mfx else ""
     print(f"  {k}: {s.p.get('method')} 앞 끝 {s.p['a_end'] // F}장 뒤 시작 {s.p['b_start'] // F}장 처리 {s.pre // F}/{s.post // F}"
           f" 보정 {seamfit.describe(s.p.get('fit')) or '없음'} 검사 {(s.info or {}).get('check', {}).get('ratio', '-')}"
-          f"{' 원본대로: ' + s.p['fail'][:60] if s.p.get('fail') else ''}")
+          f"{mtxt}{' 원본대로: ' + s.p['fail'][:60] if s.p.get('fail') else ''}")
 for line in lines:
-    if "자동 적용 안 함" in line or "실패" in line or "못 함" in line:
+    if "자동 적용 안 함" in line or "실패" in line or "못 함" in line or "선명도 맞춤 " in line:
         print("  기록:", line[:200])
 api._close()

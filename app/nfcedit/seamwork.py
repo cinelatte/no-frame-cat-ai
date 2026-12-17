@@ -417,12 +417,16 @@ class MatchPlus:
 class MatchFx:
     """색감만 맞추기 (강도 0~1, 선명도 0~1). 예전 결과(ColorMatch 하나)도 그대로 읽는다."""
 
-    def __init__(self, cm, strength, sharp=1.0):
+    def __init__(self, cm, strength, sharp=1.0, ramp=None):
         self.cm, self.strength, self.sharp = cm, float(strength), float(sharp)
+        self.ramp = ramp          # [소재 프레임 번호, 장수]: 이음매 처리 구간이 끝난 뒤부터 선명도를 서서히 (튀지 않게)
 
     def __call__(self, frame, f):
         if isinstance(self.cm, MatchPlus):
-            return self.cm.apply(frame, f, self.strength, self.sharp)
+            sh = self.sharp
+            if self.ramp and sh > 0:
+                sh *= float(np.clip((f - self.ramp[0]) / max(1, self.ramp[1]), 0.0, 1.0))
+            return self.cm.apply(frame, f, self.strength, sh)
         return self.cm.apply(frame, self.strength)
 
 
@@ -470,7 +474,7 @@ def fx_chain(root, fx):
             cm = load_obj(root, x.p.get("ck"))
             if cm is None:
                 raise KeyError(x.id)
-            fns.append(MatchFx(cm, x.p.get("strength", 1.0), x.p.get("sharp", 1.0)))
+            fns.append(MatchFx(cm, x.p.get("strength", 1.0), x.p.get("sharp", 1.0), x.p.get("ramp")))
     if not fns:
         return None
 
@@ -586,16 +590,66 @@ def render_conform(out, path, ctx=None):
             src.close()
 
 
-def color_match(ref_path, ref_rng, tgt_path, tgt_rng, cancel=None):
-    """색감만 맞추기: 맞출 클립 → 기준 클립 색감 (0.1.13의 색감만 맞추기와 같은 계산). 클립에 보이는 구간에서 본다."""
+def _sources(pairs):
+    from nfc import cadence, io as nio
+    from nfc.trim import Trimmed
+    out = []
+    for path, rng in pairs:
+        r = cadence.Retimed(nio.FrameSource(path), cadence_of(path))
+        r.method = "opencv"
+        out.append(Trimmed(r, {"start": rng[0] / TPS, "end": rng[1] / TPS}))
+    return out
+
+
+def clip_sharp(ff, path, t0, dur, n=4):
+    """확인표용 가벼운 선명도 재료: 클립에 보이는 구간에서 고르게 n장 (한 번에 풀기) → regionmatch.sharp_stats."""
+    from nfc import regionmatch
+    from .prep import NOWIN
+    dur = max(dur, 0.2)
+    cmd = [ff, "-v", "error", "-nostdin", "-ss", f"{max(0.0, t0):.4f}", "-t", f"{dur:.4f}", "-i", path, "-an",
+           "-vf", f"fps={n / dur:.6f}", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
+    probe = cv2.VideoCapture(path)
+    W, H = int(probe.get(cv2.CAP_PROP_FRAME_WIDTH)), int(probe.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    probe.release()
+    raw = subprocess.run(cmd, capture_output=True, check=True, **NOWIN).stdout
+    k = len(raw) // (W * H * 3)
+    if not k:
+        raise ValueError("화면을 읽지 못했습니다")
+    fr = np.frombuffer(raw[:k * W * H * 3], np.uint8).reshape(k, H, W, 3)
+    if H > 1080:                  # 4K 등은 1080 기준으로 (잔결 기준이 1080)
+        fr = np.stack([cv2.resize(f, (int(round(W * 1080 / H)), 1080), interpolation=cv2.INTER_AREA) for f in fr])
+    return regionmatch.sharp_stats(list(fr))
+
+
+class _FxView:
+    """클립에 이미 걸린 효과(크기·위치 고정, 이음매 색감 등)를 입힌 모습으로 읽는다 — 보이는 그대로 견주게."""
+
+    def __init__(self, src, fn):
+        self.src, self.fn, self.n = src, fn, src.n
+
+    def get(self, i):
+        f = self.src.get(i)
+        return self.fn(f, self.src.real(int(np.clip(i, 0, self.n - 1))))
+
+    def real(self, i):
+        return self.src.real(i)
+
+    def close(self):
+        self.src.close()
+
+
+def color_match(ref_path, ref_rng, tgt_path, tgt_rng, cancel=None, ref_fx=None, tgt_fx=None):
+    """색감만 맞추기: 맞출 클립 → 기준 클립 색감 (0.1.13의 색감만 맞추기와 같은 계산). 클립에 보이는 구간에서 본다.
+    ref_fx·tgt_fx: 그 클립에 이미 걸려 남는 효과(프레임 함수) — 입힌 모습끼리 견준다 (예: 확대 보정으로 줄어든 잔결)."""
     from nfc import cadence, colormatch, io as nio, regionmatch
     from nfc.trim import Trimmed
     srcs = []
     try:
-        for path, rng in ((ref_path, ref_rng), (tgt_path, tgt_rng)):
+        for path, rng, fn in ((ref_path, ref_rng, ref_fx), (tgt_path, tgt_rng, tgt_fx)):
             r = cadence.Retimed(nio.FrameSource(path), cadence_of(path))
             r.method = "opencv"
-            srcs.append(Trimmed(r, {"start": rng[0] / TPS, "end": rng[1] / TPS}))
+            t = Trimmed(r, {"start": rng[0] / TPS, "end": rng[1] / TPS})
+            srcs.append(_FxView(t, fn) if fn else t)
         cm = colormatch.ColorMatch(colormatch.sample(srcs[0]), colormatch.sample(srcs[1]), cancel)
         rm = regionmatch.RegionMatch(srcs[0], srcs[1], cancel)
         return MatchPlus(cm, rm, srcs[1].real(0))

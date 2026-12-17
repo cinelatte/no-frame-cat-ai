@@ -412,6 +412,41 @@ class OpsTest(unittest.TestCase):
         tl2 = ops.set_nfc_seam(tl, a.id, b.id, a.src_in + a.dur, b.src_in, p={"method": "plain"})
         self.assertEqual(tl2.find(b.id)[1].fx, ())
 
+    def test_one_color_match_per_clip(self):
+        """한 클립에 색 맞춤은 하나만: 확인표(이음매) 색 맞춤과 우클릭 색감만 맞추기는 나중 것이 대신한다."""
+        from nfcore.model import Fx
+        ed = editor(2)
+        tl = ed.timeline
+        a, b = vclips(tl)
+        md = ed.media_dur()
+        user = Fx("color_match", ops.USER_MATCH, p={"ck": "c-u", "strength": 1.0, "sharp": 1.0})
+        t1 = ops.set_fx(tl, b.id, user)
+        m = {"ck": "c-s", "strength": 1.0, "sharp": 1.0}
+        t2 = ops.set_nfc_seam(t1, a.id, b.id, 120 * F, 0, p={"method": "hardcut"}, match=m, media_dur=md)
+        self.assertEqual([x.id for x in vclips(t2)[1].fx], [ops.SEAM_MATCH])            # 확인표가 우클릭 것을 대신함
+        t3 = ops.set_user_match(t2, b.id, user, drop=[ops.SEAM_MATCH])
+        self.assertEqual([x.id for x in vclips(t3)[1].fx], [ops.USER_MATCH])            # 우클릭이 확인표 것을 대신함
+        t4 = ops.set_nfc_seam(t3, a.id, b.id, 120 * F, 0, p={"method": "plain"}, media_dur=md)
+        self.assertEqual([x.id for x in vclips(t4)[1].fx], [ops.USER_MATCH])            # 색을 안 맞추는 처리는 그대로 둠
+        t5 = ops.clear_nfc_seam(t2, a.id, b.id, 120 * F, 0, media_dur=md)
+        self.assertEqual(vclips(t5)[1].fx, ())
+
+    def test_match_fx_ramp(self):
+        """이어짐 선명도 맞춤: 처리 구간이 끝난 뒤 정해진 장수 동안 서서히."""
+        from nfcedit import seamwork as sw
+        import numpy as np
+        seen = []
+
+        class R:
+            def apply(s, f, i, color, sharp):
+                seen.append(round(sharp, 2))
+                return f
+        mp = sw.MatchPlus(None, type("X", (), {"info": {"de_before": 1, "de_after": 2}, "apply": R().apply})(), 0)
+        fx = sw.MatchFx(mp, 0.0, 1.0, ramp=[100, 24])
+        for f in (90, 100, 112, 124, 200):
+            fx(np.zeros((2, 2, 3), np.uint8), f)
+        self.assertEqual(seen, [0.0, 0.0, 0.5, 1.0, 1.0])
+
     def test_match_plus_choice(self):
         """색감만 맞추기: 같은 물체 짝 방식이 색 차이를 줄이면 그 방식, 아니면 영역별, 둘 다 못 줄이면 색은 그대로."""
         from nfcedit import seamwork as sw

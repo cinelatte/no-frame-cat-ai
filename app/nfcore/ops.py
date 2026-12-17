@@ -609,6 +609,12 @@ def set_fx(tl, clip_id, fx: Fx):
     return _map_clip(tl, clip_id, fn)
 
 
+def set_user_match(tl, clip_id, fx: Fx, drop=()):
+    """우클릭 '색감만 맞추기': 효과를 붙이고, 같은 클립의 이음매 색 맞춤(drop의 id들)은 뗀다 — 색 맞춤이 겹치지 않게."""
+    tl = _map_clip(tl, clip_id, lambda c: replace(c, fx=tuple(x for x in c.fx if x.id not in tuple(drop))))
+    return set_fx(tl, clip_id, fx)
+
+
 def del_fx(tl, clip_id, fx_id):
     return _map_clip(tl, clip_id, lambda c: replace(c, fx=tuple(x for x in c.fx if x.id != fx_id)))
 
@@ -675,6 +681,8 @@ def set_seam(tl, left, right, kind="cut", pre=0, post=0, p=None, info=None, cand
 
 AUDIO_FADE = 21_168_000   # 이음매 처리한 자리의 소리 겹쳐 잇기 길이 (0.03초, 0.1.13과 같음)
 SEAM_GRADE = "seamgrade"  # 이음매 처리가 뒤 클립에 붙이는 색감 맞춤 효과의 id
+SEAM_MATCH = "seammatch"  # 확인표가 뒤 클립에 붙이는 색감·선명도 맞춤(영역별 방식) 효과의 id
+USER_MATCH = "colormatch"  # 우클릭 '색감만 맞추기' 효과의 id
 SEAM_FIT = "seamfit"      # 이음매 처리가 뒤 클립에 붙이는 고정 보정(크기·위치) 효과의 id
 
 
@@ -761,21 +769,26 @@ def _audio_pair(tl, left, right):
 
 
 def set_nfc_seam(tl, left, right, a_end, b_start, pre=0, post=0, p=None, info=None, cands=(), pick=-1,
-                 grade=None, media_dur=None, fit=None):
+                 grade=None, media_dur=None, fit=None, match=None):
     """이음매 처리(엔진)를 적용한다 — 되돌리기 한 번에 모두 풀린다.
     - 앞·뒤 클립을 고른 지점으로 다시 자르고 모든 트랙을 당기거나 민다
     - 이음매(kind='nfc')에 처리 구간(pre/post)과 설정(p)을 적는다. 'plain'(그냥 붙이기)도 고른 것으로 남긴다
     - 뒤 클립 전체 색감 맞춤 효과(grade: {'gk','base','b'})를 붙이거나 뗀다
     - 뒤 클립 전체 고정 보정(fit: seamfit.estimate 결과)을 붙이거나 뗀다 — 색감 맞춤보다 먼저 건다
+    - 뒤 클립 색감·선명도 맞춤(match: color_match 효과의 p)을 붙이거나 뗀다
+    - 색을 맞추면(grade·match) 그 클립의 우클릭 색감 맞춤은 뗀다 — 한 클립에 색 맞춤은 하나만 (나중 것이 대신함)
     - 연결된 소리는 이음매 자리에서 짧게 겹쳐 잇는다"""
     p = dict(p or {})
     tl = seam_retrim(tl, left, right, a_end, b_start, media_dur)
     _, b = tl.find(right)
-    fx = [x for x in b.fx if x.id not in (SEAM_GRADE, SEAM_FIT)]
+    drop = (SEAM_GRADE, SEAM_FIT, SEAM_MATCH) + ((USER_MATCH,) if grade or match else ())
+    fx = [x for x in b.fx if x.id not in drop]
     if fit:
         fx.append(Fx("fit", SEAM_FIT, p=dict(fit)))
     if grade:
         fx.append(Fx("grade", SEAM_GRADE, p=dict(grade)))
+    if match:
+        fx.append(Fx("color_match", SEAM_MATCH, p=dict(match)))
     tl = _map_clip(tl, right, lambda c: replace(c, fx=tuple(fx)))
     p.update(a_end=a_end, b_start=b_start)
     old = next((s for s in tl.seams if s.left == left and s.right == right), None)
@@ -797,7 +810,7 @@ def clear_nfc_seam(tl, left, right, a_end, b_start, media_dur=None):
     이음매 기록을 지운다 (확인표에서 다시 고를 때). 소리 겹침(xfade)은 그대로."""
     tl = seam_retrim(tl, left, right, a_end, b_start, media_dur)
     _, b = tl.find(right)
-    fx = tuple(x for x in b.fx if x.id not in (SEAM_GRADE, SEAM_FIT))
+    fx = tuple(x for x in b.fx if x.id not in (SEAM_GRADE, SEAM_FIT, SEAM_MATCH))
     if fx != b.fx:
         tl = _map_clip(tl, right, lambda c: replace(c, fx=fx))
     return replace(tl, seams=tuple(s for s in tl.seams if not (s.left == left and s.right == right and s.kind == "nfc")))
@@ -956,7 +969,7 @@ OPS = {
     "split": split, "delete_range": delete_range, "delete_clips": delete_clips,
     "ripple_delete_clips": ripple_delete_clips,
     "trim": trim, "move": move, "drop_clips": drop_clips,
-    "set_clip": set_clip, "set_fx": set_fx, "del_fx": del_fx, "unlink": unlink, "silence": silence,
+    "set_clip": set_clip, "set_fx": set_fx, "set_user_match": set_user_match, "del_fx": del_fx, "unlink": unlink, "silence": silence,
     "set_seam": set_seam, "set_markers": set_markers,
     "set_transition": set_transition, "remove_seam": remove_seam,
     "move_track": move_track, "set_xform": set_xform,
@@ -967,7 +980,7 @@ OPS = {
 LABELS = {
     "add_track": "트랙 추가", "set_track": "트랙 설정", "remove_track": "트랙 지우기", "place": "놓기", "append_media": "영상 추가",
     "insert": "끼워 넣기", "split": "자르기", "delete_range": "구간 지우기", "delete_clips": "지우기", "ripple_delete_clips": "지우고 당겨 붙이기",
-    "trim": "다듬기", "move": "옮기기", "drop_clips": "옮기기", "set_clip": "클립 설정", "set_fx": "효과", "del_fx": "효과 지우기",
+    "trim": "다듬기", "move": "옮기기", "drop_clips": "옮기기", "set_clip": "클립 설정", "set_fx": "효과", "set_user_match": "색감만 맞추기", "del_fx": "효과 지우기",
     "unlink": "연결 풀기", "silence": "무음으로", "set_seam": "이음매 처리", "set_markers": "표시",
     "set_transition": "전환", "remove_seam": "전환 지우기",
     "move_track": "트랙 순서 바꾸기", "set_xform": "이미지 크기·위치",

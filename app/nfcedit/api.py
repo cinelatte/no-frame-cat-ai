@@ -1027,13 +1027,23 @@ class Api:
         p = self._ed.project
         tl, by = p.timeline, p.media_by_id()
         (_, c), (_, r) = tl.find(clip_id), tl.find(ref_id)
+        from nfcore import ops as _ops
+        if any(x.id == _ops.SEAM_GRADE and x.on for x in c.fx):
+            s = next((x for x in tl.seams if x.right == c.id and x.kind == "nfc"), None)
+            if s and (s.pre or s.post):
+                raise ValueError("이어짐 이음매에서 색을 맞춘 클립입니다 (이음매 처리 화면과 이어져 있어 따로 바꿀 수 없음). "
+                                 "확인표에서 그 이음매의 색 맞춤을 끄고 다시 해 주세요")
         tp, rp = by[c.media].path, by[r.media].path
         cr, rr = [c.src_in, c.src_in + c.dur], [r.src_in, r.src_in + r.dur]
         rname = os.path.basename(rp)
         root = self._cache
 
+        keep = [x for x in c.fx if x.id not in (_ops.USER_MATCH, _ops.SEAM_MATCH, _ops.SEAM_GRADE)]
+        rfx, tfx = self._seams._a_fx(r), sw.fx_chain(root, keep)
+
         def run(ctx):
-            cm = sw.color_match(rp, rr, tp, cr, _Cancel(ctx))
+            # 기준 클립은 걸린 효과까지 입힌 모습, 맞출 클립은 남는 효과(크기·위치 고정 등)만 입힌 모습으로 견준다
+            cm = sw.color_match(rp, rr, tp, cr, _Cancel(ctx), ref_fx=rfx, tgt_fx=tfx)
             return {"ck": sw.save_obj(root, cm, "c"), "info": cm.info}
 
         def done(job):
@@ -1043,11 +1053,15 @@ class Api:
                     _, cc = self._ed.timeline.find(clip_id)
                 except KeyError:
                     return
-                old = next((x for x in cc.fx if x.kind == "color_match"), None)
-                self._ed.do("set_fx", clip_id=clip_id, fx=Fx("color_match", old.id if old else "colormatch",
-                                                             p={"ck": res["ck"], "strength": float(strength), "sharp": 1.0,
-                                                                "ref": rname, "info": sw._clean(res["info"])}))
+                from nfcore import ops as _ops
+                drop = [x.id for x in cc.fx if x.id in (_ops.SEAM_GRADE, _ops.SEAM_MATCH)]
+                self._ed.do("set_user_match", clip_id=clip_id, drop=drop,
+                            fx=Fx("color_match", _ops.USER_MATCH, p={"ck": res["ck"], "strength": float(strength), "sharp": 1.0,
+                                                                    "ref": rname, "info": sw._clean(res["info"]),
+                                                                    "src": {"ref": r.media, "rr": rr, "tr": cr}}))
             i = res["info"]
+            self._log.info("색감만 맞추기 %s ← 기준 %s: %s%s", os.path.basename(tp), rname, sw._clean(i),
+                           f" (이음매 색 맞춤 {len(drop)}개를 대신함)" if drop else "")
             de = f" · 색 차이 {i.get('de_before')} → {i.get('de_after')}" if i.get("de_before") is not None else ""
             shp = i.get("sharp") or {}
             sh = f" · 선명도 맞춤 {shp.get('by', '')} 잔결 {round(1 + (shp.get('gain') or 0), 1)}배" if (shp.get("gain") or 0) > 0.05 else " · 선명도는 차이가 거의 없어 그대로"

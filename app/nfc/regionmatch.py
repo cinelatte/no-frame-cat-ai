@@ -59,7 +59,7 @@ def _region_means(frames):
 
 def _skin(frames):
     """피부(무게 0.6 넘는 곳)의 밝기 백분위 · 색조 가운데값 · 잔결(σ1) · 얼굴 크기(화소, 원래 크기 기준)."""
-    xs, dets, sizes = [], [], []
+    xs, dets, sizes, af, bf = [], [], [], [], []
     for f in frames:
         s = _small(f)
         x = lab_of(s)
@@ -67,6 +67,7 @@ def _skin(frames):
         if m.sum() < 60:
             continue
         xs.append(x[m])
+        af.append(float(np.median(x[m][:, 1]))); bf.append(float(np.median(x[m][:, 2])))
         lab = lab_of(f)
         mf = cv2.resize(m.astype(np.uint8), (f.shape[1], f.shape[0]), interpolation=cv2.INTER_NEAREST)
         mf = cv2.erode(mf, np.ones((9, 9), np.uint8)) > 0
@@ -77,7 +78,8 @@ def _skin(frames):
     if not xs:
         return None
     x = np.concatenate(xs)
-    return {"q": np.percentile(x[:, 0], QS).astype(np.float64), "a": float(np.median(x[:, 1])), "b": float(np.median(x[:, 2])),
+    # 색조: 장마다의 가운데값을 고르게 평균 (얼굴이 크게 찍힌 장에 끌려가지 않게)
+    return {"q": np.percentile(x[:, 0], QS).astype(np.float64), "a": float(np.mean(af)), "b": float(np.mean(bf)),
             "det": float(np.mean(dets)) if dets else None, "size": float(np.mean(sizes)) if sizes else None}
 
 
@@ -99,6 +101,28 @@ def _gain(ref, tgt):
         return 0.0
     r = ref / tgt
     return float(np.clip(r - 1, 0, 1.0) * GAIN_MAX)
+
+
+def sharp_stats(frames):
+    """한 컷의 선명도 재료 (확인표용, 몇 장): 피부 잔결·얼굴 크기, 초점 맞은 곳 잔결."""
+    sk = _skin(frames)
+    fd = _focus_detail(frames)
+    return {"det": sk["det"] if sk else None, "size": sk["size"] if sk else None, "focus": fd}
+
+
+def sharp_gain(r, t):
+    """기준 컷 r → 맞출 컷 t (sharp_stats): {"by", "ref", "tgt", "gain"} — RegionMatch와 같은 기준."""
+    if r.get("det") and t.get("det"):
+        sz = t["size"]
+        ref_d = r["det"] * (min(1.0, (r["size"] or sz or 1) / (sz or 1)) ** 0.5 if sz else 1.0)
+        return {"by": "얼굴", "ref": round(r["det"], 3), "tgt": round(t["det"], 3), "gain": round(_gain(ref_d, t["det"]), 2)}
+    rd, td = r.get("focus"), t.get("focus")
+    return {"by": "초점 맞은 곳", "ref": round(rd or 0, 3), "tgt": round(td or 0, 3),
+            "gain": round(min(FOCUS_MAX, 0.5 * _gain(rd, td)), 2)}
+
+
+def measure_sharp(ref, tgt):
+    return sharp_gain(sharp_stats(ref), sharp_stats(tgt))
 
 
 class RegionMatch:
@@ -136,17 +160,34 @@ class RegionMatch:
         rs = _skin(ref)
         self.has_skin = rs is not None
         # 1초마다 대상의 피부 (앞뒤 0.4초 세 장)
-        self.times, self.tq, self.ta, self.tb, tdet, tsize = [], [], [], [], [], []
+        self.times, self.tq, self.ta, self.tb, tdet, tsize, mids = [], [], [], [], [], [], []
         dur = tn / FPS
         for t in np.arange(0, max(dur, 1e-3), 1.0):
-            ss = _skin(frames(tgt_src, [round((t + dt) * FPS) for dt in (-0.4, 0, 0.4)]))
+            fr3 = frames(tgt_src, [round((t + dt) * FPS) for dt in (-0.4, 0, 0.4)])
+            ss = _skin(fr3)
             if ss is None:
                 continue
+            mids.append((float(t), _small(fr3[1])))
             self.times.append(float(t)); self.tq.append(ss["q"].tolist()); self.ta.append(ss["a"]); self.tb.append(ss["b"])
             tdet.append(ss["det"]); tsize.append(ss["size"])
         self.skin_ok = self.has_skin and len(self.times) > 0
+        self.ca, self.cb = [0.0] * len(self.times), [0.0] * len(self.times)
+        self.gains = []
         if self.skin_ok:
             self.refq, self.refa, self.refb = rs["q"].tolist(), rs["a"], rs["b"]
+            # 한 번 맞춰 보고 남은 피부 색조 차이를 더 옮긴다: 영역 무게를 넓게 흐려서 피부 가장자리·작은 얼굴은
+            # 덜 옮겨지기 때문 (그대로 두면 피부가 기준보다 붉게 남음)
+            for k, (t, fs) in enumerate(mids):
+                chk()
+                ta, tb = self.ta[k], self.tb[k]
+                x = lab_of(self.apply(fs, int(round(t * FPS)), 1.0, 0.0))
+                m = memb(x)[0] > 0.6
+                if m.sum() < 60:
+                    continue
+                want_a = ta + SKIN_AB * float(np.clip(self.refa - ta, -6, 6))
+                want_b = tb + SKIN_AB * float(np.clip(self.refb - tb, -6, 6))
+                self.ca[k] = float(np.clip(want_a - np.median(x[m][:, 1]), -2, 2))
+                self.cb[k] = float(np.clip(want_b - np.median(x[m][:, 2]), -2, 2))
         # 선명도: 피부가 있으면 얼굴 잔결(얼굴 크기 감안), 없으면 초점이 맞은 곳
         self.gains, self.sharp_info = [], {}
         if self.skin_ok and rs["det"]:
@@ -176,7 +217,9 @@ class RegionMatch:
             return None, 0.0, 0.0, float(np.interp(t, self.times, self.gains)) if self.gains else 0.0
         tq = np.asarray(self.tq)
         q = np.array([np.interp(t, self.times, tq[:, k]) for k in range(len(QS))])
-        return q, float(np.interp(t, self.times, self.ta)), float(np.interp(t, self.times, self.tb)), \
+        ca = float(np.interp(t, self.times, getattr(self, "ca", [0.0] * len(self.times))))
+        cb = float(np.interp(t, self.times, getattr(self, "cb", [0.0] * len(self.times))))
+        return q, float(np.interp(t, self.times, self.ta)) - ca / SKIN_AB, float(np.interp(t, self.times, self.tb)) - cb / SKIN_AB, \
             float(np.interp(t, self.times, self.gains)) if self.gains else 0.0
 
     def apply(self, f, i, color=1.0, sharp=1.0):
