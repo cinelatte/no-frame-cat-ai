@@ -193,16 +193,34 @@ function colorFxHtml(c) {
   const fx = (c.fx || []).filter(x => x.on);
   const g = fx.find(x => x.kind === "grade"), cm = fx.find(x => x.kind === "color_match");
   let h = g ? `<div class="note">앞 영상에 맞춘 <b>이음매 색감 맞춤</b>이 이 클립 전체에 걸려 있습니다. 이음매 표시를 눌러 바꿀 수 있습니다.</div>` : "";
-  if (cm) h += `<h4>색감만 맞추기</h4><div class="prop"><span class="k">기준</span><span class="v">${esc(cm.p.ref || "")}</span>
-    <span class="k">강도</span><span class="v"><input type="range" min="0" max="100" step="5" value="${Math.round((cm.p.strength ?? 1) * 100)}" data-cmstr="${c.id}" style="width:120px"> <span id="cmv">${Math.round((cm.p.strength ?? 1) * 100)}%</span></span></div>
-    <div class="btnCol"><button data-cmoff="${c.id}">색감 맞춤 지우기</button></div>`;
+  if (cm) {
+    const inf = cm.p.info || {}, shp = inf.sharp || null;
+    const pct = v => Math.round((v ?? 1) * 100);
+    const de = inf.de_before != null ? `${inf.de_before} → ${inf.de_after}` : "";
+    const sharpTxt = shp ? ((shp.gain || 0) > 0.05 ? `${shp.by} 잔결을 기준 컷만큼 (약 ${(1 + shp.gain).toFixed(1)}배)` : "기준 컷과 차이가 거의 없음") : "";
+    h += `<h4>색감만 맞추기</h4><div class="prop"><span class="k">기준</span><span class="v">${esc(cm.p.ref || "")}</span>
+    ${inf.method ? `<span class="k">방식</span><span class="v">${esc(inf.method)}${de ? ` · 색 차이 ${de}` : ""}</span>` : ""}
+    <span class="k">색감</span><span class="v"><input type="range" min="0" max="100" step="5" value="${pct(cm.p.strength)}" data-cmstr="${c.id}" style="width:120px"${inf.use === "none" ? " disabled" : ""}> <span id="cmv">${pct(cm.p.strength)}%</span></span>
+    ${shp ? `<span class="k">선명도</span><span class="v"><input type="range" min="0" max="100" step="5" value="${pct(cm.p.sharp)}" data-cmshp="${c.id}" style="width:120px"${(shp.gain || 0) > 0.05 ? "" : " disabled"}> <span id="cmsv">${pct(cm.p.sharp)}%</span>
+      <div class="dim" style="margin-top:3px">${esc(sharpTxt)}</div></span>` : ""}</div>
+    <div class="btnCol"><button data-cmbp="1" class="${S.v.bypass ? "on" : ""}">${S.v.bypass ? "맞추기 전 모습 끄기" : "맞추기 전과 비교 (잠시 끄고 보기)"}</button>
+      <button data-cmoff="${c.id}">색감 맞춤 지우기</button></div>`;
+  }
   return h;
 }
-document.addEventListener("input", e => { const el = e.target.closest("[data-cmstr]"); if (el) $("cmv").textContent = el.value + "%"; });
+document.addEventListener("click", e => {
+  if (!e.target.closest("[data-cmbp]")) return;
+  api.set_bypass(!S.v.bypass).then(r => { apply(r); status(S.v.bypass ? "맞추기 전 모습입니다 (색감 맞춤·이음매 처리 꺼짐)" : "맞춘 모습으로 돌아왔습니다"); });
+});
+document.addEventListener("input", e => {
+  const el = e.target.closest("[data-cmstr]"); if (el) $("cmv").textContent = el.value + "%";
+  const es = e.target.closest("[data-cmshp]"); if (es) $("cmsv").textContent = es.value + "%";
+});
 document.addEventListener("change", e => {
-  const el = e.target.closest("[data-cmstr]"); if (!el) return;
-  const [, c] = findClip(el.dataset.cmstr); const cm = c && (c.fx || []).find(x => x.kind === "color_match"); if (!cm) return;
-  doOp("set_fx", { clip_id: c.id, fx: Object.assign({}, cm, { p: Object.assign({}, cm.p, { strength: el.value / 100 }) }) });
+  const el = e.target.closest("[data-cmstr],[data-cmshp]"); if (!el) return;
+  const id = el.dataset.cmstr || el.dataset.cmshp, key = el.dataset.cmstr ? "strength" : "sharp";
+  const [, c] = findClip(id); const cm = c && (c.fx || []).find(x => x.kind === "color_match"); if (!cm) return;
+  doOp("set_fx", { clip_id: c.id, fx: Object.assign({}, cm, { p: Object.assign({}, cm.p, { [key]: el.value / 100 }) }) });
 });
 
 // ── 이음매 처리 (서로 다른 영상이 맞닿은 자리) ──────────────

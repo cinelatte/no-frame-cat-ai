@@ -1045,11 +1045,13 @@ class Api:
                     return
                 old = next((x for x in cc.fx if x.kind == "color_match"), None)
                 self._ed.do("set_fx", clip_id=clip_id, fx=Fx("color_match", old.id if old else "colormatch",
-                                                             p={"ck": res["ck"], "strength": float(strength),
+                                                             p={"ck": res["ck"], "strength": float(strength), "sharp": 1.0,
                                                                 "ref": rname, "info": sw._clean(res["info"])}))
             i = res["info"]
-            de = f" (색 차이 {i.get('de_before')} → {i.get('de_after')})" if "de_before" in i else ""
-            self._notify({"type": "toast", "text": f"색감 맞춤 — 기준: {rname}{de}  (Ctrl+Z로 되돌리기)"})
+            de = f" · 색 차이 {i.get('de_before')} → {i.get('de_after')}" if i.get("de_before") is not None else ""
+            shp = i.get("sharp") or {}
+            sh = f" · 선명도 맞춤 {shp.get('by', '')} 잔결 {round(1 + (shp.get('gain') or 0), 1)}배" if (shp.get("gain") or 0) > 0.05 else " · 선명도는 차이가 거의 없어 그대로"
+            self._notify({"type": "toast", "text": f"색감 맞춤 — 기준: {rname} ({i.get('method', '')}){de}{sh}  (Ctrl+Z로 되돌리기)"})
             self._changed_async()
         self._after[f"cm-{clip_id}"] = done
         self._q.add("colormatch", run, lane="seam", prio=9, key=f"cm-{clip_id}", label="색감 맞추기")

@@ -390,13 +390,39 @@ class FitFx:
         return seamfit.apply(frame, self.m, self.bars)
 
 
-class MatchFx:
-    """색감만 맞추기 (colormatch.ColorMatch, 강도 0~1)."""
+class MatchPlus:
+    """색감만 맞추기 결과: 같은 장소(같은 물체 짝이 충분)면 0.1.13 방식(ColorMatch)으로 색을, 장면이 다른 숏이면
+    영역별 방식(regionmatch)으로 색을 맞추고, 선명도는 늘 영역별 방식의 잔결 맞추기로. 맞춘 뒤 색 차이가 커지면 색은 그대로."""
 
-    def __init__(self, cm, strength):
-        self.cm, self.strength = cm, float(strength)
+    def __init__(self, cm, rm, f0):
+        self.cm, self.rm, self.f0 = cm, rm, int(f0)
+        ci, ri = dict(cm.info) if cm is not None else {}, dict(rm.info)
+        if cm is not None and ci.get("method") in ("pairs", "linear") and ci.get("de_after", 0) < ci.get("de_before", 1):
+            self.use, de = "objects", ci
+        elif ri.get("de_after", 9) < ri.get("de_before", 0):
+            self.use, de = "region", ri
+        else:
+            self.use, de = "none", ri
+        self.info = {"method": {"objects": "같은 물체끼리", "region": "영역별", "none": "색은 그대로"}[self.use],
+                     "use": self.use, "de_before": de.get("de_before"),
+                     "de_after": de.get("de_after") if self.use != "none" else de.get("de_before"),
+                     "sharp": ri.get("sharp"), "old": ci.get("method")}
+
+    def apply(self, frame, f, strength=1.0, sharp=1.0):
+        if self.use == "objects":
+            frame = self.cm.apply(frame, strength)
+        return self.rm.apply(frame, f - self.f0, strength if self.use == "region" else 0.0, sharp)
+
+
+class MatchFx:
+    """색감만 맞추기 (강도 0~1, 선명도 0~1). 예전 결과(ColorMatch 하나)도 그대로 읽는다."""
+
+    def __init__(self, cm, strength, sharp=1.0):
+        self.cm, self.strength, self.sharp = cm, float(strength), float(sharp)
 
     def __call__(self, frame, f):
+        if isinstance(self.cm, MatchPlus):
+            return self.cm.apply(frame, f, self.strength, self.sharp)
         return self.cm.apply(frame, self.strength)
 
 
@@ -444,7 +470,7 @@ def fx_chain(root, fx):
             cm = load_obj(root, x.p.get("ck"))
             if cm is None:
                 raise KeyError(x.id)
-            fns.append(MatchFx(cm, x.p.get("strength", 1.0)))
+            fns.append(MatchFx(cm, x.p.get("strength", 1.0), x.p.get("sharp", 1.0)))
     if not fns:
         return None
 
@@ -562,7 +588,7 @@ def render_conform(out, path, ctx=None):
 
 def color_match(ref_path, ref_rng, tgt_path, tgt_rng, cancel=None):
     """색감만 맞추기: 맞출 클립 → 기준 클립 색감 (0.1.13의 색감만 맞추기와 같은 계산). 클립에 보이는 구간에서 본다."""
-    from nfc import cadence, colormatch, io as nio
+    from nfc import cadence, colormatch, io as nio, regionmatch
     from nfc.trim import Trimmed
     srcs = []
     try:
@@ -570,7 +596,9 @@ def color_match(ref_path, ref_rng, tgt_path, tgt_rng, cancel=None):
             r = cadence.Retimed(nio.FrameSource(path), cadence_of(path))
             r.method = "opencv"
             srcs.append(Trimmed(r, {"start": rng[0] / TPS, "end": rng[1] / TPS}))
-        return colormatch.ColorMatch(colormatch.sample(srcs[0]), colormatch.sample(srcs[1]), cancel)
+        cm = colormatch.ColorMatch(colormatch.sample(srcs[0]), colormatch.sample(srcs[1]), cancel)
+        rm = regionmatch.RegionMatch(srcs[0], srcs[1], cancel)
+        return MatchPlus(cm, rm, srcs[1].real(0))
     finally:
         for x in srcs:
             x.close()

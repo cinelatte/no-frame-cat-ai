@@ -412,6 +412,58 @@ class OpsTest(unittest.TestCase):
         tl2 = ops.set_nfc_seam(tl, a.id, b.id, a.src_in + a.dur, b.src_in, p={"method": "plain"})
         self.assertEqual(tl2.find(b.id)[1].fx, ())
 
+    def test_match_plus_choice(self):
+        """색감만 맞추기: 같은 물체 짝 방식이 색 차이를 줄이면 그 방식, 아니면 영역별, 둘 다 못 줄이면 색은 그대로."""
+        from nfcedit import seamwork as sw
+        import numpy as np
+
+        class F:
+            def __init__(s, info, add):
+                s.info, s.add = info, add
+            def apply(s, f, *a):
+                return np.clip(f.astype(int) + s.add * (a[1] if len(a) > 1 else a[0]), 0, 255).astype(np.uint8)
+        rm = F({"de_before": 3.0, "de_after": 1.0, "sharp": {"gain": 0.0}}, 1)
+        f = np.full((4, 4, 3), 100, np.uint8)
+        mp = sw.MatchPlus(F({"method": "pairs", "de_before": 2.0, "de_after": 1.0}, 10), rm, 5)
+        self.assertEqual(mp.use, "objects")
+        mp = sw.MatchPlus(F({"method": "pairs", "de_before": 2.0, "de_after": 2.1}, 10), rm, 5)
+        self.assertEqual(mp.use, "region")
+        mp = sw.MatchPlus(None, F({"de_before": 1.0, "de_after": 1.2, "sharp": {}}, 1), 5)
+        self.assertEqual((mp.use, mp.info["de_after"]), ("none", 1.0))
+
+    def test_region_match(self):
+        """장면이 다른 숏의 색·선명도 맞추기: 색 차이가 줄고, 흐린 얼굴은 잔결을 키우며, 강도 0이면 그대로."""
+        import cv2
+        import numpy as np
+        from nfc import regionmatch as RM
+
+        def scene(skin, blur):
+            img = np.zeros((270, 480, 3), np.uint8); img[:] = (60, 30, 20)                    # 밤 배경 (푸른 빛)
+            cv2.rectangle(img, (0, 180), (480, 270), (40, 55, 75), -1)                          # 갈색 옷
+            rng = np.random.default_rng(3)
+            face = np.clip(np.array(skin, np.float32) + rng.normal(0, 14, (120, 100, 3)), 0, 255).astype(np.uint8)
+            img[50:170, 190:290] = face
+            return cv2.GaussianBlur(img, (0, 0), blur) if blur else img
+
+        class Src:
+            def __init__(self, fr):
+                self.fr, self.n = fr, len(fr)
+
+            def get(self, i):
+                return self.fr[int(i)]
+        ref = Src([scene((120, 140, 175), 0) for _ in range(48)])
+        tgt = Src([scene((125, 130, 190), 2.0) for _ in range(48)])     # 더 붉은 피부 + 흐림
+        rm = RM.RegionMatch(ref, tgt, threading.Event())   # 편집기는 is_set() 모양을 넘긴다
+        self.assertLess(rm.info["de_after"], rm.info["de_before"])
+        self.assertGreater(rm.info["sharp"]["gain"], 0.3)
+        f = tgt.get(10)
+        self.assertTrue(np.array_equal(rm.apply(f, 10, 0.0, 0.0), f))
+        g = rm.apply(f, 10)
+        self.assertEqual((g.shape, g.dtype), (f.shape, f.dtype))
+        L = lambda x: cv2.cvtColor(x, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        det = lambda x: float(np.abs(L(x) - cv2.GaussianBlur(L(x), (0, 0), 1.0))[60:160, 200:280].mean())
+        self.assertGreater(det(g), det(f) * 1.2)
+
     def test_seam_kind_bars(self):
         import numpy as np
         from nfcedit import seamkind as sk
