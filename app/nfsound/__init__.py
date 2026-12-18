@@ -1,8 +1,9 @@
 """소리 엔진: NO BGM CAT(배경음악 없애기)과 구간 채우기.
 
 - fill.py   : 구간 채우기 (같은 소리의 비슷한 배경 소리 / 무음) — numpy만 쓴다. 편집기 안에서 바로 돈다.
-- nbc.py    : 설치된 NO BGM CAT 찾기, 일꾼 프로세스(그 설치의 PyTorch·모델로 분리) 다루기
-- worker.py : NO BGM CAT의 파이썬으로 도는 일꾼. 분리 코드는 저장소의 bgm/app/nobgmcat 를 쓴다 (한 곳에서만 고친다)
+- parts.py  : 분리 부품(PyTorch·모델) 받기 — 사용자가 고른 한 폴더에 두고 판이 바뀌어도 계속 쓴다
+- runner.py : 일꾼 프로세스 다루기 (NO FRAME CAT 파이썬 + 받아 둔 부품)
+- worker.py : 일꾼. 분리 코드는 저장소의 bgm/app/nobgmcat 를 쓴다 (한 곳에서만 고친다)
 - clean.py  : 소리 손질 결과 파일 만들기 (분리 → 시간 맞추기 → 구간 채우기)
-NO FRAME CAT 본체에는 PyTorch를 넣지 않는다 (가볍게). 분리는 일꾼 프로세스에서만 한다.
+편집 화면 프로세스는 PyTorch를 불러오지 않는다 (가볍게). 분리는 일꾼 프로세스에서만 한다.
 """

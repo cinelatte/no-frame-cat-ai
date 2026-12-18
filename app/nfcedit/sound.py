@@ -13,7 +13,7 @@ import os
 import threading
 import time
 
-from nfsound import clean, nbc
+from nfsound import clean, parts as partsmod, runner
 
 from .media import tools
 
@@ -44,38 +44,96 @@ class SoundDesk:
         self._worker = None
         self._wlock = threading.Lock()
         self._sent = 0.0
-        self.nbc = {"ok": False, "reason": "", "root": ""}
-        threading.Thread(target=self.find, daemon=True).start()
+        self.parts = {"state": "none", "f": 0.0, "msg": ""}      # 부품 받기: none | busy | done | error
+        self._pjob = None
 
-    # ── NO BGM CAT 찾기 ─────────────────────────────
-    def find(self):
-        self.nbc = nbc.locate(self.api._settings.get("nbc_root", ""))
-        self.api._log.info("NO BGM CAT: %s", self.nbc.get("root") or self.nbc.get("reason"))
-        return self.nbc
+    # ── 부품 (PyTorch·모델) ─────────────────────────
+    def parts_root(self):
+        return self.api._settings.get("parts_root", "")
 
-    def set_root(self, root):
-        py, why = nbc.check_root(root)
-        if not py:
-            raise ValueError(why)
-        self.api._settings["nbc_root"] = root
+    def _status(self):
+        """부품 상태 (화면을 그릴 때마다 부르므로 2초 동안은 다시 보지 않는다)."""
+        now = time.time()
+        c = getattr(self, "_pst", None)
+        if c and c[0] == self.parts_root() and now - c[1] < 2.0:
+            return c[2]
+        st = partsmod.status(self.parts_root())
+        self._pst = (self.parts_root(), now, st)
+        return st
+
+    def parts_view(self):
+        st = self._status()
+        if st["ok"]:
+            self.parts = {"state": "done", "f": 1.0, "msg": ""}
+        return dict(st, state=self.parts["state"], f=self.parts["f"], msg=self.parts["msg"],
+                    default=self._default(), need_text=partsmod.gb(st["need"]))
+
+    def _default(self):
+        if not getattr(self, "_droot", None):
+            self._droot = partsmod.default_root()
+        return self._droot
+
+    def parts_ok(self):
+        return self._status()["ok"]
+
+    def start_parts(self, root):
+        root = partsmod.normalize(root)
+        if self.parts["state"] == "busy":
+            return
+        self.api._settings["parts_root"] = root
         self.api._save_settings()
-        with self._wlock:
-            if self._worker:
-                self._worker.close()
-            self._worker = None
-        self.find()
-        for k, v in list(self.st.items()):          # 찾지 못해 멈췄던 것은 다시 한다
-            if v["state"] in ("need", "error"):
-                del self.st[k]
+        self._pst = None
+        self.parts = {"state": "busy", "f": 0.0, "msg": "받을 준비 중"}
+        self._push_parts(force=True)
+
+        def run(ctx):
+            try:
+                partsmod.install(root, self._parts_prog, lambda: ctx.job._cancel, self.api._log)
+            except partsmod.Cancel:
+                self.parts = {"state": "none", "f": 0.0, "msg": "받기를 멈췄습니다. 다시 받으면 받은 부분부터 이어 받습니다."}
+                self._push_parts(force=True)
+                return None
+            except partsmod.PartsError as e:
+                self.parts = {"state": "error", "f": 0.0, "msg": str(e)}
+                self.api._log.warning("부품 받기 실패: %s", e)
+                self._push_parts(force=True)
+                raise RuntimeError(str(e))
+            except Exception:      # noqa: BLE001
+                self.parts = {"state": "error", "f": 0.0, "msg": "부품을 받지 못했습니다. 기록 폴더의 editor.log를 봐 주세요."}
+                self.api._log.exception("부품 받기 실패")
+                self._push_parts(force=True)
+                raise
+            self.parts = {"state": "done", "f": 1.0, "msg": ""}
+            self._pst = None
+            self.api._log.info("배경음악 없애기 부품 준비 끝: %s", root)
+            for k, v in list(self.st.items()):          # 부품을 기다리던 것은 다시 한다
+                if v["state"] in ("need", "error"):
+                    del self.st[k]
+            self._push_parts(force=True)
+            self.api._schedule_reload(0)
+            return root
+        self._pjob = self.api._q.add("parts", run, lane="net", prio=9, key="parts", label="배경음악 없애기 부품")
+
+    def cancel_parts(self):
+        self.api._q.cancel(key="parts")
+
+    def _parts_prog(self, f, msg):
+        self.parts = {"state": "busy", "f": round(f, 3), "msg": msg}
+        self._push_parts()
+
+    def _push_parts(self, force=False):
+        now = time.time()
+        if not force and now - getattr(self, "_psent", 0) < 0.5:
+            return
+        self._psent = now
+        self.api._notify({"type": "parts", "parts": self.parts_view()})
 
     def _get_worker(self):
         with self._wlock:
             if self._worker is None:
-                if not self.nbc.get("ok"):
-                    self.find()
-                if not self.nbc.get("ok"):
-                    raise nbc.NbcError(self.nbc.get("reason") or "NO BGM CAT을 찾지 못했습니다.", "NEED")
-                self._worker = nbc.Worker(self.nbc, self.api._log)
+                if not self.parts_ok():
+                    raise runner.NbcError("배경음악 없애기 부품을 아직 받지 않았습니다.", "NEED")
+                self._worker = runner.Worker(self.parts_root(), tools()[0], self.api._log)
             return self._worker
 
     def close(self):
@@ -112,6 +170,10 @@ class SoundDesk:
                 continue
             if self.st.get(key, {}).get("state") in ("error", "need", "busy", "wait"):
                 continue
+            if sp.get("bgm") and not self.parts_ok():                 # 부품을 받은 뒤에 한다
+                self.st[key] = {"state": "need", "f": 0.0, "msg": "배경음악 없애기 부품을 받으면 시작합니다"}
+                self._push(force=True)
+                continue
             self.st[key] = {"state": "wait", "f": 0.0, "msg": "기다리는 중"}
             self.api._q.add("sound", lambda ctx, m=m, sp=sp, key=key: self._run(ctx, m, sp, key), lane="sound",
                             prio=7 if sp.get("bgm") else 9, key="sound:" + key, label=os.path.basename(m.path))
@@ -127,7 +189,7 @@ class SoundDesk:
         try:
             w = self._get_worker() if sp.get("bgm") else None
             out = clean.make(self.api._cache, m, sp, tools(), w, prog, lambda: ctx.job._cancel)
-        except nbc.NbcError as e:
+        except runner.NbcError as e:
             self.st[key] = {"state": "need" if e.code == "NEED" else "error", "f": 0.0, "msg": e.msg}
             self.api._log.warning("소리 손질 실패 %s %s %s\n%s", m.path, e.code, e.msg, e.detail)
             self._push(force=True)
@@ -155,7 +217,9 @@ class SoundDesk:
     def view(self, tl, by):
         out = {}
         for cid, (m, sp, key) in self.wanted(tl, by).items():
-            s = self.st.get(key) or ({"state": "done", "f": 1.0, "msg": ""} if self.ready(m, sp) else {"state": "wait", "f": 0, "msg": ""})
+            s = self.st.get(key) or ({"state": "done", "f": 1.0, "msg": ""} if self.ready(m, sp)
+                                     else {"state": "need", "f": 0, "msg": "배경음악 없애기 부품을 받으면 시작합니다"}
+                                     if sp.get("bgm") and not self.parts_ok() else {"state": "wait", "f": 0, "msg": ""})
             out[cid] = dict(s, wave="s:" + key if s["state"] == "done" else "", bgm=bool(sp.get("bgm")))
         return out
 

@@ -1,5 +1,6 @@
-"""소리 손질(NO BGM CAT 통합) 화면 시험 (devserver2 8776, 파일 scene4 하나, NFC_NBC_PYTHON·NFC_NBC_FAKE=1 — 분리는 흉내):
-소리 클립 우클릭 → 배경음악 없애기 → 'BGM 없음' 배지 · 속성의 소리 손질(더 강하게) → 파형 위 끌기 = 이 트랙만의 구간 →
+"""소리 손질(NO BGM CAT 통합) 화면 시험 (devserver2 8776, 파일 scene4 하나, NFC_NBC_FAKE=1 — 분리는 흉내,
+NFC_PARTS_MANIFEST=/tmp/fp/manifest.json — 64_make_parts.py 의 시험 부품을 8790 에서, NFC_DEV_FOLDER=/tmp/fpr4):
+처음 실행 → 부품 받기 창(나중에) → 소리 클립 우클릭 → 배경음악 없애기 → 부품 받기 창(폴더 바꾸기 → 받기) → '부품 대기' → 'BGM 없음' 배지 · 속성의 소리 손질(더 강하게) → 파형 위 끌기 = 이 트랙만의 구간 →
 비슷한 배경 소리로 채우기 → 확대 파형에서 구간 → 무음 → 목록에서 지우기 → 되돌리기 → 영상 우클릭(이 영상 소리)."""
 import os
 from playwright.sync_api import sync_playwright
@@ -20,6 +21,10 @@ with sync_playwright() as p:
     b = p.chromium.launch(); page = b.new_page(viewport={"width": 1600, "height": 900}); errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(URL); page.wait_for_function("window.__nfcState && window.__nfcState.v")
+    page.wait_for_selector("#modal:not([hidden])", timeout=5000)
+    body = page.locator("#mBody").inner_text()
+    check("처음 실행: 부품 받기 창 (받을 양·폴더)", "부품 받기" in body and "NoFrameCat_parts" in body, body.replace("\n", " ")[:160])
+    page.locator("#mBtns button:has-text('나중에')").click()
     page.keyboard.press("Control+i")
     page.wait_for_function("__nfcState.v.tracks.some(t => t.kind === 'audio' && t.clips.length)", timeout=60000)
     page.wait_for_selector(".clip.a canvas.wave", timeout=60000, state="attached")
@@ -29,8 +34,16 @@ with sync_playwright() as p:
     items = page.locator("#ctxmenu").inner_text()
     check("소리 클립 우클릭: 배경음악 없애기·소리 손질", "배경음악 없애기" in items and "소리 손질" in items, items.replace("\n", " / "))
     page.locator("#ctxmenu >> text=배경음악 없애기").first.click()
-    page.wait_for_selector(".clip.a .sbadge", timeout=10000)
-    check("바로 배지가 생김 (대기·처리 중)", page.locator(".clip.a .sbadge").count() == 1, page.locator(".clip.a .sbadge").inner_text())
+    page.wait_for_selector("#modal:not([hidden])", timeout=5000)
+    check("부품이 없으면 받기 창이 다시 뜸", "부품 받기" in page.locator("#mBody").inner_text())
+    page.locator("#ppick").click(); page.wait_for_timeout(400)
+    check("폴더 바꾸기", page.locator("#ppath").inner_text() == "/tmp/fpr4/NoFrameCat_parts", page.locator("#ppath").inner_text())
+    page.wait_for_selector(".clip.a .sbadge", timeout=10000, state="attached")
+    check("받기 전: '부품 대기' 배지", page.locator(".clip.a .sbadge").inner_text() == "부품 대기", page.locator(".clip.a .sbadge").inner_text())
+    page.locator("#mBtns button:has-text('받기')").click()
+    page.wait_for_function("__nfcState.v.parts && __nfcState.v.parts.ok", timeout=60000)
+    check("부품을 다 받음 (고른 폴더)", os.path.exists("/tmp/fpr4/NoFrameCat_parts/installed.json"))
+    page.wait_for_selector(".toast:has-text('부품을 다 받았습니다')", timeout=10000)
     page.wait_for_function(f"({ST})() === 'done'", timeout=120000)
     page.wait_for_timeout(800)
     check("끝나면 'BGM 없음'", page.locator(".clip.a .sbadge").inner_text() == "BGM 없음")
@@ -101,11 +114,6 @@ with sync_playwright() as p:
     mi = page.locator("#menuPop").inner_text()
     check("수정 메뉴에 배경음악 없애기·구간 채우기", "배경음악 없애기" in mi and "구간을 배경 소리로 채우기" in mi)
     page.keyboard.press("Escape")
-    # 찾지 못함 안내
-    page.evaluate("__nfcState.v.nbc = {ok: false, reason: 'NO BGM CAT 설치 폴더를 찾지 못했습니다.'}")
-    page.evaluate("__nfcTest.setNobgm([(" + AUD + ")().id], __nfcTest.nobgmDefault())")
-    t = page.locator(".toast").last.inner_text() if page.locator(".toast").count() else ""
-    check("NO BGM CAT이 없으면 폴더 고르기 안내", "폴더 고르기" in t, t.replace("\n", " "))
     check("화면 오류 없음", not errors, "; ".join(errors)[:300])
     b.close()
 print("실패: " + (", ".join(fails) if fails else "없음"))

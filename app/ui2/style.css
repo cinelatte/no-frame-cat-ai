@@ -629,3 +629,4 @@ input[type=checkbox] { accent-color: var(--accent); }
 #sndBox .fl .mono { flex: 1; } #sndBox .fl button { height: 20px; padding: 0 6px; font-size: 11px; }
 .note.err { border-color: #b3261e; }
 #sndBox .btnRow button.wide { flex: 1.9; }
+.partsPath { display: flex; align-items: center; gap: 8px; margin: 6px 0; padding: 6px 8px; background: rgba(0,0,0,.3); border-radius: 5px; } .partsPath .mono { flex: 1; word-break: break-all; }

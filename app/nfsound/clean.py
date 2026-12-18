@@ -91,7 +91,7 @@ def peaks(x):
 
 
 def make(root, media, spec, tools, worker=None, progress=lambda f, m: None, cancelled=lambda: False):
-    """→ 결과 WAV 경로. worker: nbc.Worker (배경음악 없애기를 할 때만 필요)."""
+    """→ 결과 WAV 경로. worker: runner.Worker (배경음악 없애기를 할 때만 필요)."""
     ff, fp = tools
     out = result_path(root, media.sig, spec)
     if os.path.exists(out) and os.path.exists(wave_file(out)):

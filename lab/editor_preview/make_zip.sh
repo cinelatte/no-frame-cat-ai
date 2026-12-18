@@ -14,7 +14,8 @@ mkdir -p "$S/app/lib" "$S/app/ui"
 for w in "$W"/*.whl; do python3 -m zipfile -e "$w" "$S/app/lib/"; done
 rm -rf "$S/app/lib/"*.dist-info "$W"
 cp -r "$ROOT/app/nfc" "$ROOT/app/nfcore" "$ROOT/app/nfcedit" "$ROOT/app/nfsound" "$ROOT/app/ui2" "$ROOT/app/run_editor.py" "$S/app/"
-mkdir -p "$S/app/bgm" && cp -r "$ROOT/bgm/app/nobgmcat" "$S/app/bgm/"     # 배경음악 없애기 코드 (PyTorch·모델은 설치된 NO BGM CAT 것을 씀)
+mkdir -p "$S/app/bgm" && cp -r "$ROOT/bgm/app/nobgmcat" "$S/app/bgm/"     # 배경음악 없애기 코드
+cp "$ROOT/bgm/build/installer/manifest.json" "$S/app/bgm/manifest.json"   # 부품 받을 목록 (NO BGM CAT과 한 곳)
 cp -r "$ROOT/app/ui/fonts" "$S/app/ui/"
 [ -d "$ROOT/app/assets/icon" ] && mkdir -p "$S/app/assets" && cp -r "$ROOT/app/assets/icon" "$S/app/assets/"
 cp "$HERE/편집 미리보기 시작.bat" "$HERE/읽어보기.txt" "$S/"

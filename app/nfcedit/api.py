@@ -173,7 +173,7 @@ class Api:
                       for m in p.media],
             "pos": self.pos, "playing": self.playing,
             "seam_badges": self._seams.badges(tl, p.media_by_id()), "bypass": self._bypass,
-            "sound": self._sound.view(tl, p.media_by_id()), "nbc": {"ok": self._sound.nbc.get("ok"), "reason": self._sound.nbc.get("reason", "")},
+            "sound": self._sound.view(tl, p.media_by_id()), "parts": self._sound.parts_view(),
             **self._seams.pending_view(tl, p.media_by_id()),
         }
 
@@ -917,19 +917,27 @@ class Api:
 
     # ── 소리 손질 (NO BGM CAT) ─────────────────────────────
     @safe
-    def sound_info(self):
-        n = self._sound.find()
-        return {"nbc": {"ok": n.get("ok"), "root": n.get("root", ""), "reason": n.get("reason", "")}}
+    def parts_info(self):
+        return {"parts": self._sound.parts_view()}
 
     @safe
-    def pick_nbc_root(self):
-        """NO BGM CAT을 찾지 못했을 때 설치 폴더를 직접 고른다."""
-        got = self._dialogs.pick_folder(self._settings.get("nbc_root", "")) if self._dialogs else None
-        if not got:
-            return {"nbc": {"ok": self._sound.nbc.get("ok"), "reason": self._sound.nbc.get("reason", "")}}
-        self._sound.set_root(got)
-        self._schedule_reload(0)
-        return {"nbc": {"ok": True, "root": got, "reason": ""}}
+    def pick_parts_folder(self, start=""):
+        """부품을 둘 폴더 고르기 (고른 곳 안에 NoFrameCat_parts 를 만든다)."""
+        from nfsound import parts as partsmod
+        got = self._dialogs.pick_folder(start or os.path.dirname(partsmod.default_root())) if self._dialogs else None
+        return {"root": partsmod.normalize(got) if got else ""}
+
+    @safe
+    def start_parts(self, root):
+        if not root:
+            raise ValueError("부품을 둘 폴더를 골라 주세요")
+        self._sound.start_parts(root)
+        return {"parts": self._sound.parts_view()}
+
+    @safe
+    def cancel_parts(self):
+        self._sound.cancel_parts()
+        return {}
 
     @safe
     def sound_retry(self, clip_id):

@@ -316,10 +316,14 @@ NO FRAME CAT이 일반 편집 프로그램과 다른 점. 화면에서 가장 �
 - 소리 분리 모델은 처음 쓸 때 받고, 일꾼 프로세스에서만 불러온다.
 
 ### 12.1 NO BGM CAT 통합 (중간본 24)
-- **분리 엔진은 빌려 쓴다:** NO FRAME CAT에는 PyTorch·모델(약 3GB)을 넣지 않는다. 설치된 NO BGM CAT(`runtime/python`, `models/`, `tools/`)을
-  찾아(설정 `nbc_root` → 레지스트리 `HKCU\...\Uninstall\NoBgmCat` → `%LOCALAPPDATA%\NoBgmCat` → `E:\NOBGMCAT`) 그 파이썬으로 일꾼을 띄운다.
-  분리 코드는 묶음에 든 `bgm/app/nobgmcat`(저장소 한 곳)를 먼저 쓴다. 일꾼은 모델을 한 번 올려 두고 5분 동안 일이 없으면 닫는다.
-  못 찾으면 안내 + '폴더 고르기'. 시험: `NFC_NBC_PYTHON`(+`NFC_NBC_HOME`), `NFC_NBC_FAKE=1`(분리 흉내).
+- **NO FRAME CAT 하나로 (24.1):** NO BGM CAT을 따로 설치하지 않는다. 분리 부품(PyTorch·모델, 받는 양 약 2.5GB · 쓰는 공간 약 3.9GB)은
+  NO FRAME CAT이 직접 받아, 사용자가 고른 한 폴더(`<드라이브>\NoFrameCat_parts`, 설정 `parts_root`)에 두고 판이 바뀌어도 계속 쓴다 (`nfsound/parts.py`).
+  받을 목록은 NO BGM CAT과 같은 `manifest.json` 한 곳(파이썬·numpy·FFmpeg·창 부품은 NO FRAME CAT 것을 쓰므로 뺌). 지문값 확인, 이어 받기,
+  같은 판은 다시 받지 않기(`installed.json`), 받은 설치 파일은 끝나면 지움. 미리보기 판: 처음 실행할 때 '부품 받기' 창
+  (기본 폴더 = 빈 공간이 가장 많은 고정 드라이브, '폴더 바꾸기'), 받는 동안에도 편집 가능. 정식 설치 파일에서는 이 과정을 설치 단계로 옮긴다.
+- **일꾼 (`nfsound/runner.py`):** NO FRAME CAT 파이썬으로 따로 띄운다. 코드 경로 = app · 분리 코드(`bgm/app/nobgmcat`, 묶음은 `app/bgm`) ·
+  편집기 경로 · 맨 뒤에 부품 `site`. 환경 `NOBGMCAT_HOME`=부품 폴더, `NOBGMCAT_MODELS`=부품/models, FFmpeg는 NO FRAME CAT 것을 PATH 앞에.
+  모델은 한 번 올려 두고 5분 동안 일이 없으면 닫는다. 시험: `NFC_NBC_FAKE=1`(분리 흉내), `NFC_PARTS_MANIFEST`(시험 부품 목록).
 - **효과로 적는다 (되돌리기·저장 그대로):** 소리 클립의 `nobgm {strong, voice, denoise, loud}`, `fill {ranges}`(소재 시간, 비슷한 배경 소리로 채울 구간).
   무음은 기존 `mute`. 동작: `set_nobgm(clip_ids, p|None)`, `fill_range`/`unfill_range`(= `silence`/`unsilence`의 kind="fill").
 - **결과 파일 (`nfsound/clean.py`):** 캐시 `sound/` — 판단 결과 `est-<소재>`(소재마다 남겨 세기·설정을 바꿔도 다시 판단 안 함) → 분리 `sep-*.wav`
@@ -334,7 +338,8 @@ NO FRAME CAT이 일반 편집 프로그램과 다른 점. 화면에서 가장 �
   **소리 클립의 파형 위를 끌면 그 트랙만의 구간**(이름 줄을 끌면 옮기기). 속성의 '소리 손질': 켜기 · 기본/더 강하게 · 대사만 남기기 · 녹음 잡음 제거 ·
   원래 음량으로 키우기 · 확대 파형(끌어서 구간, 휠 확대 0.25초까지, 두 번 눌러 전체) · 채우기/무음/구간 듣기 · 구간 목록(듣기·지우기) · 손질 전과 비교.
 - 작업 줄 `sound`(1개, 재생 중에도 멈추지 않음). 소리 탭 단계에 남는 것: 클립 음량 · 페이드 · 소리 클립 겹쳐 잇기.
-- 확인: 단위 72(소리 손질 동작·구간 채우기 2개 추가), lab/64 22개(분리 흉내), PC에서 실제 분리 확인 필요.
+- 확인: 단위 72(소리 손질 동작·구간 채우기 2개 추가), lab/64 25개(부품 받기 창 포함, 분리 흉내), lab/65 10개(부품 받기·지문값·멈추기·이어 받기).
+  실제 부품 받기(약 2.5GB)와 분리는 PC에서 확인.
 
 ---
 

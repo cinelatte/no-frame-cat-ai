@@ -1,6 +1,6 @@
-"""NO BGM CAT 일꾼 — 설치된 NO BGM CAT의 파이썬(PyTorch·모델이 있는 곳)으로 돈다.
+"""배경음악 없애기 일꾼 — NO FRAME CAT 파이썬으로 따로 돌고, PyTorch·모델은 받아 둔 부품 폴더에서 쓴다.
 
-nbc.py 가 띄우고, 한 줄짜리 JSON으로 일을 받아 한 줄짜리 JSON으로 알린다 (모델은 한 번만 불러 둔다):
+runner.py 가 띄우고, 한 줄짜리 JSON으로 일을 받아 한 줄짜리 JSON으로 알린다 (모델은 한 번만 불러 둔다):
   받기: {"id", "src", "out", "jobdir", "strength", "voice", "denoise", "loud"}   out 은 WAV
   알림: {"t": "ready", "info"} · {"t": "p", "id", "f", "msg"} · {"t": "done", "id"} · {"t": "err", "id", "code", "msg"}
 NFC_NBC_FAKE=1 이면 PyTorch 없이 흉내만 낸다 (ffmpeg로 소리를 줄여 저장) — 시험용.

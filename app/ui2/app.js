@@ -1247,6 +1247,7 @@ window.nfc = {
     else if (e.type === "layout") sendLayout();
     else if (e.type === "waves") loadWaves();
     else if (e.type === "sound") onSound(e.sound);
+    else if (e.type === "parts") onParts(e.parts);
     else if (e.type === "canvas_click") canvasClick(e);
     else if (e.type === "comp") { S.compPending = e.pending || []; if (!S.playing) updateStage(); }
     else if (e.type === "jobs") { $("jobs").textContent = e.text || ""; S.jobsBusy = !!e.busy; setLogo(); }
@@ -1967,6 +1968,7 @@ async function start() {
   mountLogo(); renderTop(); renderTrPane();
   loadWaves();
   zoomTo(S.pps, 0);
+  setTimeout(() => { const pt = S.v && S.v.parts; if (pt && !pt.ok && pt.state !== "busy" && pt.missing > 0) partsAsk(); }, 900);
   if (DEV) {
     const es = new EventSource("/events");
     es.onmessage = m => window.nfc.onEvent(JSON.parse(m.data));
@@ -1986,27 +1988,56 @@ function selSoundIds() {
 }
 function sndBadge(sd) {
   const t = sd.state === "done" ? (sd.bgm ? "BGM 없음" : "채움") : sd.state === "busy" ? `${Math.round((sd.f || 0) * 100)}%`
-    : sd.state === "wait" ? "대기" : "!";
+    : sd.state === "wait" ? "대기" : sd.state === "need" ? "부품 대기" : "!";
   const tip = sd.state === "done" ? (sd.bgm ? "배경음악을 없앤 소리로 틉니다" : "구간을 채운 소리로 틉니다")
     : sd.state === "busy" ? `소리 손질 중 · ${sd.msg || ""}` : sd.state === "wait" ? "소리 손질 차례를 기다리는 중 (그동안은 원래 소리로 틉니다)" : (sd.msg || "소리를 손질하지 못했습니다");
   return `<span class="sbadge ${sd.state}" title="${esc(tip)}">${t}</span>`;
 }
 function setNobgm(ids, p) {
   if (!ids.length) return needSomething();
-  if (p && S.v.nbc && !S.v.nbc.ok) return nbcMissing();
   if (p) S.nobgmLast = Object.assign({}, p);
+  const pt = S.v.parts || {};
   return doOp("set_nobgm", { clip_ids: ids, p }).then(r => {
-    if (r && r.ok) status(p ? "배경음악을 없애는 중입니다. 끝나면 그 소리로 바로 바뀌고, 그동안은 원래 소리로 틉니다" : "원래 소리로 되돌렸습니다");
+    if (!r || !r.ok) return;
+    if (p && !pt.ok && pt.state !== "busy") return partsAsk();
+    if (p && !pt.ok) return status("배경음악 없애기 부품을 받는 중입니다. 다 받으면 바로 시작합니다");
+    status(p ? "배경음악을 없애는 중입니다. 끝나면 그 소리로 바로 바뀌고, 그동안은 원래 소리로 틉니다" : "원래 소리로 되돌렸습니다");
   });
 }
-function nbcMissing() {
-  toast((S.v.nbc && S.v.nbc.reason) || "NO BGM CAT을 찾지 못했습니다.", { err: true, buttons: [{ label: "NO BGM CAT 폴더 고르기", fn: pickNbc }] });
+// 배경음악 없애기 부품 (PyTorch·모델): 한 번 받아 고른 폴더에 두고, 판이 바뀌어도 계속 쓴다
+async function partsAsk() {
+  const pt = S.v.parts || {};
+  if (S.modal || pt.ok || pt.state === "busy") return;
+  let root = pt.root || pt.default;
+  const html = `<h3>배경음악 없애기 부품 받기</h3>
+    <p>배경음악 없애기에 쓰는 부품(PyTorch·분리 모델)을 한 번 받습니다. 받을 양은 약 <b>${esc(pt.need_text || "2.5GB")}</b>,
+    받은 뒤 쓰는 공간은 약 <b>${pt.installed_gb || 3.9}GB</b>입니다. 보통 5~10분 걸리고, 받는 동안에도 편집할 수 있습니다.</p>
+    <p>받은 부품은 아래 폴더에 두고, 다음 판에서도 그대로 씁니다.</p>
+    <div class="partsPath"><span id="ppath" class="mono">${esc(root)}</span><button id="ppick" class="small">폴더 바꾸기</button></div>
+    <p class="dim">구간 채우기는 부품 없이도 됩니다.</p>`;
+  const go = ask(html, [["나중에", false], ["받기", true, "primary"]]);
+  $("ppick").onclick = () => api.pick_parts_folder(root).then(r => { if (r.ok && r.root) { root = r.root; $("ppath").textContent = root; } });
+  if (!(await go)) { status("배경음악 없애기를 누르면 다시 물어봅니다"); return; }
+  const r = await api.start_parts(root);
+  if (!r.ok) return toast(r.error, { err: true });
+  S.v.parts = r.parts; onParts(r.parts);
 }
-function pickNbc() {
-  api.pick_nbc_root().then(r => {
-    if (!r.ok) return toast(r.error, { err: true });
-    if (r.nbc && r.nbc.ok) { S.v.nbc = r.nbc; status("NO BGM CAT을 찾았습니다: " + r.nbc.root); }
-  });
+function onParts(pt) {
+  if (!S.v || !pt) return;
+  const was = (S.v.parts || {}).state;
+  S.v.parts = pt;
+  if (pt.state === "busy") $("jobs").textContent = `부품 받는 중 ${Math.round((pt.f || 0) * 100)}%`;
+  if (pt.state === "done" && was === "busy") { $("jobs").textContent = ""; toast("배경음악 없애기 부품을 다 받았습니다. 이제 배경음악 없애기를 쓸 수 있습니다", { long: true }); }
+  if (pt.state === "error" && was !== "error") toast(pt.msg || "부품을 받지 못했습니다", { err: true, buttons: [{ label: "다시 받기", fn: partsAsk }] });
+  if ($("sndBox")) renderInspector();
+}
+function partsLine() {
+  const pt = S.v.parts || {};
+  if (pt.ok) return "";
+  if (pt.state === "busy") return `<div class="note">배경음악 없애기 부품을 받는 중입니다 · ${Math.round((pt.f || 0) * 100)}%<br><span class="dim">${esc(pt.msg || "")}</span>
+    <button class="small" data-act="partsStop">멈추기</button></div>`;
+  return `<div class="note${pt.state === "error" ? " err" : ""}">${pt.state === "error" ? esc(pt.msg) : "배경음악 없애기에는 부품(약 " + esc(pt.need_text || "2.5GB") + ")을 한 번 받아야 합니다."}
+    <button class="small" data-act="partsGet">부품 받기</button></div>`;
 }
 function fillRange(c) {
   const r = S.range;
@@ -2024,7 +2055,7 @@ function soundMenu(c, x, y) {
   if (r) items.push("-", [rangeMuted(r.t0, r.t1, null, "fill", r.tid) ? "이 구간 채우기 풀기" : "이 구간 비슷한 배경 소리로 채우기", () => fillRange(c)],
     [rangeMuted(r.t0, r.t1, null, "mute", r.tid) ? "이 구간 무음 풀기" : "이 구간 무음", () => CMD.silence()]);
   if (sd && sd.state === "error") items.push("-", ["다시 해 보기", () => api.sound_retry(c.id).then(apply)]);
-  if (sd && sd.state === "need") items.push("-", ["NO BGM CAT 폴더 고르기", pickNbc]);
+  if (sd && sd.state === "need" && (S.v.parts || {}).state !== "busy") items.push("-", ["배경음악 없애기 부품 받기", partsAsk]);
   showMenu(x, y, items);
 }
 function linkedSoundItems(v) {
@@ -2065,7 +2096,7 @@ function soundHtml(tr, c) {
     <label class="ck big"><input type="checkbox" data-snd="on"${nb ? " checked" : ""}> 배경음악 없애기</label>
     <div class="seg" style="margin:6px 0"><button data-sndw="0" class="${nb && !p.strong ? "on" : ""}"${nb ? "" : " disabled"}>기본</button><button data-sndw="1" class="${nb && p.strong ? "on" : ""}"${nb ? "" : " disabled"}>더 강하게</button></div>
     ${ck("voice", "대사만 남기기 (효과음·주변 소리도 지움)")}${ck("denoise", "녹음 잡음 제거")}${ck("loud", "원래 음량으로 키우기")}
-    ${S.v.nbc && !S.v.nbc.ok ? `<div class="note err">${esc(S.v.nbc.reason || "NO BGM CAT을 찾지 못했습니다.")} <button class="small" data-act="pickNbc">폴더 고르기</button></div>` : ""}
+    ${partsLine()}
     <div class="sndHead"><span>파형</span><span class="dim">끌어서 구간 고르기 · 휠로 확대 · 두 번 눌러 전체</span></div>
     <canvas id="sndWave" data-cid="${c.id}" height="84"></canvas>
     <div class="btnRow"><button data-sndf="fill" disabled class="wide" title="고른 구간을 같은 소리의 비슷한 배경 소리로 덮기">배경 소리로 채우기</button><button data-sndf="mute" disabled>무음</button><button data-sndf="play" disabled>▶ 구간 듣기</button></div>
@@ -2174,7 +2205,8 @@ document.addEventListener("click", e => {
   const w = e.target.closest("[data-sndw]");
   if (w && c) { const nb = fxOf(c, "nobgm"); if (nb) setNobgm([c.id], Object.assign({}, nb.p, { strong: w.dataset.sndw === "1" })); return; }
   const a = e.target.closest("[data-act]");
-  if (a && a.dataset.act === "pickNbc") pickNbc();
+  if (a && a.dataset.act === "partsGet") partsAsk();
+  else if (a && a.dataset.act === "partsStop") api.cancel_parts();
   else if (a && a.dataset.act === "sndRetry" && c) api.sound_retry(c.id).then(apply);
   else if (a && a.dataset.act === "fillRange") fillRange();
 });
@@ -2198,5 +2230,5 @@ function trackRangeInspector(body) {
     <div class="note">이 소리 트랙에만 걸리는 구간입니다. '비슷한 배경 소리로 채우기'는 같은 소리 안에서 앞뒤와 가장 비슷한 배경 소리를 찾아 덮습니다 (Seedance 영상 첫머리 '딩' 소리 같은 것).</div>`;
 }
 window.__nfcState = S;
-window.__nfcTest = { canvasClick, setNobgm, nobgmDefault };
+window.__nfcTest = { canvasClick, setNobgm, nobgmDefault, partsAsk };
 })();
