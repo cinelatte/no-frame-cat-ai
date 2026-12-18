@@ -26,7 +26,7 @@ def cache_key(kind, *parts):
     return f"{kind}-{hashlib.sha1(raw.encode()).hexdigest()[:20]}"
 
 
-SEAM_FX = ("grade", "fit")  # 이음매 처리가 붙이는 효과 (처리 전 비교 때 끈다)
+SEAM_FX = ("grade", "fit", "color_match")  # 처리 전 비교 때 끄는 효과: 이음매 처리가 붙이는 것 + 색감·선명도 맞춤
 
 
 def fx_key(media_sig, fx, bypass=False):

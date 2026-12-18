@@ -729,3 +729,29 @@ body.mode-sound .lane[data-kind="audio"] { background: rgba(93,202,165,.04); }
 #diagPane[hidden] { display: none; }
 #poolList[hidden] { display: none; }
 .dfoot { padding: 10px 6px 4px; border-top: 1px solid var(--line); margin-top: 6px; }
+
+/* ── 비교 화면 보기 (중간본 28) ── */
+#cmpCap .cmTabs { display: flex; gap: 2px; }
+#cmpCap button { font-size: 10.5px; padding: 1px 7px; height: 20px; }
+#cmpCap button.on { border-color: var(--accent, #e5484d); color: var(--text, #fff); }
+#cmpCap .cmLbl { color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#cmpCap select { height: 20px; font-size: 10.5px; max-width: 170px; }
+#cmpCap .cmX { margin-left: 4px; }
+#cmpCap .ears { margin-left: auto; }
+#cmpCap .cmX:only-of-type { margin-left: auto; }
+#cmpRefBox { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+#cmpRefBox[hidden] { display: none; }
+#cmpImg { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+#cmpRefLbl { position: absolute; left: 6px; bottom: 6px; font-size: 10.5px; color: #ddd; background: rgba(0,0,0,.55); padding: 1px 6px; border-radius: 4px; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#cmpRefLbl:empty { display: none; }
+/* 컷 체크리스트: 타임라인 자리에 펼침 (위 재생 화면·비교 화면을 가리지 않음) */
+#modal.dock { background: transparent; pointer-events: none; display: block; }
+#modal.dock .card { pointer-events: auto; position: fixed; max-width: none; display: flex; flex-direction: column; border-radius: 0;
+  padding: 8px 12px; box-shadow: 0 -1px 0 var(--line2); box-sizing: border-box; }
+#modal.dock #mBody { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+#modal.dock .stWrap { flex: 1; min-height: 60px; overflow: auto; max-height: none; }
+#modal.dock #mBody > .dim { max-height: 3.4em; overflow: auto; flex: none; font-size: 11px; }
+#modal.dock #mBtns { flex: none; margin-top: 6px; }
+#modal.dock .stTitle { flex: none; }
+#modal.dock tr[data-row] { cursor: pointer; }
+#modal.dock tr.cur td { background: rgba(229,72,77,.10); }

@@ -194,6 +194,7 @@ function colorFxHtml(c) {
   const g = fx.find(x => x.kind === "grade"), cm = fx.find(x => x.kind === "color_match");
   let h = g ? `<div class="note">앞 영상에 맞춘 <b>컷 연결 색감 맞춤</b>이 이 클립 전체에 걸려 있습니다. 컷 연결 표시를 눌러 바꿀 수 있습니다.</div>` : "";
   if (cm) {
+    setTimeout(() => autoRef(c), 0);
     const inf = cm.p.info || {}, shp = inf.sharp || null;
     const pct = v => Math.round((v ?? 1) * 100);
     const de = inf.de_before != null ? `${inf.de_before} → ${inf.de_after}` : "";
@@ -203,14 +204,15 @@ function colorFxHtml(c) {
     <span class="k">색감</span><span class="v"><input type="range" min="0" max="100" step="5" value="${pct(cm.p.strength)}" data-cmstr="${c.id}" style="width:120px"${inf.use === "none" ? " disabled" : ""}> <span id="cmv">${pct(cm.p.strength)}%</span></span>
     ${shp ? `<span class="k">선명도</span><span class="v"><input type="range" min="0" max="100" step="5" value="${pct(cm.p.sharp)}" data-cmshp="${c.id}" style="width:120px"${(shp.gain || 0) > 0.05 ? "" : " disabled"}> <span id="cmsv">${pct(cm.p.sharp)}%</span>
       <div class="dim" style="margin-top:3px">${esc(sharpTxt)}</div></span>` : ""}</div>
-    <div class="btnCol"><button data-cmbp="1" class="${S.v.bypass ? "on" : ""}">${S.v.bypass ? "맞추기 전 모습 끄기" : "맞추기 전과 비교 (잠시 끄고 보기)"}</button>
+    <div class="btnCol"><button data-cmba="1" class="${cmpIs("ba") ? "on" : ""}" title="오른쪽 비교 화면에 맞추기 전(처리 전) 모습을 같이 재생합니다">${cmpIs("ba") ? "비교 화면 끄기" : "맞추기 전과 비교 (비교 화면)"}</button>
       <button data-cmoff="${c.id}">색감 맞춤 지우기</button></div>`;
   }
   return h;
 }
 document.addEventListener("click", e => {
-  if (!e.target.closest("[data-cmbp]")) return;
-  api.set_bypass(!S.v.bypass).then(r => { apply(r); status(S.v.bypass ? "맞추기 전 모습입니다 (색감 맞춤·컷 연결 처리 꺼짐)" : "맞춘 모습으로 돌아왔습니다"); });
+  if (e.target.closest("[data-cmba]")) return cmpToggleBa();
+  if (!e.target.closest("[data-sndbp]")) return;
+  api.set_bypass(!S.v.bypass).then(r => { apply(r); status(S.v.bypass ? "손질 전 소리입니다 (소리 손질·컷 연결 처리·색감 맞춤 꺼짐)" : "손질한 소리로 돌아왔습니다"); });
 });
 document.addEventListener("input", e => {
   const el = e.target.closest("[data-cmstr]"); if (el) $("cmv").textContent = el.value + "%";
@@ -317,7 +319,7 @@ function nfcInspector(body) {
       return `<button class="nfcc${on ? " on" : ""}" data-nfc="cand" data-pick="${c.i}">앞 끝 −${c.cut_a_sec}초 · 뒤 앞 −${c.cut_b_sec}초 <span class="mute">${esc(c.grade || "")}</span></button>`;
     }).join("") + `</div>`;
   }
-  h += `<div class="btnCol"><button data-nfc="bypass" class="${S.v.bypass ? "on" : ""}">${S.v.bypass ? "처리 전 비교 끄기" : "처리 전과 비교 (처리를 잠시 끄고 보기)"}</button></div>
+  h += `<div class="btnCol"><button data-nfc="bypass" class="${cmpIs("ba") ? "on" : ""}" title="오른쪽 비교 화면에 처리 전 모습을 같이 재생합니다">${cmpIs("ba") ? "비교 화면 끄기" : "처리 전과 비교 (비교 화면)"}</button></div>
     <div class="note">모핑 방식: ${d.rife ? "RIFE" : "OpenCV (설치된 NO FRAME CAT에서 RIFE를 찾지 못함)"} · 바꾼 것은 되돌리기(Ctrl+Z) 한 번에 풀립니다.</div>`;
   body.innerHTML = h;
 }
@@ -396,7 +398,7 @@ function nfcClick(b) {
     status(b.dataset.a === "good" ? "자연스러움으로 기록했습니다" : "어색함으로 기록했습니다");
     loadNfc();
   });
-  if (act === "bypass") return api.set_bypass(!S.v.bypass).then(r => { apply(r); status(S.v.bypass ? "처리 전 모습입니다 (컷 연결 처리·색감 맞춤 꺼짐)" : "처리한 모습으로 돌아왔습니다"); });
+  if (act === "bypass") return cmpToggleBa();
 }
 function rangeMuted(t0, t1, onlyIds, kind = "mute", tid = null) {
   let any = false;
@@ -897,6 +899,7 @@ function renderRuler() {
   $("ruler").innerHTML = h;
 }
 function renderPlayhead() {
+  if (S.v && S.v.cmp && S.v.cmp.mode === "ref") refSync();
   $("playhead").style.left = t2x(S.pos) + "px";
   if (document.activeElement !== $("tc")) $("tc").value = tc(S.pos);
   $("tPlay").innerHTML = ICON(S.playing ? "pause" : "play");
@@ -919,6 +922,7 @@ function renderRange() {
 function renderInspector() { renderInspector0(); sndWaveDraw(); }
 function renderInspector0() {
   const body = $("insBody"), v = S.v;
+  if (S.autoRefFor && !(S.sel.size === 1 && S.sel.has(S.autoRefFor))) S.autoRefFor = null;   // 다른 것을 고르면 다음에 다시 자동
   if (S.nfcSel && !S.sel.size && !S.range) return nfcInspector(body);
   if (S.diagSel && S.ptab === "diag" && !S.sel.size && !S.range) return diagInspector(body);
   if (S.range && S.range.t1 > S.range.t0 && S.range.tid) return trackRangeInspector(body);
@@ -1035,8 +1039,9 @@ function sendLayout() {
     if (!S.v) return;
     const r = $("vbox").getBoundingClientRect();
     const r2 = $("vbox2").getBoundingClientRect();
-    const show2 = !!S.settings.compare && !!S.v.cmp && hasClips() && !S.modal && !S.cover && r2.width > 4;
-    api.layout({ x: r.left + 1, y: r.top + 1, w: r.width - 2, h: r.height - 2, show: hasClips() && !S.modal && !S.stage && !S.cover }, window.devicePixelRatio || 1,
+    const free = !S.modal || S.modalDock;            // 타임라인 자리에 펼친 컷 체크리스트는 재생 화면을 가리지 않는다
+    const show2 = !!S.settings.compare && !!S.v.cmp && S.v.cmp.mode !== "ref" && hasClips() && free && !S.cover && r2.width > 4;
+    api.layout({ x: r.left + 1, y: r.top + 1, w: r.width - 2, h: r.height - 2, show: hasClips() && free && !S.stage && !S.cover }, window.devicePixelRatio || 1,
                { x: r2.left + 1, y: r2.top + 1, w: r2.width - 2, h: r2.height - 2, show: show2 });
   });
 }
@@ -1177,10 +1182,22 @@ async function seamTable(opt = {}) {
     el.textContent = w; el.hidden = !w;
     $("mBody").querySelector(`tr[data-row="${i}"]`).classList.toggle("chg", x.done && changed(x, p));
   });
-  $("modal").classList.add("wide");
-  S.tableOpen = true;
+  $("modal").classList.add("wide", "dock");
+  S.tableOpen = true; S.modalDock = true;
   const pr = ask(html, [["나중에", null], ["이대로 작업", "go", "primary"]]);
+  dockPlace();
   $("mBody").onchange = refresh; refresh();
+  // 줄을 누르면 그 컷 연결 자리로 (위 두 화면에서 바로 보기)
+  $("mBody").onclick = e => {
+    if (e.target.closest("input,select,label,button,option")) return;
+    const tr = e.target.closest("tr[data-row]"); if (!tr) return;
+    const x = rows[+tr.dataset.row], [, rc] = findClip(x.right);
+    if (!rc) return;
+    for (const el of $("mBody").querySelectorAll("tr.cur")) el.classList.remove("cur");
+    tr.classList.add("cur");
+    seek(Math.max(0, rc.start - Math.round(TPS() * 1.5)), true);      // 컷 1.5초 앞부터
+    status(`${+tr.dataset.row + 1}번 컷 연결 자리입니다 — Space로 재생`);
+  };
   // 창 닫기 (X · Esc): 고친 칸이 있으면 한 번 묻는다
   const snap = () => JSON.stringify(rows.map((x, i) => x.ready ? read(x, i) : null));
   const init0 = snap(), card = $("modal").querySelector(".card");
@@ -1206,9 +1223,10 @@ async function seamTable(opt = {}) {
   const go = await pr;
   const picks = rows.map((x, i) => x.ready ? read(x, i) : null);
   S.tableClose = null; xb.remove(); const cf = card.querySelector(".mConfirm"); if (cf) cf.remove();
-  $("mBody").onchange = null;
-  $("modal").classList.remove("wide");
-  S.tableOpen = false;
+  $("mBody").onchange = null; $("mBody").onclick = null;
+  $("modal").classList.remove("wide", "dock");
+  card.style.cssText = "";
+  S.tableOpen = false; S.modalDock = false; sendLayout();
   if (go !== "go") return;
   const send = [], warns = [], keep = {};
   rows.forEach((x, i) => {
@@ -1226,6 +1244,13 @@ async function seamTable(opt = {}) {
   }
   apply(await api.seam_confirm(send));
 }
+function dockPlace() {
+  if (!S.modalDock) return;
+  const r = $("timeline").getBoundingClientRect(), card = $("modal").querySelector(".card");
+  Object.assign(card.style, { left: r.left + "px", top: r.top + "px", width: r.width + "px", height: Math.max(220, r.height) + "px" });
+  sendLayout();
+}
+window.addEventListener("resize", () => { if (S.modalDock) dockPlace(); });
 async function confirmDiscard() {
   if (!S.v.dirty) return true;
   const a = await ask("<b>저장하지 않은 편집이 있습니다</b><br>지금 저장할까요?", [["취소", "cancel"], ["저장 안 함", "no"], ["저장", "yes", "primary"]]);
@@ -1468,7 +1493,12 @@ function keyName(e) {
   return (e.ctrlKey || e.metaKey ? "Ctrl+" : "") + (e.shiftKey ? "Shift+" : "") + (e.altKey ? "Alt+" : "") + k;
 }
 document.addEventListener("keydown", e => {
-  if (S.modal) { if (e.key === "Escape") { if (S.tableClose) S.tableClose(); else $("mBtns").firstChild.click(); } return; }
+  if (S.modal) {
+    if (e.key === "Escape") { if (S.tableClose) S.tableClose(); else $("mBtns").firstChild.click(); return; }
+    // 펼친 컷 체크리스트에서는 재생·프레임 이동만 (칸에서 고르는 중이 아니면)
+    const nm = keyName(e);
+    if (!(S.modalDock && ["Space", "Left", "Right", "Shift+Left", "Shift+Right"].includes(nm) && !e.target.closest("input,select,button,textarea"))) return;
+  }
   if (e.target.tagName === "INPUT") return;
   const name = keyName(e);
   const cmd = name === "Ctrl+Shift+S" ? "split_all" : (S.keys[name] || EXTRA_KEYS[name]);
@@ -2191,7 +2221,7 @@ function soundHtml(tr, c) {
     <div class="btnRow"><button data-sndf="fill" disabled class="wide" title="고른 구간을 같은 소리의 비슷한 배경 소리로 덮기">배경 소리로 채우기</button><button data-sndf="mute" disabled>무음</button><button data-sndf="play" disabled title="고른 구간 듣기">▶ 듣기</button></div>
     ${lst.length ? `<div class="fills">${lst.map(([r, k]) => `<div class="fl"><i class="${k}"></i><span class="mono">${tc(c.start + r[0] - c.src_in)} ~ ${tc(c.start + r[1] - c.src_in)}</span>
       <span class="dim">${k === "fill" ? "배경 소리" : "무음"}</span><button data-sndp="${r[0]},${r[1]}" title="듣기">▶</button><button data-sndx="${k}:${r[0]},${r[1]}" title="지우기">✕</button></div>`).join("")}</div>` : ""}
-    <div class="btnCol"><button data-cmbp="1" class="${S.v.bypass ? "on" : ""}">${S.v.bypass ? "손질 전 소리 끄기" : "손질 전 소리와 비교 (잠시 끄고 듣기)"}</button>
+    <div class="btnCol"><button data-sndbp="1" class="${S.v.bypass ? "on" : ""}">${S.v.bypass ? "손질 전 소리 끄기" : "손질 전 소리와 비교 (잠시 끄고 듣기)"}</button>
       ${sd && sd.state === "error" ? `<button data-act="sndRetry">다시 해 보기</button>` : ""}</div></div>`;
 }
 // 확대 파형 (오른쪽 칸 #sndWave · 크게 여는 소리 편집 #bigWave, 같은 보기를 함께 씀)
@@ -2803,18 +2833,90 @@ $("insBody").addEventListener("click", async e => {
   }
   loadDiag();
 });
-function renderCmp() {
-  const c = S.v.cmp;
-  $("cmpEmpty").hidden = !!c;
-  $("cmpCap").innerHTML = c ? `수정 예시 · ${esc(c.label)}
-      <span class="ears"><button data-ear="main" class="${c.ear === "main" ? "on" : ""}" title="원본 쪽 소리 듣기">원본 소리</button><button data-ear="cmp" class="${c.ear === "cmp" ? "on" : ""}" title="수정 예시 쪽 소리 듣기">수정 소리</button>
-      <button data-cmpoff="1" title="비교 끄기">✕</button></span>` : "수정 예시";
+function cmpIs(mode) { return !!(S.v && S.v.cmp && S.v.cmp.mode === mode); }
+async function cmpToggleBa() {
+  const r = await api.cmp_mode(cmpIs("ba") ? null : "ba");
+  apply(r, { quiet: true }); renderInspector();
+  if (r.ok) status(cmpIs("ba") ? "오른쪽 비교 화면: 처리 전 모습 (왼쪽과 같이 재생)" : "비교 화면을 껐습니다");
 }
+S.refs = []; S.refImg = { want: "", label: "" }; S.cmpSig = "";
+function baseClipAt(t) {
+  const tr = S.v.tracks.find(x => x.kind === "video");
+  return tr ? tr.clips.find(c => c.start <= t && t < c.start + c.dur) || null : null;
+}
+function refOptions(ref) {
+  const o = [["prev", "앞 컷 끝"], ["next", "뒤 컷 처음"]];
+  if (ref && ref.startsWith("match:")) o.push([ref, "색감 맞춤 기준"]);
+  S.refs.forEach((r, i) => o.push([r.id, `저장 ${i + 1} · ${r.label}`]));
+  return o.map(([v, l]) => `<option value="${esc(v)}"${v === ref ? " selected" : ""}>${esc(l)}</option>`).join("");
+}
+function renderCmp() {
+  const c = S.v.cmp, mode = c ? c.mode : "";
+  const sig = JSON.stringify([c, S.refs.map(r => r.id)]);
+  $("cmpEmpty").hidden = !!c;
+  $("cmpRefBox").hidden = mode !== "ref";
+  if (sig !== S.cmpSig) {
+    S.cmpSig = sig;
+    let h = `<span class="cmTabs"><button data-cmode="ba" class="${mode === "ba" ? "on" : ""}" title="처리 전 모습을 같이 재생 (컷 연결 처리·색감·선명도 맞춤을 끈 모습)">전·후</button><button data-cmode="ref" class="${mode === "ref" ? "on" : ""}" title="기준 컷 한 장과 나란히">기준</button></span>`;
+    if (mode === "diag") h += `<span class="cmLbl" title="${esc(c.title || "")}">진단 제안 · ${esc(c.label)}</span>`;
+    else if (mode === "ba") h += `<span class="cmLbl">처리 전</span>`;
+    else if (mode === "ref") h += `<select id="cmpRef" title="기준 고르기">${refOptions(c.ref)}</select>
+        <button data-refsave="1" title="왼쪽에 보이는 지금 화면을 기준으로 저장 (그 순간 모습 그대로 · 30장까지)">＋ 저장</button>
+        ${S.refs.some(r => r.id === c.ref) ? `<button data-refdel="${esc(c.ref)}" title="이 저장한 기준 지우기">지우기</button>` : ""}`;
+    else h += `<span class="cmLbl">비교 화면</span>`;
+    if (mode === "diag" || mode === "ba") h += `<span class="ears"><button data-ear="main" class="${c.ear === "main" ? "on" : ""}" title="왼쪽 화면 소리 듣기">왼쪽 소리</button><button data-ear="cmp" class="${c.ear === "cmp" ? "on" : ""}" title="오른쪽 화면 소리 듣기">오른쪽 소리</button></span>`;
+    if (c) h += `<button data-cmpoff="1" class="cmX" title="비교 끄기">✕</button>`;
+    $("cmpCap").innerHTML = h;
+  }
+  if (mode === "ref") refSync();
+}
+function refSync(force) {
+  const c = S.v && S.v.cmp; if (!c || c.mode !== "ref") return;
+  const bc = baseClipAt(S.pos);
+  const want = `${c.ref}|${c.ref.startsWith("match:") || !c.ref.match(/^(prev|next)$/) ? "" : (bc ? bc.id : "")}|${S.v.rev}`;
+  if (want === S.refImg.want && !force) return;
+  S.refImg.want = want;
+  clearTimeout(S.refT);
+  S.refT = setTimeout(async () => {
+    const r = await api.cmp_ref_image(c.ref, S.pos);
+    if (!r || !r.ok || S.refImg.want !== want) return;
+    S.refImg.label = r.label;
+    $("cmpImg").src = r.src || ""; $("cmpImg").hidden = !r.src;
+    $("cmpRefLbl").textContent = r.label || "";
+  }, S.playing ? 150 : 30);
+}
+async function loadRefs() { const r = await api.cmp_refs(); if (r && r.ok) { S.refs = r.refs; S.cmpSig = ""; renderCmp(); } }
 $("cmpCap").addEventListener("click", async e => {
-  const ear = e.target.closest("[data-ear]"), off = e.target.closest("[data-cmpoff]");
+  const ear = e.target.closest("[data-ear]"), off = e.target.closest("[data-cmpoff]"), md = e.target.closest("[data-cmode]");
+  const sv = e.target.closest("[data-refsave]"), dl = e.target.closest("[data-refdel]");
   if (ear) apply(await api.cmp_ear(ear.dataset.ear), { quiet: true });
   else if (off) { apply(await api.diag_compare(null), { quiet: true }); renderInspector(); }
+  else if (md) {
+    const m = md.dataset.cmode, cur = S.v.cmp ? S.v.cmp.mode : "";
+    if (m === cur) apply(await api.cmp_mode(null), { quiet: true });
+    else { apply(await api.cmp_mode(m, m === "ref" ? "prev" : null), { quiet: true }); if (m === "ref") loadRefs(); }
+    renderInspector();
+  } else if (sv) {
+    const r = await api.cmp_ref_save(S.pos);
+    if (r && r.ok) { S.refs = r.refs; apply(r, { quiet: true }); status(`기준으로 저장했습니다 (${r.saved.label}) — 저장한 기준 ${S.refs.length}장`); }
+    else if (r) toast(r.error, { err: true });
+  } else if (dl) {
+    const r = await api.cmp_ref_delete(dl.dataset.refdel);
+    if (r && r.ok) { S.refs = r.refs; apply(r, { quiet: true }); }
+  }
 });
+$("cmpCap").addEventListener("change", async e => {
+  if (e.target.id !== "cmpRef") return;
+  apply(await api.cmp_mode("ref", e.target.value), { quiet: true });
+});
+// 색감·선명도 맞춤 창이 열리면 그 맞춤의 기준 컷과 나란히 (다른 클립을 골라도 그대로 둔다)
+function autoRef(c) {
+  if (!c || S.autoRefFor === c.id) return;
+  S.autoRefFor = c.id;
+  const ref = "match:" + c.id;
+  if (S.v.cmp && S.v.cmp.mode === "ref" && S.v.cmp.ref === ref) return;
+  api.cmp_mode("ref", ref).then(r => { apply(r, { quiet: true }); loadRefs(); });
+}
 // 불러오기 질문: 진단할 것 · 큰 영상 편집 방식 · 다음부터 묻지 않기 (한 창에)
 async function diagAsk(e) {
   if (/[?&]nodiag\b/.test(location.search) && !e.manual) return api.diag_answer(e.checks || {}, e.heavy, e.ask !== false);   // 시험용: 묻지 않고 그대로
@@ -2845,5 +2947,5 @@ async function diagAsk(e) {
   if (S.ptab === "diag") loadDiag();
 }
 window.__nfcState = S;
-window.__nfcTest = { canvasClick, setNobgm, nobgmDefault, partsAsk, onTasks, renderDiag, diagAsk, api };
+window.__nfcTest = { canvasClick, setNobgm, nobgmDefault, partsAsk, onTasks, renderDiag, diagAsk, api, apply: r => apply(r) };
 })();

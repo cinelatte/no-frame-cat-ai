@@ -502,6 +502,16 @@ class OpsTest(unittest.TestCase):
         ed.undo()
         self.assertEqual(len(dg.open_findings(ed.project, fs)), 2)
 
+    def test_bypass_turns_off_color_match(self):
+        """처리 전 비교(비교 화면 전·후): 색감·선명도 맞춤도 끈 모습이다. 다른 효과(펀치 인 등)는 그대로."""
+        from nfcore import resolve
+        from nfcore.model import Fx
+        cm = Fx("color_match", "colormatch", p={"ck": "a", "strength": 1.0})
+        self.assertIsNotNone(resolve.fx_key("s", (cm,)))
+        self.assertIsNone(resolve.fx_key("s", (cm,), bypass=True))
+        pi = Fx("punch_in", "p1", p={"z": 1.2})
+        self.assertEqual(resolve.fx_key("s", (cm, pi), bypass=True), resolve.fx_key("s", (pi,)))
+
     def test_sound_tab_ops(self):
         """소리 탭: 음량(무음~+12dB)·페이드(나누면 바깥쪽에만)·겹쳐 잇기(소재 여유만큼, 모자라면 안쪽에서)."""
         ed = editor(2)

@@ -53,10 +53,10 @@ with sync_playwright() as p:
     page.locator(".nfcb").click()
     page.wait_for_selector('[data-nfc="bypass"]', timeout=60000)
     page.locator('[data-nfc="bypass"]').click()
-    page.wait_for_function("window.__nfcState.v.bypass === true", timeout=10000)
-    check("처리 전 비교 켜기", page.locator(".nfcb.bypass").count() == 1)
+    page.wait_for_function("window.__nfcState.v.cmp && window.__nfcState.v.cmp.mode === 'ba'", timeout=10000)
+    check("처리 전 비교 켜기 (비교 화면 전·후)", page.evaluate("window.__nfcState.v.bypass") is False)
     page.locator('[data-nfc="bypass"]').click()
-    page.wait_for_function("window.__nfcState.v.bypass === false", timeout=10000)
+    page.wait_for_function("window.__nfcState.v.cmp === null", timeout=10000)
     # 무음 → 같은 구간 Shift+S로 풀기
     page.evaluate("""() => { const S = window.__nfcState; S.range = { t0: S.v.frame * 10, t1: S.v.frame * 30 }; }""")
     page.keyboard.press("Shift+S")
