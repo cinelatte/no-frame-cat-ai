@@ -638,7 +638,7 @@ input[type=checkbox] { accent-color: var(--accent); }
 #bubble:before { content: ""; position: absolute; left: 14px; top: -6px; border: 6px solid transparent; border-bottom-color: #f2f2f2; border-top: 0; }
 #bubble b { color: #e5484d; font-weight: 600; }
 #bubble.done { background: #e5484d; color: #fff; } #bubble.done:before { border-bottom-color: #e5484d; }
-#tcard { position: fixed; z-index: 70; right: 12px; bottom: 44px; width: 236px; background: #2a2c31; border: 1px solid #4a4c52; border-radius: 8px;
+#tcard { position: static; pointer-events: auto; box-sizing: border-box; width: 236px; background: #2a2c31; border: 1px solid #4a4c52; border-radius: 8px;
   padding: 8px 10px; font-size: 12px; color: #d9dadd; box-shadow: 0 4px 14px rgba(0,0,0,.4); }
 #tcard .tch { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 #tcard .tct { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

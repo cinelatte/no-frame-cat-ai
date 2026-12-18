@@ -1,4 +1,5 @@
 """기다리는 작업 알림 시험 (devserver2 8777, 파일 scene4·scene5, 시험 부품 /tmp/fp 를 천천히 받기 NFC_PARTS_TEST_DELAY):
+# 시험 전: rm -rf ~/NoFrameCat_parts (받기 창의 기본 폴더 — 이미 있으면 바로 끝나 말풍선이 안 보임)
 부품 받기 → 노캣 말풍선 'Downloading n%'(로고 아래) · 오른쪽 아래 카드 '부품 받는 중'(영상과 안 겹침) →
 말풍선 누르면 사라지고 카드 열림 → 로고 누르면 다시 → 여러 작업이면 '3 tasks running' 뒤 3초마다 차례로 →
 카드 닫기 → 새 큰 작업이면 다시 → 다 끝나면 'Done!' 2초 → 영상 불러오면 '컷 연결 분석 중 · n / N곳'."""
@@ -33,6 +34,12 @@ with sync_playwright() as p:
     cd, vb = box(page, "#tcard"), box(page, "#vbox")
     check("카드가 영상과 안 겹침", cd[0] >= vb[2] or cd[1] >= vb[3], f"card {cd} video {vb}")
     check("카드 크기 작게 (폭 240 이하, 높이 80 이하)", cd[2] - cd[0] <= 240 and cd[3] - cd[1] <= 80, f"{cd[2]-cd[0]:.0f}×{cd[3]-cd[1]:.0f}")
+    page.evaluate("window.nfc.onEvent({type: 'toast', text: '컷 체크리스트대로 작업합니다 (시험 알림)'})")
+    page.wait_for_timeout(300)
+    tb = box(page, "#toasts > .toast")
+    cd = box(page, "#tcard")
+    check("알림 창은 카드 위로 쌓임 (안 겹침)", tb[3] <= cd[1] + 1, f"toast {tb} card {cd}")
+    check("아래 상태 줄의 작업 글은 없음", page.locator("#jobs").inner_text().strip() == "", page.locator("#jobs").inner_text())
     page.screenshot(path=f"{OUT}/1_download.png")
     page.locator("#bubble").click(force=True); page.wait_for_timeout(300)
     check("말풍선 누르면 사라짐", page.locator("#bubble").is_hidden())

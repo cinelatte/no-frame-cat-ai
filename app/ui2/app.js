@@ -1050,7 +1050,8 @@ function toast(text, o = {}) {
     b.onclick = () => { el.remove(); x.fn(); };
     el.appendChild(b);
   }
-  $("toasts").appendChild(el);
+  const tc = $("tcard");                                  // 진행 카드는 늘 맨 아래, 알림은 그 위로 쌓인다
+  if (tc && tc.parentNode === $("toasts")) $("toasts").insertBefore(el, tc); else $("toasts").appendChild(el);
   if (!o.sticky) setTimeout(() => el.remove(), o.buttons ? 12000 : o.long ? 10000 : o.undo ? 7000 : o.err ? 9000 : 4000);
 }
 let statusTimer = 0;
@@ -1251,7 +1252,7 @@ window.nfc = {
     else if (e.type === "tasks") onTasks(e.tasks);
     else if (e.type === "canvas_click") canvasClick(e);
     else if (e.type === "comp") { S.compPending = e.pending || []; if (!S.playing) updateStage(); }
-    else if (e.type === "jobs") { $("jobs").textContent = e.text || ""; S.jobsBusy = !!e.busy; setLogo(); }
+    else if (e.type === "jobs") { S.jobsBusy = !!e.busy; setLogo(); }       // 작업 글은 노캣 말풍선이 보여 준다
     else if (e.type === "status") status(e.text);
     else if (e.type === "toast") toast(e.text, { undo: true });
     else if (e.type === "notice") toast(e.text, { long: true });
@@ -2237,7 +2238,7 @@ function initTasks() {
   if ($("bubble")) return;
   const b = document.createElement("div"); b.id = "bubble"; b.hidden = true; b.title = "누르면 사라집니다 (다시 보려면 노캣 로고를 누르세요)";
   const c = document.createElement("div"); c.id = "tcard"; c.hidden = true;
-  document.body.append(b, c);
+  document.body.append(b); $("toasts").appendChild(c);     // 카드는 알림과 같은 세로줄 맨 아래
   b.addEventListener("click", () => { S.bubOff = true; S.cardOff = false; b.hidden = true; renderTasks(); });
   c.addEventListener("click", e => {
     const x = e.target.closest("[data-tc]"); if (!x) return;
