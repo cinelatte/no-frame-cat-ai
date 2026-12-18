@@ -113,12 +113,12 @@ function renderTop() {
   document.documentElement.dataset.theme = "dark";      // 화면은 짙은 흑연색 하나 (밝은 화면은 없앰)
   const pend = v.seam_pending || 0, amb = v.seam_amb || 0;
   $("bSeamTable").hidden = !(v.seam_total || 0);
-  $("bSeamTable").innerHTML = ICON("seam") + (pend ? `이음매 확인표 <b class="cnt">${pend}</b>` : "이음매 확인표");
+  $("bSeamTable").innerHTML = ICON("seam") + (pend ? `컷 체크리스트 <b class="cnt">${pend}</b>` : "컷 체크리스트");
   $("bSeamTable").classList.toggle("warnbtn", !!pend);
   $("seamBanner").hidden = !pend;
   $("sbText").innerHTML = v.seam_ready
-    ? `<b>이음매 ${pend}곳 판단이 끝났습니다</b>${amb ? ` · <span class="ambTxt">❓ 애매한 곳 ${amb}곳</span>` : ""} — 작업 전에 확인표에서 확인해 주세요. 확인하기 전에는 아무것도 자르거나 바꾸지 않습니다.`
-    : `<b>이음매 ${pend}곳을 살펴보는 중…</b> 끝나면 확인표가 열립니다.`;
+    ? `<b>컷 연결 ${pend}곳 판단이 끝났습니다</b>${amb ? ` · <span class="ambTxt">❓ 애매한 곳 ${amb}곳</span>` : ""} — 작업 전에 컷 체크리스트에서 확인해 주세요. 확인하기 전에는 아무것도 자르거나 바꾸지 않습니다.`
+    : `<b>컷 연결 ${pend}곳을 살펴보는 중…</b> 끝나면 컷 체크리스트가 열립니다.`;
   $("sbOpen").disabled = !v.seam_ready;
   if (S.cat) S.cat.setColor(S.settings.logo || "red");
   renderPlayhead();
@@ -191,13 +191,13 @@ function renderTimeline() {
 function colorFxHtml(c) {
   const fx = (c.fx || []).filter(x => x.on);
   const g = fx.find(x => x.kind === "grade"), cm = fx.find(x => x.kind === "color_match");
-  let h = g ? `<div class="note">앞 영상에 맞춘 <b>이음매 색감 맞춤</b>이 이 클립 전체에 걸려 있습니다. 이음매 표시를 눌러 바꿀 수 있습니다.</div>` : "";
+  let h = g ? `<div class="note">앞 영상에 맞춘 <b>컷 연결 색감 맞춤</b>이 이 클립 전체에 걸려 있습니다. 컷 연결 표시를 눌러 바꿀 수 있습니다.</div>` : "";
   if (cm) {
     const inf = cm.p.info || {}, shp = inf.sharp || null;
     const pct = v => Math.round((v ?? 1) * 100);
     const de = inf.de_before != null ? `${inf.de_before} → ${inf.de_after}` : "";
     const sharpTxt = shp ? ((shp.gain || 0) > 0.05 ? `${shp.by} 잔결을 기준 컷만큼 (약 ${(1 + shp.gain).toFixed(1)}배)` : "기준 컷과 차이가 거의 없음") : "";
-    h += `<h4>${cm.id === "seammatch" ? "확인표 색감·선명도 맞춤" : "색감만 맞추기"}</h4><div class="prop"><span class="k">기준</span><span class="v">${esc(cm.p.ref || "")}</span>
+    h += `<h4>${cm.id === "seammatch" ? "컷 체크리스트 색감·선명도 맞춤" : "색감만 맞추기"}</h4><div class="prop"><span class="k">기준</span><span class="v">${esc(cm.p.ref || "")}</span>
     ${inf.method ? `<span class="k">방식</span><span class="v">${esc(inf.method)}${de ? ` · 색 차이 ${de}` : ""}</span>` : ""}
     <span class="k">색감</span><span class="v"><input type="range" min="0" max="100" step="5" value="${pct(cm.p.strength)}" data-cmstr="${c.id}" style="width:120px"${inf.use === "none" ? " disabled" : ""}> <span id="cmv">${pct(cm.p.strength)}%</span></span>
     ${shp ? `<span class="k">선명도</span><span class="v"><input type="range" min="0" max="100" step="5" value="${pct(cm.p.sharp)}" data-cmshp="${c.id}" style="width:120px"${(shp.gain || 0) > 0.05 ? "" : " disabled"}> <span id="cmsv">${pct(cm.p.sharp)}%</span>
@@ -209,7 +209,7 @@ function colorFxHtml(c) {
 }
 document.addEventListener("click", e => {
   if (!e.target.closest("[data-cmbp]")) return;
-  api.set_bypass(!S.v.bypass).then(r => { apply(r); status(S.v.bypass ? "맞추기 전 모습입니다 (색감 맞춤·이음매 처리 꺼짐)" : "맞춘 모습으로 돌아왔습니다"); });
+  api.set_bypass(!S.v.bypass).then(r => { apply(r); status(S.v.bypass ? "맞추기 전 모습입니다 (색감 맞춤·컷 연결 처리 꺼짐)" : "맞춘 모습으로 돌아왔습니다"); });
 });
 document.addEventListener("input", e => {
   const el = e.target.closest("[data-cmstr]"); if (el) $("cmv").textContent = el.value + "%";
@@ -222,17 +222,17 @@ document.addEventListener("change", e => {
   doOp("set_fx", { clip_id: c.id, fx: Object.assign({}, cm, { p: Object.assign({}, cm.p, { [key]: el.value / 100 }) }) });
 });
 
-// ── 이음매 처리 (서로 다른 영상이 맞닿은 자리) ──────────────
+// ── 컷 연결 처리 (서로 다른 영상이 맞닿은 자리) ──────────────
 const NFC_ICON = { busy: "…", done: "✓", stale: "!", none: "+", error: "!", off: "–" };
 function nfcHtml(b) {
   const on = S.nfcSel && S.nfcSel.left === b.left && S.nfcSel.right === b.right;
   const zone = b.state === "done" && (b.pre || b.post)
     ? `<div class="nfcz" style="left:${t2x(b.t - b.pre)}px;width:${Math.max(2, t2x(b.pre + b.post))}px"></div>` : "";
-  const tip = b.state === "done" ? `이음매 처리: ${b.label}` : b.state === "stale" ? "가장자리를 손으로 옮겨 이음매 처리가 풀렸습니다"
-    : b.state === "busy" ? `이음매 ${b.label}` : b.state === "error" ? `분석하지 못했습니다: ${b.error || ""}` : b.label;
+  const tip = b.state === "done" ? `컷 연결 처리: ${b.label}` : b.state === "stale" ? "가장자리를 손으로 옮겨 컷 연결 처리가 풀렸습니다"
+    : b.state === "busy" ? `컷 연결 ${b.label}` : b.state === "error" ? `분석하지 못했습니다: ${b.error || ""}` : b.label;
   const st = b.still && (b.still.a || b.still.b) ? [b.still.a ? `앞 영상 끝 정지 ${b.still.a}초` : "", b.still.b ? `뒤 영상 시작 정지 ${b.still.b}초` : ""].filter(Boolean).join(" · ") : "";
   if (b.pend) return `<div class="nfcb none pend${b.amb ? " amb" : ""}${on ? " sel" : ""}" data-nl="${b.left}" data-nr="${b.right}" data-pend="1"
-    style="left:${t2x(b.t)}px" title="확인 전 이음매${b.amb ? " (판단이 애매함)" : ""} — 눌러서 확인표 열기"><i>${b.amb ? "❓" : "?"}</i><em>확인 전</em></div>`;
+    style="left:${t2x(b.t)}px" title="확인 전 컷 연결${b.amb ? " (판단이 애매함)" : ""} — 눌러서 컷 체크리스트 열기"><i>${b.amb ? "❓" : "?"}</i><em>확인 전</em></div>`;
   return `${zone}<div class="nfcb ${b.state}${on ? " sel" : ""}${S.v.bypass ? " bypass" : ""}" data-nl="${b.left}" data-nr="${b.right}"
     style="left:${t2x(b.t)}px" title="${esc(tip)}${st ? "\n" + esc(st) + " — 줄일 수 있음" : ""}\n눌러서 방법 보기·바꾸기">${st ? '<b class="stl">⏸</b>' : ""}<i>${NFC_ICON[b.state] || "?"}</i>${b.state === "done" ? `<em>${esc(b.label)}</em>` : b.state === "busy" ? `<em>${esc(b.label === "분석 중" ? "분석 중" : "준비 중")}</em>` : ""}</div>`;
 }
@@ -251,7 +251,7 @@ function loadNfc() {
 const NFC_METHOD = { morph: "모핑", dissolve: "디졸브", cut: "바로 붙이기", overlap: "멈춘 구간 겹치기", hardcut: "하드컷 (색감만)", plain: "그냥 붙이기" };
 function nfcInspector(body) {
   const d = S.nfcD;
-  $("insTitle").textContent = "이음매";
+  $("insTitle").textContent = "컷 연결";
   if (!d) { body.innerHTML = `<div class="note">불러오는 중…</div>`; return; }
   const cur = d.current, fr = n => `${n}프레임`;
   let h = `<div class="prop"><span class="k">앞 영상</span><span class="v">${esc(d.names[0])}</span><span class="k">뒤 영상</span><span class="v">${esc(d.names[1])}</span>`;
@@ -267,9 +267,9 @@ function nfcInspector(body) {
       ${i.ramp ? `<span class="k">속도 맞춤</span><span class="v">${i.ramp.side === "in" ? "뒤 영상 앞" : "앞 영상 끝"} ${i.ramp.sec}초</span>` : ""}`;
   }
   h += `</div>`;
-  if (cur) h += `<div class="btnCol"><button data-nfc="table">확인표에서 다시 고르기</button></div>`;
+  if (cur) h += `<div class="btnCol"><button data-nfc="table">컷 체크리스트에서 다시 고르기</button></div>`;
   if (d.fail && !(cur && cur.method && cur.method !== "plain")) h += `<div class="note warn">${esc(d.fail)}</div>`;
-  if (cur && !cur.live) h += `<div class="note">클립 가장자리를 손으로 옮겨서 이음매 처리 화면을 끄고 그 자리를 그대로 두었습니다 (색감 맞춤은 남아 있습니다).</div>
+  if (cur && !cur.live) h += `<div class="note">클립 가장자리를 손으로 옮겨서 컷 연결 처리 화면을 끄고 그 자리를 그대로 두었습니다 (색감 맞춤은 남아 있습니다).</div>
     <div class="btnCol"><button data-nfc="reanalyze">지금 자리에서 다시 분석해 정리하기</button></div>`;
   if (d.analyzing || d.busy) {
     h += `<div class="note">${d.busy ? "처리 화면을 만드는 중입니다. 다 되면 한 번에 바뀌고, 그때까지는 바꾸기 전 모습으로 재생됩니다."
@@ -278,14 +278,14 @@ function nfcInspector(body) {
   }
   if (cur && cur.live) {
     const lb = d.label;
-    h += `<h4>이음매 느낌 기록</h4><div class="nfcLabel">
+    h += `<h4>컷 연결 느낌 기록</h4><div class="nfcLabel">
       <button class="mini${lb === "good" ? " on" : ""}" data-nfc="label" data-a="good">자연스러움</button>
       <button class="mini${lb === "bad" ? " on" : ""}" data-nfc="label" data-a="bad">어색함</button>
       <span class="mute">${lb ? "기록했습니다" : "재생해 보고 눌러 주세요 — 점수 기준을 맞추는 데 씁니다 (내 PC에만 저장)"}</span></div>`;
   }
   h += stillHtml(d);
   if (d.manual) {
-    h += `<div class="note">확인표에서 고른 대로 자르지 않고 붙였습니다${cur && cur.method === "hardcut" ? " (색감만 맞춤)" : ""}. 잇는 방법 시험은 하지 않았습니다.</div>
+    h += `<div class="note">컷 체크리스트에서 고른 대로 자르지 않고 붙였습니다${cur && cur.method === "hardcut" ? " (색감만 맞춤)" : ""}. 잇는 방법 시험은 하지 않았습니다.</div>
       <div class="btnCol"><button data-nfc="try">잇는 방법 시험해 보기</button></div>`;
     body.innerHTML = h; return;
   }
@@ -296,9 +296,9 @@ function nfcInspector(body) {
     return `<button class="nfcm${on ? " on" : ""}" data-nfc="method" data-m="${m.key}" data-pick="${m.pick == null ? "" : m.pick}" data-vi="${m.vi ?? ""}">
       <span class="t">${i === 0 ? '<span class="rec">추천</span>' : `${i + 1}.`} ${esc(m.label || NFC_METHOD[m.key] || m.key)}${on ? " · 지금" : ""}<span class="sc">${m.pinned ? "서로 다른 숏" : m.score != null ? "점수 " + m.score.toFixed(2) : ""}</span></span>
       <span class="w">${esc(m.why)}</span></button>`;
-  }).join("") + `</div><div class="note">점수는 이어 본 화면에서 이음매가 바뀌는 부분의 툭 튐·물컹함·움직임 끊김·겹쳐 흐려짐·밝기 튐을, 그 영상의 평소 모습과 견준 값입니다 (낮을수록 매끄러움). 점수 차이가 작으면 화면을 덜 건드리는 바로 붙이기를 먼저 둡니다 (디졸브 +0.3, 모핑 +0.4로 견줌).</div>`;
+  }).join("") + `</div><div class="note">점수는 이어 본 화면에서 컷 연결이 바뀌는 부분의 툭 튐·물컹함·움직임 끊김·겹쳐 흐려짐·밝기 튐을, 그 영상의 평소 모습과 견준 값입니다 (낮을수록 매끄러움). 점수 차이가 작으면 화면을 덜 건드리는 바로 붙이기를 먼저 둡니다 (디졸브 +0.3, 모핑 +0.4로 견줌).</div>`;
   if (skipped.length) h += `<div class="note">${d.skip_why === "override"
-      ? `앱은 다른 숏으로 봤는데 확인표에서 '이어짐'으로 고른 자리라, 섞는 방법(${esc(skipped.join(", "))})은 자동으로 쓰지 않았습니다.`
+      ? `앱은 다른 숏으로 봤는데 컷 체크리스트에서 '이어짐'으로 고른 자리라, 섞는 방법(${esc(skipped.join(", "))})은 자동으로 쓰지 않았습니다.`
       : `바로 붙이기가 검사를 통과해 섞는 방법(${esc(skipped.join(", "))})은 시험하지 않았습니다 — 깔끔하게 자를 수 있으면 섞지 않습니다.`}</div>
     <div class="btnCol"><button data-nfc="more">다른 방법도 시험해 보기</button></div>`;
   const o = (cur && cur.opts) || {};
@@ -363,7 +363,7 @@ function stillToast(e) {
   const act = e.sound === "full" ? "force" : "cut";
   const btns = [{ label: (e.sound === "full" ? "그래도 " : "") + who + " 줄이기", fn: () => stillAct(e.left, e.right, e.side, act) }];
   if (e.mode === "ask") btns.push({ label: "그대로 두기", fn: () => stillAct(e.left, e.right, e.side, "keep") });
-  else btns.push({ label: "이음매 보기", fn: () => openNfc(e.left, e.right) });
+  else btns.push({ label: "컷 연결 보기", fn: () => openNfc(e.left, e.right) });
   toast(text, { buttons: btns, sticky: e.mode === "ask", tag: `${e.left}|${e.right}|${e.side}` });
 }
 function nfcClick(b) {
@@ -395,7 +395,7 @@ function nfcClick(b) {
     status(b.dataset.a === "good" ? "자연스러움으로 기록했습니다" : "어색함으로 기록했습니다");
     loadNfc();
   });
-  if (act === "bypass") return api.set_bypass(!S.v.bypass).then(r => { apply(r); status(S.v.bypass ? "처리 전 모습입니다 (이음매 처리·색감 맞춤 꺼짐)" : "처리한 모습으로 돌아왔습니다"); });
+  if (act === "bypass") return api.set_bypass(!S.v.bypass).then(r => { apply(r); status(S.v.bypass ? "처리 전 모습입니다 (컷 연결 처리·색감 맞춤 꺼짐)" : "처리한 모습으로 돌아왔습니다"); });
 }
 function rangeMuted(t0, t1, onlyIds) {
   let any = false;
@@ -844,7 +844,7 @@ function clipHtml(tr, c, isSel, isPartner, seamLeft) {
   }
   if (k === "a" && S.waves[c.media]) extra += `<canvas class="wave" data-media="${c.media}" data-src="${c.src_in}" data-dur="${c.dur}"></canvas>`;
   const seam = seamLeft ? S.v.seams.find(s => s.right === c.id) : null;
-  const seamEl = seam ? `<div class="seam" style="left:0" title="이음매 처리: ${esc(seam.kind)}"></div>` : "";
+  const seamEl = seam ? `<div class="seam" style="left:0" title="컷 연결 처리: ${esc(seam.kind)}"></div>` : "";
   const cls = ["clip", k, isImg ? "img" : "", isSel ? "sel" : "", isPartner ? "partner" : "", c.mute ? "muted" : ""].join(" ");
   return `<div class="${cls}" data-cid="${c.id}" style="left:${x}px;width:${w}px;${th ? `background-image:url('${th}')` : ""}" title="${esc(c.name)}\n${tc(c.start)} ~ ${tc(c.start + c.dur)} (${secsText(c.dur)})">
     ${seamEl}${extra}<div class="cn">${esc(c.name)}</div>${w > 90 && k !== "t" ? `<div class="cd">${secsText(c.dur)}</div>` : ""}
@@ -1047,7 +1047,7 @@ async function seamTable(opt = {}) {
   if (S.tableOpen) return;
   const r = await api.seam_table(true);
   const rows = r.rows || [];
-  if (!rows.length) { status("확인할 이음매가 없습니다"); return; }
+  if (!rows.length) { status("확인할 컷 연결이 없습니다"); return; }
   const init = opt.init || {};
   const keyOf = x => x.left + "|" + x.right;
   const val = (x, k, d) => (init[keyOf(x)] && init[keyOf(x)][k] !== undefined) ? init[keyOf(x)][k] : d;
@@ -1070,8 +1070,8 @@ async function seamTable(opt = {}) {
       <div class="dim">${esc(txt)}</div>`;
   };
   const npend = rows.filter(x => !x.done).length;
-  const html = `<div class="stTitle">이음매 확인표 <span class="dim">— ${npend ? `확인 전 ${npend}곳. ` : ""}바꿀 곳만 고치고 [이대로 작업]을 누르세요. 고른 대로만 작업하고, 이미 작업한 줄은 바꾼 줄만 다시 작업합니다.</span></div>
-  <div class="stWrap"><table class="seamTable"><thead><tr><th>#</th><th>이음매</th><th>지금 상태</th><th>판단</th><th>색 맞춤</th><th>선명도 맞춤</th><th>정지 구간</th></tr></thead><tbody>
+  const html = `<div class="stTitle">컷 체크리스트 <span class="dim">— ${npend ? `확인 전 ${npend}곳. ` : ""}바꿀 곳만 고치고 [이대로 작업]을 누르세요. 고른 대로만 작업하고, 이미 작업한 줄은 바꾼 줄만 다시 작업합니다.</span></div>
+  <div class="stWrap"><table class="seamTable"><thead><tr><th>#</th><th>컷 연결</th><th>지금 상태</th><th>판단</th><th>색 맞춤</th><th>선명도 맞춤</th><th>정지 구간</th></tr></thead><tbody>
   ${rows.map((x, i) => { const kind = val(x, "kind", x.kind), color = val(x, "color", x.color), sharp = val(x, "sharp", !!x.sharp), w = x.ready ? seamWarn(x, kind, color) : "";
     return `<tr data-row="${i}" class="${x.amb ? "amb" : ""}${x.ready ? "" : " wait"}${x.done ? " done" : " pend"}">
     <td>${i + 1}</td>
@@ -1089,7 +1089,7 @@ async function seamTable(opt = {}) {
   <div class="dim">이어짐: 이어지는 자리를 찾아 바로 붙입니다 (색 맞춤을 켜면 색도 이어지게). 다른 숏·전환 효과: 자르지 않고 그냥 붙입니다 (색 맞춤을 켜면 색감만 맞춤).
   선명도 맞춤: 뒤 영상의 잔결을 앞 영상만큼 살립니다 (차이가 있으면 기본으로 켜짐 · 이어짐은 처리 구간이 끝난 뒤 1초 동안 서서히).
   이어짐의 정지 구간: '줄이기'면 멈춘 부분을 겹쳐 줄이고, '그대로'면 정지 화면을 남기고 이어지는 자리에서 바로 붙입니다.
-  확인표로 한 작업은 Ctrl+Z 한 번에 되돌아갑니다 (그사이 다른 편집을 하지 않았다면).</div>`;
+  컷 체크리스트로 한 작업은 Ctrl+Z 한 번에 되돌아갑니다 (그사이 다른 편집을 하지 않았다면).</div>`;
   const q = (i, sel) => $("mBody").querySelector(`[data-i="${i}"]${sel}`);
   const read = (x, i) => {
     const kind = q(i, '[data-k="kind"]') ? q(i, '[data-k="kind"]').value : x.kind;
@@ -1195,16 +1195,16 @@ window.nfc = {
     else if (e.type === "notice") toast(e.text, { long: true });
     else if (e.type === "seam_still") stillToast(e);
     else if (e.type === "seam_table") {
-      // 분석이 끝나면 확인표를 가운데에 바로 연다 (다른 창이 떠 있으면 알림 띠만 — 띠는 확인할 때까지 남는다)
+      // 분석이 끝나면 컷 체크리스트를 가운데에 바로 연다 (다른 창이 떠 있으면 알림 띠만 — 띠는 확인할 때까지 남는다)
       if (!S.modal && !S.tableOpen) seamTable();
     }
-    else if (e.type === "seam_fail") toast(e.text, { buttons: [{ label: "이음매 보기", fn: () => openNfc(e.left, e.right) }] });
+    else if (e.type === "seam_fail") toast(e.text, { buttons: [{ label: "컷 연결 보기", fn: () => openNfc(e.left, e.right) }] });
     else if (e.type === "seams") { api.state().then(r => { apply(r, { quiet: true }); if (S.nfcSel) loadNfc(); }); }
     else if (e.type === "engine") { S.engine = { state: e.state, detail: e.detail }; if (!S.sel.size && !S.range) renderInspector(); }
   },
 };
 
-// ── 맨 위 글자 메뉴 (파일 · 편집 · 수정 · 보기 · 이음매 · 도움말) ─────
+// ── 맨 위 글자 메뉴 (파일 · 편집 · 수정 · 보기 · 컷 연결 · 도움말) ─────
 const LATER = "다음 단계에서 열립니다";
 function selOne() { return S.sel.size === 1 ? findClip([...S.sel][0])[1] : null; }
 const MENUS = {
@@ -1227,12 +1227,12 @@ const MENUS = {
     ["속성 패널 보기", "", () => { S.sel.clear(); S.selSeam = null; renderTimeline(); renderInspector(); }], null,
     ["타임라인 넓게", "Ctrl+=", () => CMD.zoom_in()], ["타임라인 좁게", "Ctrl+-", () => CMD.zoom_out()], ["전체 보기", "Shift+Z", () => CMD.zoom_fit(), hasClips], null,
     ["자석", "", () => $("bSnap").click(), null, () => !!S.snap]],
-  seam: [["이음매 확인표 열기", "", () => seamTable(), () => S.v && S.v.seam_total]],
+  seam: [["컷 체크리스트 열기", "", () => seamTable(), () => S.v && S.v.seam_total]],
   help: [["단축키 (오른쪽 패널)", "", () => { S.sel.clear(); S.selSeam = null; renderTimeline(); renderInspector(); }], ["기록 폴더 열기", "", () => api.reveal_log()], null,
     ["NO FRAME CAT 정보", "", () => toast("NO FRAME CAT — AI 영화 편집 (편집 미리보기 중간본)")]],
 };
 let menuOpen = null;
-function showMenu(name) {
+function showTopMenu(name) {
   const pop = $("menuPop"), btn = document.querySelector(`.mtop[data-menu="${name}"]`);
   document.querySelectorAll(".mtop").forEach(b => b.classList.toggle("open", b === btn));
   pop.innerHTML = MENUS[name].map((it, i) => {
@@ -1247,18 +1247,18 @@ function showMenu(name) {
   pop.style.left = r.left + "px"; pop.style.top = r.bottom + "px";
   pop.hidden = false; menuOpen = name;
 }
-function hideMenu() { $("menuPop").hidden = true; menuOpen = null; document.querySelectorAll(".mtop.open").forEach(b => b.classList.remove("open")); }
+function hideTopMenu() { $("menuPop").hidden = true; menuOpen = null; document.querySelectorAll(".mtop.open").forEach(b => b.classList.remove("open")); }
 function initMenus() {
   document.querySelectorAll(".mtop").forEach(b => {
-    b.addEventListener("mousedown", e => { e.preventDefault(); menuOpen === b.dataset.menu ? hideMenu() : showMenu(b.dataset.menu); });
-    b.addEventListener("mouseenter", () => { if (menuOpen && menuOpen !== b.dataset.menu) showMenu(b.dataset.menu); });
+    b.addEventListener("mousedown", e => { e.preventDefault(); menuOpen === b.dataset.menu ? hideTopMenu() : showTopMenu(b.dataset.menu); });
+    b.addEventListener("mouseenter", () => { if (menuOpen && menuOpen !== b.dataset.menu) showTopMenu(b.dataset.menu); });
   });
   $("menuPop").addEventListener("click", e => {
     const it = e.target.closest(".mi"); if (!it || it.disabled) return;
-    const f = MENUS[menuOpen][+it.dataset.mi][2]; hideMenu(); f();
+    const f = MENUS[menuOpen][+it.dataset.mi][2]; hideTopMenu(); f();
   });
-  document.addEventListener("mousedown", e => { if (menuOpen && !e.target.closest("#menuPop, .mtop")) hideMenu(); }, true);
-  document.addEventListener("keydown", e => { if (menuOpen && e.key === "Escape") { hideMenu(); e.stopPropagation(); } }, true);
+  document.addEventListener("mousedown", e => { if (menuOpen && !e.target.closest("#menuPop, .mtop")) hideTopMenu(); }, true);
+  document.addEventListener("keydown", e => { if (menuOpen && e.key === "Escape") { hideTopMenu(); e.stopPropagation(); } }, true);
 }
 
 // ── 명령 (단축키 · 단추가 함께 쓴다) ──────────────────────

@@ -1,5 +1,5 @@
-"""작업 전 확인표 화면 시험 (devserver2 8772, 파일 scene4·scene5·scene6):
-불러오면 가벼운 분석만 → 확인표 알림 → 표(판단·색 맞춤·정지 구간) → [이대로 작업] → 이어짐만 방법 시험해 바로 붙이기."""
+"""작업 전 컷 체크리스트 화면 시험 (devserver2 8772, 파일 scene4·scene5·scene6):
+불러오면 가벼운 분석만 → 컷 체크리스트 알림 → 표(판단·색 맞춤·정지 구간) → [이대로 작업] → 이어짐만 방법 시험해 바로 붙이기."""
 import os
 from playwright.sync_api import sync_playwright
 URL = "http://127.0.0.1:8772/ui2/index.html?dev"; OUT = "/tmp/nfc_ui_table"; os.makedirs(OUT, exist_ok=True); fails = []
@@ -18,15 +18,15 @@ with sync_playwright() as p:
     page.keyboard.press("Control+i")
     page.wait_for_selector("#seamBanner:not([hidden])", timeout=120000)
     check("분석 중에도 알림 띠", page.locator("#seamBanner").is_visible(), page.locator("#sbText").inner_text()[:60])
-    check("확인 전 이음매 표시", page.locator(".nfcb.pend").count() == 2, str(page.locator(".nfcb.pend").count()))
+    check("확인 전 컷 연결 표시", page.locator(".nfcb.pend").count() == 2, str(page.locator(".nfcb.pend").count()))
     page.wait_for_selector("table.seamTable", timeout=900000); page.wait_for_timeout(500)
-    check("분석이 끝나면 확인표가 가운데에 저절로 열림", page.locator("#modal:not([hidden]) table.seamTable").count() == 1)
-    check("작업 전에는 이음매 처리 없음", page.locator(".nfcb.done").count() == 0)
+    check("분석이 끝나면 컷 체크리스트가 가운데에 저절로 열림", page.locator("#modal:not([hidden]) table.seamTable").count() == 1)
+    check("작업 전에는 컷 연결 처리 없음", page.locator(".nfcb.done").count() == 0)
     check("정지 알림은 따로 안 뜸", page.locator(".toast[data-still]").count() == 0)
-    check("위 막대에 '이음매 확인표 2'", "2" in page.locator("#bSeamTable").inner_text(), page.locator("#bSeamTable").inner_text())
+    check("위 막대에 '컷 체크리스트 2'", "2" in page.locator("#bSeamTable").inner_text(), page.locator("#bSeamTable").inner_text())
     page.screenshot(path=f"{OUT}/1_auto.png")
     rows = page.locator("table.seamTable tbody tr")
-    check("표에 이음매 두 줄", rows.count() == 2, str(rows.count()))
+    check("표에 컷 연결 두 줄", rows.count() == 2, str(rows.count()))
     k1 = page.locator("select[data-i='0'][data-k='kind']").input_value()
     k2 = page.locator("select[data-i='1'][data-k='kind']").input_value()
     check("판단: 4→5 이어짐, 5→6 다른 숏", (k1, k2) == ("cont", "shot"), f"{k1} {k2}")
@@ -36,12 +36,12 @@ with sync_playwright() as p:
     check("4→5 앞 끝 정지 줄 (기본 그대로)", page.locator("select[data-i='0'][data-still='a']").input_value() == "keep")
     page.screenshot(path=f"{OUT}/2_table.png")
     page.locator("#modal button:has-text('이대로 작업')").click()
-    page.wait_for_selector(".toast:has-text('확인표대로')", timeout=20000)
+    page.wait_for_selector(".toast:has-text('컷 체크리스트대로')", timeout=20000)
     page.wait_for_timeout(800)
     check("확인 뒤 알림 띠 닫힘", not page.locator("#seamBanner").is_visible())
     page.wait_for_function("document.querySelectorAll('.nfcb.done').length === 2 && !document.querySelector('.nfcb.busy')", timeout=900000)
     page.wait_for_timeout(1500)
-    check("확인 뒤에도 '이음매 확인표' 버튼 (숫자 없음)", page.locator("#bSeamTable").is_visible() and page.locator("#bSeamTable").inner_text().strip() == "이음매 확인표",
+    check("확인 뒤에도 '컷 체크리스트' 버튼 (숫자 없음)", page.locator("#bSeamTable").is_visible() and page.locator("#bSeamTable").inner_text().strip() == "컷 체크리스트",
           page.locator("#bSeamTable").inner_text())
     labels = page.locator(".nfcb.done em").all_inner_texts()
     check("4→5 바로 붙이기, 5→6 그냥 붙이기", len(labels) == 2 and "바로 붙이기" in labels[0] and "그냥 붙이기" in labels[1], str(labels))
@@ -55,7 +55,7 @@ with sync_playwright() as p:
     ins = page.locator("#insBody").inner_text()
     check("다른 방법도 시험 → 모핑·디졸브도 목록에, 지금 방법은 그대로", "모핑" in ins and "디졸브" in ins and "바로 붙이기" in ins and "· 지금" in ins)
     page.screenshot(path=f"{OUT}/3_done.png", full_page=True)
-    # ── 확인표 다시 열기: 5→6 다른 숏을 '이어짐'으로 (앱 판단과 다름) ──
+    # ── 컷 체크리스트 다시 열기: 5→6 다른 숏을 '이어짐'으로 (앱 판단과 다름) ──
     page.locator("#insBody [data-nfc='table']").click()
     page.wait_for_selector("table.seamTable", timeout=20000); page.wait_for_timeout(400)
     check("다시 열기: 작업한 두 줄과 지금 상태", page.locator("table.seamTable tbody tr.done").count() == 2
@@ -80,7 +80,7 @@ with sync_playwright() as p:
     m2u = page.evaluate("window.__nfcState.v.seam_badges[1].method")
     check("Ctrl+Z 한 번 → 다시 고르기 전(그냥 붙이기)으로", m2u == "plain", str(m2u))
     page.keyboard.press("Control+z"); page.wait_for_timeout(1500)
-    check("Ctrl+Z 한 번 더 → 확인표 작업 전부 풀림 (확인 전 2곳)", page.evaluate("window.__nfcState.v.seam_pending") == 2
+    check("Ctrl+Z 한 번 더 → 컷 체크리스트 작업 전부 풀림 (확인 전 2곳)", page.evaluate("window.__nfcState.v.seam_pending") == 2
           and page.locator("#seamBanner").is_visible())
     check("화면 오류 없음", not errors, "; ".join(errors[:3]))
     b.close()

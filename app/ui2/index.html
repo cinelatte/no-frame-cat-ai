@@ -14,7 +14,7 @@
       <nav id="menus">
         <button class="mtop" data-menu="file">파일</button><button class="mtop" data-menu="edit">편집</button>
         <button class="mtop" data-menu="modify">수정</button><button class="mtop" data-menu="view">보기</button>
-        <button class="mtop" data-menu="seam">이음매</button><button class="mtop" data-menu="help">도움말</button>
+        <button class="mtop" data-menu="seam">컷 연결</button><button class="mtop" data-menu="help">도움말</button>
       </nav>
       <div class="mtitle"><span id="projName">새 프로젝트</span><span id="dirty" class="dot" title="저장하지 않은 편집이 있습니다" hidden></span>
         <span class="mute"> — NO FRAME CAT</span></div>
@@ -55,7 +55,7 @@
       </div>
       <div class="vwrap" id="vwR" hidden>
         <div class="vcap">수정 예시</div>
-        <div class="vbox alt"><div class="placeholder">진단 제안이나 이음매 후보를 고르면<br>여기에 고친 모습을 미리 보여 드립니다.<br><span class="mute">(다음 단계에서 열립니다)</span></div></div>
+        <div class="vbox alt"><div class="placeholder">진단 제안이나 컷 연결 후보를 고르면<br>여기에 고친 모습을 미리 보여 드립니다.<br><span class="mute">(다음 단계에서 열립니다)</span></div></div>
       </div>
       <div id="transport">
         <input id="tc" class="tc" value="00:00:00:00" spellcheck="false" title="시간을 직접 쳐서 이동 (예: 120 → 1초 20프레임, 1:02:10, 83.5)">
@@ -84,7 +84,7 @@
 
   <!-- 타임라인 -->
   <section id="timeline">
-    <div id="seamBanner" class="seamBanner" hidden><span id="sbText"></span><button id="sbOpen" class="primary">확인표 열기</button></div>
+    <div id="seamBanner" class="seamBanner" hidden><span id="sbText"></span><button id="sbOpen" class="primary">컷 체크리스트 열기</button></div>
     <div id="tools">
       <span class="tg">
         <button id="bUndo" class="icon flat" data-icon="undo" title="되돌리기 (Ctrl+Z)" disabled></button>
@@ -109,7 +109,7 @@
         <button id="bSnap" class="icon flat toggle on" data-icon="magnet" aria-pressed="true" title="자석: 가장자리·재생 위치에 붙기"></button>
       </span>
       <span id="hint" class="hint"></span>
-      <button id="bSeamTable" class="tgSolo" data-icon="seam" hidden title="이음매마다 판단·색 맞춤·선명도·정지 구간을 확인하고, 작업한 뒤에도 다시 고릅니다">이음매 확인표</button>
+      <button id="bSeamTable" class="tgSolo" data-icon="seam" hidden title="컷 연결마다 판단·색 맞춤·선명도·정지 구간을 확인하고, 작업한 뒤에도 다시 고릅니다">컷 체크리스트</button>
     </div>
     <div id="tlBody">
       <div id="heads"><div class="rulerHead addTrack"><button id="addV" class="small" title="맨 위에 영상 트랙 추가">+ 영상</button><button id="addA" class="small" title="맨 위에 소리 트랙 추가">+ 소리</button></div>

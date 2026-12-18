@@ -1,4 +1,4 @@
-"""이음매 처리 화면 시험 (확인표에서 이어짐으로 확인한 뒤). 시험용 서버를 이어 생성한 영상 2개(scene1·2)로 띄워 두고 실행한다."""
+"""컷 연결 처리 화면 시험 (컷 체크리스트에서 이어짐으로 확인한 뒤). 시험용 서버를 이어 생성한 영상 2개(scene1·2)로 띄워 두고 실행한다."""
 import os
 import sys
 import time
@@ -26,14 +26,14 @@ with sync_playwright() as p:
     page.wait_for_function("window.__nfcState && window.__nfcState.v")
     page.keyboard.press("Control+i")
     page.wait_for_function("window.__nfcState.v.tracks[0].clips.length === 2", timeout=20000)
-    check("불러오면 이음매 표시가 바로 생김", page.locator(".nfcb").count() == 1)
-    # 확인표 흐름: 표를 열어 '이어짐'으로 확인해야 방법을 시험해 적용한다
-    page.wait_for_selector("table.seamTable", timeout=900000)     # 분석이 끝나면 확인표가 저절로 열림
+    check("불러오면 컷 연결 표시가 바로 생김", page.locator(".nfcb").count() == 1)
+    # 컷 체크리스트 흐름: 표를 열어 '이어짐'으로 확인해야 방법을 시험해 적용한다
+    page.wait_for_selector("table.seamTable", timeout=900000)     # 분석이 끝나면 컷 체크리스트가 저절로 열림
     page.locator("select[data-i='0'][data-k='kind']").select_option("cont")
     page.locator("#modal button:has-text('이대로 작업')").click()
     page.wait_for_selector(".nfcb.done", timeout=900000)
     time.sleep(1)
-    check("확인 뒤 적용 알림", "이음매 정리" in page.locator("#toasts").inner_text() or "확인표대로" in page.locator("#toasts").inner_text(),
+    check("확인 뒤 적용 알림", "컷 연결 정리" in page.locator("#toasts").inner_text() or "컷 체크리스트대로" in page.locator("#toasts").inner_text(),
           page.locator("#toasts").inner_text())
     page.screenshot(path=f"{OUT}/01_applied.png")
     page.locator(".nfcb").click()

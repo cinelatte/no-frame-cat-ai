@@ -1,4 +1,4 @@
-"""디자인 시안용 화면 찍기 (devserver2 8773, 파일 scene4·5·6): 빈 화면 · 확인표 · 편집 화면 · 펼친 메뉴.
+"""디자인 시안용 화면 찍기 (devserver2 8773, 파일 scene4·5·6): 빈 화면 · 컷 체크리스트 · 편집 화면 · 펼친 메뉴.
 python3 lab/61_design_shots.py 저장폴더"""
 import os, sys, base64
 from playwright.sync_api import sync_playwright

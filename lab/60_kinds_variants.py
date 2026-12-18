@@ -1,4 +1,4 @@
-"""가벼운 판단만 빠르게: 원본·변형본 폴더마다 이음매 30곳 판단을 정답과 견준다.
+"""가벼운 판단만 빠르게: 원본·변형본 폴더마다 컷 연결 30곳 판단을 정답과 견준다.
 python3 lab/60_kinds_variants.py base lowcon letterbox ..."""
 import os, sys, json, subprocess
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))

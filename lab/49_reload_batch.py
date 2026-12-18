@@ -1,5 +1,5 @@
 """재생 목록 다시 넣기 시험: 뒤 작업이 끝날 때마다가 아니라 모아서, 재생 중에는 화면 다시 넣기를 멈출 때로 미루는지 센다.
-python3 lab/49_reload_batch.py [이음매 자동 0|1] [업로드 파일 이름들(쉼표)]"""
+python3 lab/49_reload_batch.py [컷 연결 자동 0|1] [업로드 파일 이름들(쉼표)]"""
 import os, sys, time, tempfile, shutil
 sys.path.insert(0, "/home/claude/no-frame-cat-ai/app"); os.environ["NFC_SEAM_AUTO"] = sys.argv[1] if len(sys.argv) > 1 else "0"
 from nfcedit.api import Api

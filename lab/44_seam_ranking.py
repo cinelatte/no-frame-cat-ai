@@ -1,4 +1,4 @@
-"""이음매 하나를 편집기와 똑같이 분석·시험해서 방법별 점수 순위를 보여 준다.
+"""컷 연결 하나를 편집기와 똑같이 분석·시험해서 방법별 점수 순위를 보여 준다.
 python3 lab/44_seam_ranking.py A.mp4 B.mp4"""
 import logging, os, sys, tempfile, time, types
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))

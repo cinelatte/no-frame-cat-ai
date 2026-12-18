@@ -1,4 +1,4 @@
-"""정답 있는 이음매 쌍으로 새 이음매 판단(이어진 시점·고정 보정·자체 검사)을 돌려 본다.
+"""정답 있는 컷 연결 쌍으로 새 컷 연결 판단(이어진 시점·고정 보정·자체 검사)을 돌려 본다.
 쌍마다: 자동으로 고른 방법·자를 자리·고정 보정·검사, 자동 적용 안 했으면 까닭.
 python3 lab/54_seam_truth.py [이름…]"""
 import os, sys, shutil, tempfile, time, logging
@@ -29,7 +29,7 @@ for name in names:
     while time.time() - t0 < 1200:
         if any(e.get("type") == "seam_fail" for e in ev):
             res = "fail"; break
-        if any(e.get("type") == "toast" and "이음매" in e.get("text", "") for e in ev):
+        if any(e.get("type") == "toast" and "컷 연결" in e.get("text", "") for e in ev):
             res = "ok"; break
         time.sleep(0.5)
     tl = api._ed.timeline

@@ -229,12 +229,15 @@ with sync_playwright() as p:
     check("Ctrl+S: 저장", s["name"] == "영화" and not s["dirty"], f"{s['name']} {s['dirty']}")
     check("저장 파일이 생김", os.path.exists("/tmp/nfcdev_save/영화.nfcp"))
 
-    # 테마 바꾸기
-    page.locator("#bTheme").click()
-    time.sleep(0.2)
-    check("테마: 밝게", st(page)["theme"] == "light")
-    page.screenshot(path=f"{OUT}/06_light.png")
-    page.locator("#bTheme").click()
+    # 화면은 짙은 흑연색 하나 (밝은 화면 바꿈은 없앰) · 맨 위 글자 메뉴
+    check("밝은 화면 바꿈 단추 없음 · 흑연색", page.locator("#bTheme").count() == 0 and st(page)["theme"] == "dark")
+    page.locator('.mtop[data-menu="file"]').dispatch_event("mousedown"); time.sleep(0.2)
+    items = page.locator("#menuPop .mi .ml").all_inner_texts()
+    check("파일 메뉴: 새 프로젝트·열기·저장·불러오기", all(x in items for x in ("새 프로젝트", "열기…", "저장", "영상 불러오기…")), str(items))
+    page.locator('.mtop[data-menu="view"]').hover(); time.sleep(0.2)
+    check("메뉴 위로 옮기면 그 메뉴가 펼쳐짐", "비교 화면" in page.locator("#menuPop").inner_text())
+    page.keyboard.press("Escape"); time.sleep(0.1)
+    check("Esc: 메뉴 닫힘", page.locator("#menuPop").is_hidden())
 
     # 비교 화면
     page.locator("#bCompare").click()

@@ -1,5 +1,5 @@
-"""영화 컷 31개(이음매 30곳)를 순서대로 불러와 새 흐름을 끝까지 돌린다:
-가벼운 분석 → 확인표 → (정답대로 고른 것으로) 확인 → 이어짐만 방법 시험 → 결과를 정답과 견줌.
+"""영화 컷 31개(컷 연결 30곳)를 순서대로 불러와 새 흐름을 끝까지 돌린다:
+가벼운 분석 → 컷 체크리스트 → (정답대로 고른 것으로) 확인 → 이어짐만 방법 시험 → 결과를 정답과 견줌.
 python3 lab/56_table30.py [/clips 폴더] [--kinds-only]"""
 import os, sys, json, time, tempfile, logging
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
@@ -22,7 +22,7 @@ while time.time() - t0 < 1800:
     time.sleep(1)
 t1 = time.time()
 tab = api.seam_table()["rows"]
-print(f"확인표 {len(tab)}곳 · 분석 끝까지 {t1 - t0:.0f}초", flush=True)
+print(f"컷 체크리스트 {len(tab)}곳 · 분석 끝까지 {t1 - t0:.0f}초", flush=True)
 ok = 0; pick = []
 for i, r in enumerate(tab):
     k = f"{i + 1:02d}"; want = TRUTH[k]

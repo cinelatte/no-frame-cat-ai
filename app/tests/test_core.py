@@ -388,7 +388,7 @@ class OpsTest(unittest.TestCase):
         self.assertTrue(sc.check(smooth, 20, 20)["pass"])
         jump = smooth[:20] + [np.roll(x, 60, axis=0) for x in smooth[20:]]
         self.assertFalse(sc.check(jump, 20, 20)["pass"])
-        # 처리 구간이 길어도 컷 뒤 SEAM_W걸음만 이음매로 본다: 그 뒤 뒤 영상이 빨라지는 것은 탓하지 않음
+        # 처리 구간이 길어도 컷 뒤 SEAM_W걸음만 컷 연결로 본다: 그 뒤 뒤 영상이 빨라지는 것은 탓하지 않음
         fast = smooth[:30] + [np.roll(smooth[29], 3 * k, axis=1) for k in range(1, 30)]
         self.assertTrue(sc.check(fast, 20, 40)["pass"])
         # 거의 멈춘 영상: 평소 움직임이 0에 가까워도 변화 자체가 작으면 통과
@@ -413,7 +413,7 @@ class OpsTest(unittest.TestCase):
         self.assertEqual(tl2.find(b.id)[1].fx, ())
 
     def test_one_color_match_per_clip(self):
-        """한 클립에 색 맞춤은 하나만: 확인표(이음매) 색 맞춤과 우클릭 색감만 맞추기는 나중 것이 대신한다."""
+        """한 클립에 색 맞춤은 하나만: 컷 체크리스트(컷 연결) 색 맞춤과 우클릭 색감만 맞추기는 나중 것이 대신한다."""
         from nfcore.model import Fx
         ed = editor(2)
         tl = ed.timeline
@@ -423,9 +423,9 @@ class OpsTest(unittest.TestCase):
         t1 = ops.set_fx(tl, b.id, user)
         m = {"ck": "c-s", "strength": 1.0, "sharp": 1.0}
         t2 = ops.set_nfc_seam(t1, a.id, b.id, 120 * F, 0, p={"method": "hardcut"}, match=m, media_dur=md)
-        self.assertEqual([x.id for x in vclips(t2)[1].fx], [ops.SEAM_MATCH])            # 확인표가 우클릭 것을 대신함
+        self.assertEqual([x.id for x in vclips(t2)[1].fx], [ops.SEAM_MATCH])            # 컷 체크리스트가 우클릭 것을 대신함
         t3 = ops.set_user_match(t2, b.id, user, drop=[ops.SEAM_MATCH])
-        self.assertEqual([x.id for x in vclips(t3)[1].fx], [ops.USER_MATCH])            # 우클릭이 확인표 것을 대신함
+        self.assertEqual([x.id for x in vclips(t3)[1].fx], [ops.USER_MATCH])            # 우클릭이 컷 체크리스트 것을 대신함
         t4 = ops.set_nfc_seam(t3, a.id, b.id, 120 * F, 0, p={"method": "plain"}, media_dur=md)
         self.assertEqual([x.id for x in vclips(t4)[1].fx], [ops.USER_MATCH])            # 색을 안 맞추는 처리는 그대로 둠
         t5 = ops.clear_nfc_seam(t2, a.id, b.id, 120 * F, 0, media_dur=md)
@@ -630,7 +630,7 @@ class OpsTest(unittest.TestCase):
         # 늘리기: 처음 자리로 되돌리면(그냥 붙이기) 원래 배치와 같다
         t2 = ops.set_nfc_seam(t1, a.id, b.id, 120 * F, 0, p={"method": "plain"}, media_dur=md)
         self.assertEqual([(x.start, x.dur, x.src_in) for x in vclips(t2)], [(x.start, x.dur, x.src_in) for x in vclips(tl)])
-        # 확인표에서 다시 고르기: 처리를 걷어 내면 처음 배치·효과 없음·이음매 기록 없음 (소리 겹침은 남음)
+        # 컷 체크리스트에서 다시 고르기: 처리를 걷어 내면 처음 배치·효과 없음·컷 연결 기록 없음 (소리 겹침은 남음)
         t3 = ops.clear_nfc_seam(t1, a.id, b.id, 120 * F, 0, media_dur=md)
         self.assertEqual([(x.start, x.dur, x.src_in) for x in vclips(t3)], [(x.start, x.dur, x.src_in) for x in vclips(tl)])
         self.assertEqual([x.kind for x in vclips(t3)[1].fx], [])
@@ -755,7 +755,7 @@ class OpsTest(unittest.TestCase):
         self.assertEqual(len(tl.seams), 1)
         with self.assertRaises(ops.EditError):
             ops.set_seam(tl0, a.id, c.id, "morph")
-        cut = ops.split(tl, 60 * F)                            # 앞 클립을 자르면 이음매는 오른쪽 조각을 따라간다
+        cut = ops.split(tl, 60 * F)                            # 앞 클립을 자르면 컷 연결은 오른쪽 조각을 따라간다
         self.assertEqual(cut.seams[0].left, vclips(cut)[1].id)
         ops.check(cut)
         self.assertEqual(len(ops.move(tl, [c.id], 0).seams), 1)
@@ -969,7 +969,7 @@ class ResolveTest(unittest.TestCase):
         cold = resolve.video_segments(tl, sigs)
         self.assertTrue(all(s.kind == "media" for s in cold))
         keys = resolve.waiting(cold)
-        self.assertEqual(len(keys), 2)                      # 이음매 하나 + 색 맞춤 하나
+        self.assertEqual(len(keys), 2)                      # 컷 연결 하나 + 색 맞춤 하나
         hot = resolve.video_segments(tl, sigs, cached=lambda k: True)
         self.assertEqual([(s.kind, s.start // F, s.dur // F) for s in hot],
                          [("media", 0, 116), ("cache", 116, 8), ("cache", 124, 116), ("media", 240, 120)])
