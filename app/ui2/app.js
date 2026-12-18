@@ -530,8 +530,9 @@ function showMenu(x, y, items) {
   m.style.left = Math.min(x, innerWidth - r.width - 4) + "px";
   m.style.top = Math.min(y, innerHeight - r.height - 4) + "px";
   m.addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; hideMenu(); items[+b.dataset.i][1](); });
+  if (overVideo(m)) coverPlayer(true);
 }
-function hideMenu() { const m = $("ctxmenu"); if (m) m.remove(); }
+function hideMenu() { const m = $("ctxmenu"); if (m) { m.remove(); if ($("menuPop").hidden) coverPlayer(false); } }
 document.addEventListener("pointerdown", e => { if (!e.target.closest("#ctxmenu")) hideMenu(); }, true);
 
 // ── 이미지: 위치·크기 ─────────────────────────────────────
@@ -987,10 +988,29 @@ function sendLayout() {
   layoutRaf = requestAnimationFrame(() => {
     if (!S.v) return;
     const r = $("vbox").getBoundingClientRect();
-    api.layout({ x: r.left + 1, y: r.top + 1, w: r.width - 2, h: r.height - 2, show: hasClips() && !S.modal && !S.stage }, window.devicePixelRatio || 1);
+    api.layout({ x: r.left + 1, y: r.top + 1, w: r.width - 2, h: r.height - 2, show: hasClips() && !S.modal && !S.stage && !S.cover }, window.devicePixelRatio || 1);
   });
 }
 new ResizeObserver(sendLayout).observe($("vbox"));
+// 재생 화면은 재생 엔진이 프로그램 위에 따로 띄운 창이라 메뉴가 그 아래로 깔린다 →
+// 메뉴가 영상 위로 펼쳐져 있는 동안만 재생 창을 숨기고, 그 자리에 지금 장면을 정지 화면으로 깔아 둔다.
+function coverPlayer(on) {
+  if (!!S.cover === !!on) return;
+  S.cover = !!on;
+  const vb = $("vbox");
+  if (!on) { vb.style.backgroundImage = ""; sendLayout(); return; }
+  if (S.coverSrc && S.coverT === S.pos) vb.style.backgroundImage = `url(${S.coverSrc})`;
+  sendLayout();
+  if (!hasClips() || (S.coverSrc && S.coverT === S.pos)) return;
+  const t = S.pos;
+  api.frame_image(t).then(r => {
+    if (!r || !r.ok) return;
+    S.coverSrc = r.src; S.coverT = t;
+    if (S.cover) vb.style.backgroundImage = `url(${r.src})`;
+  });
+}
+const overVideo = el => { const a = el.getBoundingClientRect(), b = $("vbox").getBoundingClientRect();
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top; };
 window.addEventListener("resize", () => { sendLayout(); renderRuler(); });
 
 // ── 알림 · 대화 상자 ──────────────────────────────────────
@@ -1264,8 +1284,9 @@ function showTopMenu(name) {
   const r = btn.getBoundingClientRect();
   pop.style.left = r.left + "px"; pop.style.top = r.bottom + "px";
   pop.hidden = false; menuOpen = name;
+  coverPlayer(overVideo(pop));
 }
-function hideTopMenu() { $("menuPop").hidden = true; menuOpen = null; document.querySelectorAll(".mtop.open").forEach(b => b.classList.remove("open")); }
+function hideTopMenu() { $("menuPop").hidden = true; menuOpen = null; if (!$("ctxmenu")) coverPlayer(false); document.querySelectorAll(".mtop.open").forEach(b => b.classList.remove("open")); }
 function initMenus() {
   document.querySelectorAll(".mtop").forEach(b => {
     b.addEventListener("mousedown", e => { e.preventDefault(); menuOpen === b.dataset.menu ? hideTopMenu() : showTopMenu(b.dataset.menu); });

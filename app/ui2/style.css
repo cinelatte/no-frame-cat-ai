@@ -596,3 +596,4 @@ input[type=checkbox] { accent-color: var(--accent); }
 .tritem .tv .pa { background: linear-gradient(135deg, #263241, #6f8296); }
 .tritem .tv .pb { background: linear-gradient(135deg, #3b2e24, #a38a6c); }
 .tritem .nm { padding: 6px 8px; color: var(--text2); }
+#vbox { background-position: center; background-size: contain; background-repeat: no-repeat; }
