@@ -597,3 +597,9 @@ input[type=checkbox] { accent-color: var(--accent); }
 .tritem .tv .pb { background: linear-gradient(135deg, #3b2e24, #a38a6c); }
 .tritem .nm { padding: 6px 8px; color: var(--text2); }
 #vbox { background-position: center; background-size: contain; background-repeat: no-repeat; }
+/* 왼쪽 미디어 칸을 넓혀 메뉴가 영상 칸에 걸치지 않게 (Camtasia처럼) */
+#mid { grid-template-columns: 320px minmax(320px, 1fr) 300px; }
+.menuPop { min-width: 0; width: max-content; max-width: 300px; }
+.menuPop .mi { grid-template-columns: 14px 1fr auto; gap: 8px; }
+.menuPop .mi .mk { margin-left: 18px; }
+.menuPop .mi .ml { white-space: nowrap; }

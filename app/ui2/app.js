@@ -1257,8 +1257,8 @@ const MENUS = {
   modify: [["재생 위치에서 나누기", "S", () => CMD.split(), hasClips], ["모든 트랙 나누기", "Ctrl+Shift+S", () => CMD.split_all(), hasClips],
     ["갈라 끼워 넣기", "N", () => CMD.insert_media()], null,
     ["구간 시작", "I", () => CMD.mark_in(), hasClips], ["구간 끝", "O", () => CMD.mark_out(), hasClips], ["구간 무음", "Shift+S", () => CMD.silence(), hasClips], null,
-    ["전환 넣기 (크로스 디졸브)", "Ctrl+D", () => CMD.add_transition(), hasClips], null,
-    ["고른 클립을 색감 기준으로", "", () => { const c = selOne(); S.colorRef = c.id; status("색감 기준을 정했습니다. 맞출 클립을 고르고 '색감만 맞추기'를 누르세요"); }, () => !!selOne()],
+    ["전환 넣기 (디졸브)", "Ctrl+D", () => CMD.add_transition(), hasClips], null,
+    ["색감 기준으로 정하기", "", () => { const c = selOne(); S.colorRef = c.id; status("색감 기준을 정했습니다. 맞출 클립을 고르고 '색감만 맞추기'를 누르세요"); }, () => !!selOne()],
     ["색감만 맞추기", "", () => { const c = selOne(); api.color_match(c.id, S.colorRef, 1).then(r => { apply(r); if (r.ok) status("색감을 맞추는 중입니다. 끝나면 바로 적용합니다"); }); },
       () => !!selOne() && S.colorRef && S.colorRef !== [...S.sel][0]]],
   view: [["비교 화면", "", () => $("bCompare").click(), null, () => !!S.settings.compare],
@@ -1266,7 +1266,7 @@ const MENUS = {
     ["타임라인 넓게", "Ctrl+=", () => CMD.zoom_in()], ["타임라인 좁게", "Ctrl+-", () => CMD.zoom_out()], ["전체 보기", "Shift+Z", () => CMD.zoom_fit(), hasClips], null,
     ["자석", "", () => $("bSnap").click(), null, () => !!S.snap]],
   seam: [["컷 체크리스트 열기", "", () => seamTable(), () => S.v && S.v.seam_total]],
-  help: [["단축키 (오른쪽 패널)", "", () => { S.sel.clear(); S.selSeam = null; renderTimeline(); renderInspector(); }], ["기록 폴더 열기", "", () => api.reveal_log()], null,
+  help: [["단축키 보기", "", () => { S.sel.clear(); S.selSeam = null; renderTimeline(); renderInspector(); }], ["기록 폴더 열기", "", () => api.reveal_log()], null,
     ["NO FRAME CAT 정보", "", () => toast("NO FRAME CAT — AI 영화 편집 (편집 미리보기 중간본)")]],
 };
 let menuOpen = null;
@@ -1282,8 +1282,11 @@ function showTopMenu(name) {
       <span class="mck">${chk ? (chk() ? "✓" : "") : ""}</span><span class="ml">${label}</span><span class="mk">${later ? "다음 단계" : key}</span></button>`;
   }).join("");
   const r = btn.getBoundingClientRect();
-  pop.style.left = r.left + "px"; pop.style.top = r.bottom + "px";
-  pop.hidden = false; menuOpen = name;
+  pop.style.top = r.bottom + "px"; pop.style.left = r.left + "px"; pop.hidden = false;
+  // Camtasia처럼 메뉴가 왼쪽 미디어 칸 안에서 펼쳐지게 (영상 칸에 걸치지 않게) — 오른쪽 메뉴는 왼쪽으로 당긴다
+  const edge = $("vbox").getBoundingClientRect().left - 6, w = pop.getBoundingClientRect().width;
+  if (r.left + w > edge) pop.style.left = Math.max(4, edge - w) + "px";
+  menuOpen = name;
   coverPlayer(overVideo(pop));
 }
 function hideTopMenu() { $("menuPop").hidden = true; menuOpen = null; if (!$("ctxmenu")) coverPlayer(false); document.querySelectorAll(".mtop.open").forEach(b => b.classList.remove("open")); }
