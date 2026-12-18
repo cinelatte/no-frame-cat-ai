@@ -1111,6 +1111,23 @@ async function seamTable(opt = {}) {
   S.tableOpen = true;
   const pr = ask(html, [["나중에", null], ["이대로 작업", "go", "primary"]]);
   $("mBody").onchange = refresh; refresh();
+  // 창 닫기 (X · Esc): 고친 칸이 있으면 한 번 묻는다
+  const snap = () => JSON.stringify(rows.map((x, i) => x.ready ? read(x, i) : null));
+  const init0 = snap(), card = $("modal").querySelector(".card");
+  const xb = document.createElement("button");
+  xb.className = "mClose"; xb.title = "닫기 (Esc) — 고친 내용은 적용하지 않습니다"; xb.textContent = "×";
+  card.appendChild(xb);
+  S.tableClose = () => {
+    const c0 = card.querySelector(".mConfirm");
+    if (c0) { c0.remove(); return; }                       // 묻는 중에 Esc: 계속 고치기
+    if (snap() === init0) { $("mBtns").firstChild.click(); return; }
+    const c = document.createElement("div");
+    c.className = "mConfirm";
+    c.innerHTML = `<span>고친 내용을 버리고 닫을까요?</span><button data-k="stay">계속 고치기</button><button data-k="drop" class="primary">버리고 닫기</button>`;
+    c.onclick = e => { const k = e.target.dataset.k; if (k === "drop") $("mBtns").firstChild.click(); else if (k === "stay") c.remove(); };
+    card.appendChild(c);
+  };
+  xb.onclick = () => S.tableClose();
   if (opt.focus) {
     const i = rows.findIndex(x => x.left === opt.focus[0] && x.right === opt.focus[1]);
     const tr = i >= 0 && $("mBody").querySelector(`tr[data-row="${i}"]`);
@@ -1118,6 +1135,7 @@ async function seamTable(opt = {}) {
   }
   const go = await pr;
   const picks = rows.map((x, i) => x.ready ? read(x, i) : null);
+  S.tableClose = null; xb.remove(); const cf = card.querySelector(".mConfirm"); if (cf) cf.remove();
   $("mBody").onchange = null;
   $("modal").classList.remove("wide");
   S.tableOpen = false;
@@ -1367,7 +1385,7 @@ function keyName(e) {
   return (e.ctrlKey || e.metaKey ? "Ctrl+" : "") + (e.shiftKey ? "Shift+" : "") + (e.altKey ? "Alt+" : "") + k;
 }
 document.addEventListener("keydown", e => {
-  if (S.modal) { if (e.key === "Escape") $("mBtns").firstChild.click(); return; }
+  if (S.modal) { if (e.key === "Escape") { if (S.tableClose) S.tableClose(); else $("mBtns").firstChild.click(); } return; }
   if (e.target.tagName === "INPUT") return;
   const name = keyName(e);
   const cmd = name === "Ctrl+Shift+S" ? "split_all" : (S.keys[name] || EXTRA_KEYS[name]);
