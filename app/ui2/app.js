@@ -99,7 +99,7 @@ function render() {
 
 function renderTop() {
   const v = S.v;
-  $("projName").textContent = "· " + (v.name || "새 프로젝트");
+  $("projName").textContent = v.name || "새 프로젝트";
   $("projName").title = v.path || "아직 저장하지 않았습니다";
   $("dirty").hidden = !v.dirty;
   document.title = (v.dirty ? "● " : "") + (v.name || "새 프로젝트") + " — NO FRAME CAT";
@@ -107,12 +107,13 @@ function renderTop() {
   $("bRedo").disabled = !v.redo; $("bRedo").title = v.redo ? `다시 하기: ${v.redo} (Ctrl+Y)` : "다시 할 것이 없습니다";
   $("tcEnd").textContent = "/ " + tc(v.end);
   const cmp = !!S.settings.compare;
-  $("bCompare").setAttribute("aria-pressed", String(cmp)); $("bCompare").textContent = cmp ? "비교 켜짐" : "비교 꺼짐";
+  $("bCompare").setAttribute("aria-pressed", String(cmp)); $("bCompare").innerHTML = ICON("compare") + "비교";
+  $("bCompare").title = cmp ? "비교 화면 켜짐 — 누르면 끔" : "원본과 수정 예시를 나란히 보기";
   $("viewers").classList.toggle("cmp", cmp); $("vwR").hidden = !cmp;
   document.documentElement.dataset.theme = "dark";      // 화면은 짙은 흑연색 하나 (밝은 화면은 없앰)
   const pend = v.seam_pending || 0, amb = v.seam_amb || 0;
   $("bSeamTable").hidden = !(v.seam_total || 0);
-  $("bSeamTable").textContent = pend ? `이음매 확인표 ${pend}` : "이음매 확인표";
+  $("bSeamTable").innerHTML = ICON("seam") + (pend ? `이음매 확인표 <b class="cnt">${pend}</b>` : "이음매 확인표");
   $("bSeamTable").classList.toggle("warnbtn", !!pend);
   $("seamBanner").hidden = !pend;
   $("sbText").innerHTML = v.seam_ready
@@ -873,7 +874,7 @@ function renderRuler() {
 function renderPlayhead() {
   $("playhead").style.left = t2x(S.pos) + "px";
   if (document.activeElement !== $("tc")) $("tc").value = tc(S.pos);
-  $("tPlay").textContent = S.playing ? "❚❚" : "▶";
+  $("tPlay").innerHTML = ICON(S.playing ? "pause" : "play");
 }
 function renderRange() {
   const r = S.range, el = $("range");
@@ -1202,6 +1203,63 @@ window.nfc = {
     else if (e.type === "engine") { S.engine = { state: e.state, detail: e.detail }; if (!S.sel.size && !S.range) renderInspector(); }
   },
 };
+
+// ── 맨 위 글자 메뉴 (파일 · 편집 · 수정 · 보기 · 이음매 · 도움말) ─────
+const LATER = "다음 단계에서 열립니다";
+function selOne() { return S.sel.size === 1 ? findClip([...S.sel][0])[1] : null; }
+const MENUS = {
+  file: [["새 프로젝트", "Ctrl+N", () => newProject()], ["열기…", "Ctrl+O", () => openProject()], null,
+    ["저장", "Ctrl+S", () => save(false)], ["다른 이름으로 저장…", "", () => save(true)], null,
+    ["영상 불러오기…", "Ctrl+I", () => importMedia()], ["내보내기…", "", null, LATER], null,
+    ["기록 폴더 열기", "", () => api.reveal_log()]],
+  edit: [["되돌리기", "Ctrl+Z", () => CMD.undo(), () => S.v && S.v.undo], ["다시 하기", "Ctrl+Y", () => CMD.redo(), () => S.v && S.v.redo], null,
+    ["잘라내기", "Ctrl+X", null, LATER], ["복사", "Ctrl+C", null, LATER], ["붙이기", "Ctrl+V", null, LATER], null,
+    ["지우기 (빈자리 남김)", "Delete", () => CMD.delete(), hasClips], ["지우고 당겨 붙이기", "Ctrl+Delete", () => CMD.ripple_delete(), hasClips], null,
+    ["모두 고르기", "Ctrl+A", () => CMD.select_all(), hasClips], ["고른 것·구간 풀기", "Esc", () => CMD.clear_marks(), hasClips]],
+  modify: [["재생 위치에서 나누기", "S", () => CMD.split(), hasClips], ["모든 트랙 나누기", "Ctrl+Shift+S", () => CMD.split_all(), hasClips],
+    ["갈라 끼워 넣기", "N", () => CMD.insert_media()], null,
+    ["구간 시작", "I", () => CMD.mark_in(), hasClips], ["구간 끝", "O", () => CMD.mark_out(), hasClips], ["구간 무음", "Shift+S", () => CMD.silence(), hasClips], null,
+    ["전환 넣기 (크로스 디졸브)", "Ctrl+D", () => CMD.add_transition(), hasClips], null,
+    ["고른 클립을 색감 기준으로", "", () => { const c = selOne(); S.colorRef = c.id; status("색감 기준을 정했습니다. 맞출 클립을 고르고 '색감만 맞추기'를 누르세요"); }, () => !!selOne()],
+    ["색감만 맞추기", "", () => { const c = selOne(); api.color_match(c.id, S.colorRef, 1).then(r => { apply(r); if (r.ok) status("색감을 맞추는 중입니다. 끝나면 바로 적용합니다"); }); },
+      () => !!selOne() && S.colorRef && S.colorRef !== [...S.sel][0]]],
+  view: [["비교 화면", "", () => $("bCompare").click(), null, () => !!S.settings.compare],
+    ["속성 패널 보기", "", () => { S.sel.clear(); S.selSeam = null; renderTimeline(); renderInspector(); }], null,
+    ["타임라인 넓게", "Ctrl+=", () => CMD.zoom_in()], ["타임라인 좁게", "Ctrl+-", () => CMD.zoom_out()], ["전체 보기", "Shift+Z", () => CMD.zoom_fit(), hasClips], null,
+    ["자석", "", () => $("bSnap").click(), null, () => !!S.snap]],
+  seam: [["이음매 확인표 열기", "", () => seamTable(), () => S.v && S.v.seam_total]],
+  help: [["단축키 (오른쪽 패널)", "", () => { S.sel.clear(); S.selSeam = null; renderTimeline(); renderInspector(); }], ["기록 폴더 열기", "", () => api.reveal_log()], null,
+    ["NO FRAME CAT 정보", "", () => toast("NO FRAME CAT — AI 영화 편집 (편집 미리보기 중간본)")]],
+};
+let menuOpen = null;
+function showMenu(name) {
+  const pop = $("menuPop"), btn = document.querySelector(`.mtop[data-menu="${name}"]`);
+  document.querySelectorAll(".mtop").forEach(b => b.classList.toggle("open", b === btn));
+  pop.innerHTML = MENUS[name].map((it, i) => {
+    if (!it) return '<div class="msep"></div>';
+    const [label, key, fn, en, chk] = it;
+    const later = typeof en === "string";
+    const ok = fn && !later && (typeof en !== "function" || !!en());
+    return `<button class="mi${chk && chk() ? " chk" : ""}" data-mi="${i}"${ok ? "" : " disabled"}${later ? ` title="${en}"` : ""}>
+      <span class="mck">${chk ? (chk() ? "✓" : "") : ""}</span><span class="ml">${label}</span><span class="mk">${later ? "다음 단계" : key}</span></button>`;
+  }).join("");
+  const r = btn.getBoundingClientRect();
+  pop.style.left = r.left + "px"; pop.style.top = r.bottom + "px";
+  pop.hidden = false; menuOpen = name;
+}
+function hideMenu() { $("menuPop").hidden = true; menuOpen = null; document.querySelectorAll(".mtop.open").forEach(b => b.classList.remove("open")); }
+function initMenus() {
+  document.querySelectorAll(".mtop").forEach(b => {
+    b.addEventListener("mousedown", e => { e.preventDefault(); menuOpen === b.dataset.menu ? hideMenu() : showMenu(b.dataset.menu); });
+    b.addEventListener("mouseenter", () => { if (menuOpen && menuOpen !== b.dataset.menu) showMenu(b.dataset.menu); });
+  });
+  $("menuPop").addEventListener("click", e => {
+    const it = e.target.closest(".mi"); if (!it || it.disabled) return;
+    const f = MENUS[menuOpen][+it.dataset.mi][2]; hideMenu(); f();
+  });
+  document.addEventListener("mousedown", e => { if (menuOpen && !e.target.closest("#menuPop, .mtop")) hideMenu(); }, true);
+  document.addEventListener("keydown", e => { if (menuOpen && e.key === "Escape") { hideMenu(); e.stopPropagation(); } }, true);
+}
 
 // ── 명령 (단축키 · 단추가 함께 쓴다) ──────────────────────
 function editPoints() {
@@ -1781,6 +1839,12 @@ document.addEventListener("click", e => {
 $("pool").addEventListener("pointerdown", () => { S.focus = "pool"; }, true);
 $("timeline").addEventListener("pointerdown", () => { S.focus = "timeline"; }, true);
 $("bImport").onclick = importMedia;
+$("bImportTop").onclick = importMedia;
+$("bExport").onclick = () => toast("내보내기는 다음 단계에서 열립니다");
+$("vzoomSlot").appendChild($("vzoom"));
+fillIcons();
+$("tPlay").innerHTML = ICON("play");
+initMenus();
 $("poolEmpty").onclick = importMedia;
 $("tlEmpty").onclick = importMedia;
 $("bNew").onclick = newProject;
