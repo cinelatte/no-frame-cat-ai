@@ -397,17 +397,17 @@ function nfcClick(b) {
   });
   if (act === "bypass") return api.set_bypass(!S.v.bypass).then(r => { apply(r); status(S.v.bypass ? "처리 전 모습입니다 (컷 연결 처리·색감 맞춤 꺼짐)" : "처리한 모습으로 돌아왔습니다"); });
 }
-function rangeMuted(t0, t1, onlyIds) {
+function rangeMuted(t0, t1, onlyIds, kind = "mute", tid = null) {
   let any = false;
   for (const tr of S.v.tracks) {
-    if (tr.kind !== "audio" || tr.lock) continue;
+    if (tr.kind !== "audio" || tr.lock || (tid && tr.id !== tid)) continue;
     for (const c of tr.clips) {
       if (onlyIds && !onlyIds.has(c.id)) continue;
       const a = Math.max(t0, c.start), b = Math.min(t1, c.start + c.dur);
       if (a >= b) continue;
       any = true;
       const s0 = a - c.start + c.src_in, s1 = b - c.start + c.src_in;
-      const fx = (c.fx || []).find(x => x.kind === "mute");
+      const fx = (c.fx || []).find(x => x.kind === kind);
       const rs = fx ? fx.p.ranges || [] : [];
       if (!rs.some(([r0, r1]) => r0 <= s0 && s1 <= r1)) return false;
     }
@@ -827,7 +827,7 @@ function drawWaves() {
 }
 async function loadWaves() {
   const r = await api.waves();
-  if (r && r.ok) { for (const [k, v] of Object.entries(r.waves)) if (!S.waves[k]) S.waves[k] = decodeWave(v); renderTimeline(); }
+  if (r && r.ok) { for (const [k, v] of Object.entries(r.waves)) if (!S.waves[k]) S.waves[k] = decodeWave(v); renderTimeline(); sndWaveDraw(); }
 }
 
 function clipHtml(tr, c, isSel, isPartner, seamLeft) {
@@ -843,10 +843,21 @@ function clipHtml(tr, c, isSel, isPartner, seamLeft) {
       if (r > l) extra += `<div class="mr" style="left:${t2x(l)}px;width:${t2x(r - l)}px" title="무음 구간"></div>`;
     }
   }
-  if (k === "a" && S.waves[c.media]) extra += `<canvas class="wave" data-media="${c.media}" data-src="${c.src_in}" data-dur="${c.dur}"></canvas>`;
+  let wk = c.media;
+  if (k === "a") {
+    const f = fxOf(c, "fill");
+    if (f) for (const [a, b] of f.p.ranges) {
+      const l = Math.max(0, a - c.src_in), r = Math.min(c.dur, b - c.src_in);
+      if (r > l) extra += `<div class="fr" style="left:${t2x(l)}px;width:${t2x(r - l)}px" title="비슷한 배경 소리로 채운 구간"></div>`;
+    }
+    const sd = SND()[c.id];
+    if (sd) { extra += sndBadge(sd); if (sd.wave && S.waves[sd.wave]) wk = sd.wave; }
+  }
+  if (k === "a" && S.waves[wk]) extra += `<canvas class="wave" data-media="${wk}" data-src="${c.src_in}" data-dur="${c.dur}"></canvas>`;
   const seam = seamLeft ? S.v.seams.find(s => s.right === c.id) : null;
   const seamEl = seam ? `<div class="seam" style="left:0" title="컷 연결 처리: ${esc(seam.kind)}"></div>` : "";
-  const cls = ["clip", k, isImg ? "img" : "", isSel ? "sel" : "", isPartner ? "partner" : "", c.mute ? "muted" : ""].join(" ");
+  const cls = ["clip", k, isImg ? "img" : "", isSel ? "sel" : "", isPartner ? "partner" : "", c.mute ? "muted" : "",
+    k === "a" && fxOf(c, "nobgm") ? "nobgm" : ""].join(" ");
   return `<div class="${cls}" data-cid="${c.id}" style="left:${x}px;width:${w}px;${th ? `background-image:url('${th}')` : ""}" title="${esc(c.name)}\n${tc(c.start)} ~ ${tc(c.start + c.dur)} (${secsText(c.dur)})">
     ${seamEl}${extra}<div class="cn">${esc(c.name)}</div>${w > 90 && k !== "t" ? `<div class="cd">${secsText(c.dur)}</div>` : ""}
     ${c.link ? '<span class="lk" title="영상과 소리가 함께 움직입니다">🔗</span>' : ""}
@@ -876,18 +887,27 @@ function renderPlayhead() {
   $("playhead").style.left = t2x(S.pos) + "px";
   if (document.activeElement !== $("tc")) $("tc").value = tc(S.pos);
   $("tPlay").innerHTML = ICON(S.playing ? "pause" : "play");
+  if ($("sndWave")) sndWaveDraw();
 }
 function renderRange() {
   const r = S.range, el = $("range");
   if (!r || r.t1 <= r.t0) { el.hidden = true; return; }
   el.hidden = false;
   el.style.left = t2x(r.t0) + "px"; el.style.width = t2x(r.t1 - r.t0) + "px";
+  const ln = r.tid && document.querySelector(`.lane[data-tid="${r.tid}"]`);
+  el.classList.toggle("one", !!ln);
+  if (ln) {
+    const pr = el.offsetParent ? el.offsetParent.getBoundingClientRect().top : 0;
+    el.style.top = (ln.getBoundingClientRect().top - pr) + "px"; el.style.height = ln.offsetHeight + "px"; el.style.bottom = "auto";
+  } else { el.style.top = ""; el.style.height = ""; el.style.bottom = ""; }
   $("rangeLabel").textContent = `${tc(r.t0)} ~ ${tc(r.t1)} · ${secsText(r.t1 - r.t0)}`;
 }
 
-function renderInspector() {
+function renderInspector() { renderInspector0(); sndWaveDraw(); }
+function renderInspector0() {
   const body = $("insBody"), v = S.v;
   if (S.nfcSel && !S.sel.size && !S.range) return nfcInspector(body);
+  if (S.range && S.range.t1 > S.range.t0 && S.range.tid) return trackRangeInspector(body);
   if (S.range && S.range.t1 > S.range.t0) {
     $("insTitle").textContent = "고른 구간";
     body.innerHTML = `<div class="prop"><span class="k">시작</span><span class="v mono">${tc(S.range.t0)}</span>
@@ -895,8 +915,9 @@ function renderInspector() {
       <div class="btnCol"><button data-cmd="delete"><kbd>Del</kbd>구간 지우기 (빈자리 남김)</button>
       <button data-cmd="ripple_delete"><kbd>Ctrl+Del</kbd>지우고 당겨 붙이기</button>
       <button data-cmd="silence"><kbd>Shift+S</kbd>${rangeMuted(S.range.t0, S.range.t1) ? "무음 풀기" : "소리만 무음으로"}</button>
+      <button data-act="fillRange">${rangeMuted(S.range.t0, S.range.t1, null, "fill") ? "배경 소리 채우기 풀기" : "소리를 비슷한 배경 소리로 채우기"}</button>
       <button data-cmd="clear_marks"><kbd>Esc</kbd>구간 풀기</button></div>
-      <div class="note">구간은 모든 트랙에 걸칩니다. 잠근 트랙은 바뀌지 않습니다.</div>`;
+      <div class="note">구간은 모든 트랙에 걸칩니다. 잠근 트랙은 바뀌지 않습니다. 소리 트랙 하나만 고르려면 그 클립의 파형 위를 끄세요.</div>`;
     return;
   }
   if (S.sel.size === 1) {
@@ -916,7 +937,7 @@ function renderInspector() {
         ${m && m.kind !== "image" ? `<span class="k">원본 구간</span><span class="v mono">${tc(c.src_in)} ~ ${tc(c.src_in + c.dur)}</span>
         <span class="k">원본</span><span class="v">${m.size ? m.size.join("×") + " · " : ""}${m.fps ? Math.round(m.fps[0] / m.fps[1] * 100) / 100 + "fps · " : ""}${secsText(m.dur)}</span>` : ""}
         <span class="k">연결</span><span class="v">${c.link ? "영상과 소리가 함께 움직임" : "따로 움직임"}</span></div>
-        ${fpsNote}${colorFxHtml(c)}
+        ${fpsNote}${colorFxHtml(c)}${tr.kind === "audio" && c.media ? soundHtml(tr, c) : ""}
         ${m && m.kind === "image" ? `<div class="note">가운데 화면에서 이미지를 끌어 옮기고, 모서리를 끌어 크기를 바꿉니다 (Shift: 비율 무시).</div>
         <div class="btnCol"><button data-act="xf_orig">원본 크기</button><button data-act="xf_fit">화면에 맞추기</button>
         <button data-act="xf_fill">화면 채우기 (넘치는 곳은 잘림)</button></div>` : ""}
@@ -1225,6 +1246,7 @@ window.nfc = {
     else if (e.type === "refresh") api.state().then(r => { apply(r, { quiet: true }); if (S.nfcSel) loadNfc(); });
     else if (e.type === "layout") sendLayout();
     else if (e.type === "waves") loadWaves();
+    else if (e.type === "sound") onSound(e.sound);
     else if (e.type === "canvas_click") canvasClick(e);
     else if (e.type === "comp") { S.compPending = e.pending || []; if (!S.playing) updateStage(); }
     else if (e.type === "jobs") { $("jobs").textContent = e.text || ""; S.jobsBusy = !!e.busy; setLogo(); }
@@ -1258,6 +1280,8 @@ const MENUS = {
     ["갈라 끼워 넣기", "N", () => CMD.insert_media()], null,
     ["구간 시작", "I", () => CMD.mark_in(), hasClips], ["구간 끝", "O", () => CMD.mark_out(), hasClips], ["구간 무음", "Shift+S", () => CMD.silence(), hasClips], null,
     ["전환 넣기 (디졸브)", "Ctrl+D", () => CMD.add_transition(), hasClips], null,
+    ["배경음악 없애기", "", () => setNobgm(selSoundIds(), nobgmDefault()), () => selSoundIds().length > 0],
+    ["구간을 배경 소리로 채우기", "", () => fillRange(), () => !!(S.range && S.range.t1 > S.range.t0)], null,
     ["색감 기준으로 정하기", "", () => { const c = selOne(); S.colorRef = c.id; status("색감 기준을 정했습니다. 맞출 클립을 고르고 '색감만 맞추기'를 누르세요"); }, () => !!selOne()],
     ["색감만 맞추기", "", () => { const c = selOne(); api.color_match(c.id, S.colorRef, 1).then(r => { apply(r); if (r.ok) status("색감을 맞추는 중입니다. 끝나면 바로 적용합니다"); }); },
       () => !!selOne() && S.colorRef && S.colorRef !== [...S.sel][0]]],
@@ -1324,7 +1348,7 @@ const CMD = {
   delete() {
     if (S.focus === "pool") { if (S.poolSel) return removeMedia(S.poolSel); return; }
     if (S.selSeam) { const id = S.selSeam; S.selSeam = null; return doOp("remove_seam", { seam_id: id }); }
-    if (S.range) { const r = S.range; S.range = null; return doOp("delete_range", { t0: r.t0, t1: r.t1 }); }
+    if (S.range) { const r = S.range; S.range = null; return doOp("delete_range", Object.assign({ t0: r.t0, t1: r.t1 }, r.tid ? { track_ids: [r.tid] } : {})); }
     if (S.sel.size) return doOp("delete_clips", { clip_ids: selIds() });
     needSomething();
   },
@@ -1336,8 +1360,8 @@ const CMD = {
   silence() {
     // 이미 무음인 구간을 다시 고르고 Shift+S → 무음 풀기 (일부만 고르면 그 부분만)
     if (S.range) {
-      const off = rangeMuted(S.range.t0, S.range.t1);
-      return doOp(off ? "unsilence" : "silence", { t0: S.range.t0, t1: S.range.t1 }).then(r => { if (r && r.ok) status(off ? "무음을 풀었습니다" : "무음으로 만들었습니다 (같은 구간에서 Shift+S를 다시 누르면 풀립니다)"); });
+      const tid = S.range.tid || null, off = rangeMuted(S.range.t0, S.range.t1, null, "mute", tid);
+      return doOp(off ? "unsilence" : "silence", Object.assign({ t0: S.range.t0, t1: S.range.t1 }, tid ? { track_ids: [tid] } : {})).then(r => { if (r && r.ok) status(off ? "무음을 풀었습니다" : "무음으로 만들었습니다 (같은 구간에서 Shift+S를 다시 누르면 풀립니다)"); });
     }
     if (S.sel.size) {
       const ids = partners(S.sel), steps = [];
@@ -1499,6 +1523,13 @@ $("scroller").addEventListener("pointerdown", e => {
       if (!S.sel.has(id)) { S.sel = new Set([id]); renderTimeline(); renderInspector(); }
       return;
     }
+    if (tr.kind === "audio" && !e.shiftKey && !e.ctrlKey && e.clientY - clipEl.getBoundingClientRect().top > 17) {
+      // 파형 위를 끌면 이 소리 트랙만의 구간 (이름 줄을 끌면 옮기기)
+      const t0 = snapTo(tAt(e.clientX), snapTargets(new Set()), e.altKey);
+      S.range = null;
+      S.drag = { type: "range", x0: e.clientX, t0, moved: false, tid: tr.id, clip: id };
+      return;
+    }
     if (e.shiftKey || e.ctrlKey) { S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id); }
     else if (!S.sel.has(id)) S.sel = new Set([id]);
     S.range = null;
@@ -1526,6 +1557,7 @@ window.addEventListener("pointermove", e => {
     const t = Math.min(snapTo(tAt(e.clientX), tg, e.altKey), S.v.end);
     const a = Math.min(snapTo(d.t0, tg, true), S.v.end);
     S.range = { t0: Math.min(a, t), t1: Math.max(a, t) };
+    if (d.tid) S.range.tid = d.tid;
     S.sel.clear(); renderRange();
   } else if (d.type === "rangeEdge") {
     const t = snapTo(tAt(e.clientX), snapTargets(new Set()), e.altKey);
@@ -1657,6 +1689,7 @@ window.addEventListener("pointerup", async e => {
     renderTimeline(); renderInspector(); renderStatus();
   } else if (d.type === "range") {
     if (!d.moved || (S.range && S.range.t1 <= S.range.t0)) S.range = null;
+    if (!d.moved && d.clip) { S.sel = new Set([d.clip]); seek(tAt(e.clientX), true); renderTimeline(); }
     renderRange(); renderInspector();
   } else if (d.type === "rangeEdge") renderInspector();
   else if (d.type === "band") {
@@ -1698,6 +1731,10 @@ $("scroller").addEventListener("contextmenu", e => {
   if (ce) {
     const [, c] = findClip(ce.dataset.cid);
     if (isImageClip(c)) { e.preventDefault(); S.sel = new Set([c.id]); renderTimeline(); renderInspector(); imageMenu(c, e.clientX, e.clientY); }
+    else if (c && c.media && findClip(c.id)[0].kind === "audio") {
+      e.preventDefault(); if (!S.sel.has(c.id)) { S.sel = new Set([c.id]); renderTimeline(); renderInspector(); }
+      soundMenu(c, e.clientX, e.clientY);
+    }
     else if (c && c.media && (mediaOf(c.media) || {}).kind === "video") {
       e.preventDefault(); S.sel = new Set([c.id]); renderTimeline(); renderInspector();
       const saved = r => { if (r.ok) toast(`저장했습니다: ${r.path}`); else toast(r.error, { err: true }); };
@@ -1708,6 +1745,7 @@ $("scroller").addEventListener("contextmenu", e => {
         "-",
         ["마지막 프레임 저장 (PNG, 원본 크기)", () => api.save_clip_frame(c.id).then(saved)],
         ["끝 2초 영상 저장 (이어 만들기용)", () => api.save_clip_tail(c.id, 2).then(saved)],
+        ...linkedSoundItems(c),
       ]);
     }
   }
@@ -1936,6 +1974,229 @@ async function start() {
 }
 if (DEV) start();
 else window.addEventListener("pywebviewready", start);
+
+// ── 소리 손질 (NO BGM CAT): 배경음악 없애기 · 구간 채우기 ─────────────────────
+// 소리 클립의 효과로 적는다: nobgm {strong, voice, denoise, loud} · fill {ranges} (소재 시간). 결과는 뒤에서 만들고, 준비되면 그 소리로 튼다.
+function SND() { return (S.v && S.v.sound) || {}; }
+function fxOf(c, kind) { return (c.fx || []).find(x => x.kind === kind && x.on !== false); }
+function nobgmDefault() { return Object.assign({ strong: false, voice: false, denoise: false, loud: false }, S.nobgmLast || {}); }
+function selSoundIds() {
+  const ids = partners(S.sel);
+  return allClips().filter(([tr, c]) => ids.has(c.id) && tr.kind === "audio" && c.media && !tr.lock).map(([, c]) => c.id);
+}
+function sndBadge(sd) {
+  const t = sd.state === "done" ? (sd.bgm ? "BGM 없음" : "채움") : sd.state === "busy" ? `${Math.round((sd.f || 0) * 100)}%`
+    : sd.state === "wait" ? "대기" : "!";
+  const tip = sd.state === "done" ? (sd.bgm ? "배경음악을 없앤 소리로 틉니다" : "구간을 채운 소리로 틉니다")
+    : sd.state === "busy" ? `소리 손질 중 · ${sd.msg || ""}` : sd.state === "wait" ? "소리 손질 차례를 기다리는 중 (그동안은 원래 소리로 틉니다)" : (sd.msg || "소리를 손질하지 못했습니다");
+  return `<span class="sbadge ${sd.state}" title="${esc(tip)}">${t}</span>`;
+}
+function setNobgm(ids, p) {
+  if (!ids.length) return needSomething();
+  if (p && S.v.nbc && !S.v.nbc.ok) return nbcMissing();
+  if (p) S.nobgmLast = Object.assign({}, p);
+  return doOp("set_nobgm", { clip_ids: ids, p }).then(r => {
+    if (r && r.ok) status(p ? "배경음악을 없애는 중입니다. 끝나면 그 소리로 바로 바뀌고, 그동안은 원래 소리로 틉니다" : "원래 소리로 되돌렸습니다");
+  });
+}
+function nbcMissing() {
+  toast((S.v.nbc && S.v.nbc.reason) || "NO BGM CAT을 찾지 못했습니다.", { err: true, buttons: [{ label: "NO BGM CAT 폴더 고르기", fn: pickNbc }] });
+}
+function pickNbc() {
+  api.pick_nbc_root().then(r => {
+    if (!r.ok) return toast(r.error, { err: true });
+    if (r.nbc && r.nbc.ok) { S.v.nbc = r.nbc; status("NO BGM CAT을 찾았습니다: " + r.nbc.root); }
+  });
+}
+function fillRange(c) {
+  const r = S.range;
+  if (!r || r.t1 <= r.t0) return status("먼저 채울 구간을 고르세요 (소리 클립의 파형 위를 끌기)");
+  const tid = r.tid || (c ? findClip(c.id)[0].id : null), on = rangeMuted(r.t0, r.t1, null, "fill", tid);
+  return doOp(on ? "unfill_range" : "fill_range", Object.assign({ t0: r.t0, t1: r.t1 }, tid ? { track_ids: [tid] } : {}))
+    .then(x => { if (x && x.ok) status(on ? "채우기를 풀었습니다" : "비슷한 배경 소리로 채우는 중입니다. 끝나면 그 소리로 틉니다"); });
+}
+function soundMenu(c, x, y) {
+  const sd = SND()[c.id], on = !!fxOf(c, "nobgm"), ids = selSoundIds();
+  const r = S.range && S.range.t1 > S.range.t0 && S.range.t0 < c.start + c.dur && c.start < S.range.t1 ? S.range : null;
+  const items = on
+    ? [["배경음악 없애기 끄기 (원래 소리로)", () => setNobgm(ids, null)], ["소리 손질 설정 열기", () => openSound(c)]]
+    : [["배경음악 없애기", () => setNobgm(ids, nobgmDefault())], ["소리 손질… (처리 설정 고르기)", () => openSound(c)]];
+  if (r) items.push("-", [rangeMuted(r.t0, r.t1, null, "fill", r.tid) ? "이 구간 채우기 풀기" : "이 구간 비슷한 배경 소리로 채우기", () => fillRange(c)],
+    [rangeMuted(r.t0, r.t1, null, "mute", r.tid) ? "이 구간 무음 풀기" : "이 구간 무음", () => CMD.silence()]);
+  if (sd && sd.state === "error") items.push("-", ["다시 해 보기", () => api.sound_retry(c.id).then(apply)]);
+  if (sd && sd.state === "need") items.push("-", ["NO BGM CAT 폴더 고르기", pickNbc]);
+  showMenu(x, y, items);
+}
+function linkedSoundItems(v) {
+  if (!v.link) return [];
+  const auds = allClips().filter(([tr, c]) => tr.kind === "audio" && c.link === v.link && c.media && !tr.lock).map(([, c]) => c);
+  if (!auds.length) return [];
+  const on = auds.every(c => fxOf(c, "nobgm"));
+  return ["-", [on ? "이 영상 소리: 배경음악 없애기 끄기" : "이 영상 소리: 배경음악 없애기", () => setNobgm(auds.map(c => c.id), on ? null : nobgmDefault())]];
+}
+function openSound(c) {
+  S.sel = new Set([c.id]); S.range = null; renderTimeline(); renderInspector();
+  const el = $("sndBox"); if (el) el.scrollIntoView({ block: "nearest" });
+}
+function onSound(sound) {
+  if (!S.v) return;
+  const before = JSON.stringify(Object.fromEntries(Object.entries(SND()).map(([k, v]) => [k, v.state])));
+  S.v.sound = sound || {};
+  const after = JSON.stringify(Object.fromEntries(Object.entries(S.v.sound).map(([k, v]) => [k, v.state])));
+  renderTimeline();
+  const one = S.sel.size === 1 ? [...S.sel][0] : null, st = one && S.v.sound[one];
+  if (before !== after) { if (one) renderInspector(); }
+  else if (st && $("sndStat")) $("sndStat").textContent = sndStatText(st);
+}
+function sndStatText(sd) {
+  if (!sd) return "꺼져 있음";
+  return sd.state === "done" ? (sd.bgm ? "배경음악을 없앤 소리로 틉니다" : "구간을 채운 소리로 틉니다")
+    : sd.state === "busy" ? `손질 중 ${Math.round((sd.f || 0) * 100)}% · ${sd.msg || ""}` : sd.state === "wait" ? "차례를 기다리는 중 (그동안은 원래 소리)"
+    : sd.msg || "손질하지 못했습니다";
+}
+function soundHtml(tr, c) {
+  const nb = fxOf(c, "nobgm"), p = nb ? nb.p : nobgmDefault(), sd = SND()[c.id];
+  const fills = (fxOf(c, "fill") || { p: { ranges: [] } }).p.ranges, mutes = (fxOf(c, "mute") || { p: { ranges: [] } }).p.ranges;
+  const lst = [...fills.map(r => [r, "fill"]), ...mutes.map(r => [r, "mute"])].filter(([r]) => r[1] > c.src_in && r[0] < c.src_in + c.dur)
+    .sort((a, b) => a[0][0] - b[0][0]);
+  const ck = (k, label) => `<label class="ck"><input type="checkbox" data-snd="${k}"${p[k] ? " checked" : ""}${nb ? "" : " disabled"}> ${label}</label>`;
+  return `<div id="sndBox"><h4>소리 손질 <span class="dim">NO BGM CAT</span></h4>
+    <div class="prop"><span class="k">상태</span><span class="v" id="sndStat">${esc(nb || fills.length ? sndStatText(sd) : "꺼져 있음")}</span></div>
+    <label class="ck big"><input type="checkbox" data-snd="on"${nb ? " checked" : ""}> 배경음악 없애기</label>
+    <div class="seg" style="margin:6px 0"><button data-sndw="0" class="${nb && !p.strong ? "on" : ""}"${nb ? "" : " disabled"}>기본</button><button data-sndw="1" class="${nb && p.strong ? "on" : ""}"${nb ? "" : " disabled"}>더 강하게</button></div>
+    ${ck("voice", "대사만 남기기 (효과음·주변 소리도 지움)")}${ck("denoise", "녹음 잡음 제거")}${ck("loud", "원래 음량으로 키우기")}
+    ${S.v.nbc && !S.v.nbc.ok ? `<div class="note err">${esc(S.v.nbc.reason || "NO BGM CAT을 찾지 못했습니다.")} <button class="small" data-act="pickNbc">폴더 고르기</button></div>` : ""}
+    <div class="sndHead"><span>파형</span><span class="dim">끌어서 구간 고르기 · 휠로 확대 · 두 번 눌러 전체</span></div>
+    <canvas id="sndWave" data-cid="${c.id}" height="84"></canvas>
+    <div class="btnRow"><button data-sndf="fill" disabled class="wide" title="고른 구간을 같은 소리의 비슷한 배경 소리로 덮기">배경 소리로 채우기</button><button data-sndf="mute" disabled>무음</button><button data-sndf="play" disabled>▶ 구간 듣기</button></div>
+    ${lst.length ? `<div class="fills">${lst.map(([r, k]) => `<div class="fl"><i class="${k}"></i><span class="mono">${tc(c.start + r[0] - c.src_in)} ~ ${tc(c.start + r[1] - c.src_in)}</span>
+      <span class="dim">${k === "fill" ? "배경 소리" : "무음"}</span><button data-sndp="${r[0]},${r[1]}" title="듣기">▶</button><button data-sndx="${k}:${r[0]},${r[1]}" title="지우기">✕</button></div>`).join("")}</div>` : ""}
+    <div class="btnCol"><button data-cmbp="1" class="${S.v.bypass ? "on" : ""}">${S.v.bypass ? "손질 전 소리 끄기" : "손질 전 소리와 비교 (잠시 끄고 듣기)"}</button>
+      ${sd && sd.state === "error" ? `<button data-act="sndRetry">다시 해 보기</button>` : ""}</div></div>`;
+}
+// 확대 파형: 보는 구간 S.sw = {cid, v0, v1} (소재 시간), 고른 구간 S.sws = {a, b}
+function sndWaveDraw() {
+  const cv = $("sndWave"); if (!cv) return;
+  const [tr, c] = findClip(cv.dataset.cid); if (!c) return;
+  if (!S.sw || S.sw.cid !== c.id) { S.sw = { cid: c.id, v0: c.src_in, v1: c.src_in + c.dur }; S.sws = null; }
+  const sd = SND()[c.id], wk = sd && sd.wave && S.waves[sd.wave] ? sd.wave : c.media, w = S.waves[wk];
+  const W = cv.width = Math.max(100, Math.round(cv.clientWidth)), H = cv.height, g = cv.getContext("2d");
+  const css = getComputedStyle(document.documentElement);
+  g.clearRect(0, 0, W, H);
+  const x = t => (t - S.sw.v0) / (S.sw.v1 - S.sw.v0) * W;
+  const band = (a, b, col) => { const l = Math.max(0, x(a)), r = Math.min(W, x(b)); if (r > l) { g.fillStyle = col; g.fillRect(l, 0, r - l, H); } };
+  for (const r of (fxOf(c, "fill") || { p: { ranges: [] } }).p.ranges) band(r[0], r[1], "rgba(232,168,56,.22)");
+  for (const r of (fxOf(c, "mute") || { p: { ranges: [] } }).p.ranges) band(r[0], r[1], "rgba(140,140,150,.25)");
+  if (w) {
+    g.fillStyle = css.getPropertyValue("--wave").trim() || "#4b8f70";
+    const per = (S.sw.v1 - S.sw.v0) / TPS() * 100 / W, mid = H / 2;
+    for (let i = 0; i < W; i++) {
+      const s0 = S.sw.v0 / TPS() * 100 + i * per, i0 = Math.floor(s0), i1 = Math.max(i0 + 1, Math.floor(s0 + per));
+      let v = 0; for (let k = i0; k < i1 && k < w.length; k++) if (w[k] > v) v = w[k];
+      const h = v / 255 * (H - 4); if (h > 0.5) g.fillRect(i, mid - h / 2, 1, h);
+    }
+  }
+  const lo = x(c.src_in), hi = x(c.src_in + c.dur);              // 클립 밖(소재의 남는 부분)은 어둡게
+  g.fillStyle = "rgba(0,0,0,.45)"; if (lo > 0) g.fillRect(0, 0, lo, H); if (hi < W) g.fillRect(hi, 0, W - hi, H);
+  if (S.sws && S.sws.b > S.sws.a) {
+    const l = x(S.sws.a), r = x(S.sws.b);
+    g.fillStyle = "rgba(229,72,77,.18)"; g.fillRect(l, 0, r - l, H);
+    g.strokeStyle = "#e5484d"; g.lineWidth = 1; g.strokeRect(l + 0.5, 0.5, Math.max(1, r - l - 1), H - 1);
+  }
+  const ph = x(S.pos - c.start + c.src_in);
+  if (ph >= 0 && ph <= W) { g.fillStyle = "#fff"; g.fillRect(Math.round(ph), 0, 1, H); }
+  for (const b of document.querySelectorAll("[data-sndf]")) b.disabled = !(S.sws && S.sws.b > S.sws.a);
+}
+function sndAt(e) {
+  const cv = $("sndWave"), r = cv.getBoundingClientRect();
+  return Math.round(S.sw.v0 + Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * (S.sw.v1 - S.sw.v0));
+}
+function sndClamp(c, t) { return Math.min(c.src_in + c.dur, Math.max(c.src_in, t)); }
+document.addEventListener("pointerdown", e => {
+  const cv = e.target.closest("#sndWave"); if (!cv || e.button !== 0) return;
+  const [, c] = findClip(cv.dataset.cid); if (!c) return;
+  cv.setPointerCapture(e.pointerId);
+  const t = sndClamp(c, sndAt(e));
+  S.swd = { a: t, c }; S.sws = { a: t, b: t }; sndWaveDraw();
+});
+document.addEventListener("pointermove", e => {
+  if (!S.swd || !$("sndWave")) return;
+  const t = sndClamp(S.swd.c, sndAt(e));
+  S.sws = { a: Math.min(S.swd.a, t), b: Math.max(S.swd.a, t) }; sndWaveDraw();
+});
+document.addEventListener("pointerup", () => {
+  if (!S.swd) return;
+  const c = S.swd.c; S.swd = null;
+  if (S.sws && S.sws.b - S.sws.a < 2 * TPS() / 100) { seek(c.start + S.sws.a - c.src_in, true); S.sws = null; }   // 그냥 누르면 그 자리로
+  sndWaveDraw();
+});
+document.addEventListener("wheel", e => {
+  const cv = e.target.closest("#sndWave"); if (!cv || !S.sw) return;
+  e.preventDefault();
+  const [, c] = findClip(cv.dataset.cid); if (!c) return;
+  const at = sndAt(e), k = e.deltaY > 0 ? 1.25 : 0.8, min = TPS() / 4;          // 가장 크게: 0.25초가 한 화면
+  let v0 = at - (at - S.sw.v0) * k, v1 = at + (S.sw.v1 - at) * k;
+  if (v1 - v0 < min) { const m = (v0 + v1) / 2; v0 = m - min / 2; v1 = m + min / 2; }
+  v0 = Math.max(c.src_in, v0); v1 = Math.min(c.src_in + c.dur, v1);
+  if (v1 - v0 < min) v1 = Math.min(c.src_in + c.dur, v0 + min);
+  S.sw.v0 = v0; S.sw.v1 = v1; sndWaveDraw();
+}, { passive: false });
+document.addEventListener("dblclick", e => {
+  const cv = e.target.closest("#sndWave"); if (!cv) return;
+  const [, c] = findClip(cv.dataset.cid); if (c) { S.sw = { cid: c.id, v0: c.src_in, v1: c.src_in + c.dur }; sndWaveDraw(); }
+});
+function sndPlay(c, a, b) {
+  seek(c.start + a - c.src_in, true);
+  clearTimeout(S.sndTimer);
+  api.play(true).then(r => {
+    if (r && r.ok) { S.playing = r.playing; renderPlayhead(); }
+    S.sndTimer = setTimeout(() => { if (S.playing) api.play(false).then(x => { if (x && x.ok) { S.playing = x.playing; renderPlayhead(); } }); }, (b - a) / TPS() * 1000 + 250);
+  });
+}
+document.addEventListener("click", e => {
+  const cv = $("sndWave"); const c = cv && findClip(cv.dataset.cid)[1];
+  const tr = c && findClip(c.id)[0];
+  const f = e.target.closest("[data-sndf]");
+  if (f && c && S.sws) {
+    const t0 = c.start + S.sws.a - c.src_in, t1 = c.start + S.sws.b - c.src_in, k = f.dataset.sndf;
+    if (k === "play") return sndPlay(c, S.sws.a, S.sws.b);
+    const kw = { t0, t1, track_ids: [tr.id] };
+    S.sws = null;
+    return doOp(k === "fill" ? "fill_range" : "silence", kw).then(r => { if (r && r.ok) status(k === "fill" ? "비슷한 배경 소리로 채우는 중입니다" : "무음으로 만들었습니다"); });
+  }
+  const pl = e.target.closest("[data-sndp]");
+  if (pl && c) { const [a, b] = pl.dataset.sndp.split(",").map(Number); return sndPlay(c, a, b); }
+  const x = e.target.closest("[data-sndx]");
+  if (x && c) {
+    const [k, rr] = x.dataset.sndx.split(":"), [a, b] = rr.split(",").map(Number);
+    return doOp(k === "fill" ? "unfill_range" : "unsilence", { t0: c.start + a - c.src_in, t1: c.start + b - c.src_in, track_ids: [tr.id] });
+  }
+  const w = e.target.closest("[data-sndw]");
+  if (w && c) { const nb = fxOf(c, "nobgm"); if (nb) setNobgm([c.id], Object.assign({}, nb.p, { strong: w.dataset.sndw === "1" })); return; }
+  const a = e.target.closest("[data-act]");
+  if (a && a.dataset.act === "pickNbc") pickNbc();
+  else if (a && a.dataset.act === "sndRetry" && c) api.sound_retry(c.id).then(apply);
+  else if (a && a.dataset.act === "fillRange") fillRange();
+});
+document.addEventListener("change", e => {
+  const el = e.target.closest("[data-snd]"); if (!el) return;
+  const c = findClip($("sndWave").dataset.cid)[1]; if (!c) return;
+  const nb = fxOf(c, "nobgm"), k = el.dataset.snd;
+  if (k === "on") return setNobgm([c.id], el.checked ? nobgmDefault() : null);
+  if (nb) setNobgm([c.id], Object.assign({}, nb.p, { [k]: el.checked }));
+});
+function trackRangeInspector(body) {
+  const r = S.range, tr = S.v.tracks.find(t => t.id === r.tid);
+  const filled = rangeMuted(r.t0, r.t1, null, "fill", r.tid), muted = rangeMuted(r.t0, r.t1, null, "mute", r.tid);
+  $("insTitle").textContent = `고른 구간 · ${tr ? tr.name : "소리"}`;
+  body.innerHTML = `<div class="prop"><span class="k">시작</span><span class="v mono">${tc(r.t0)}</span>
+    <span class="k">끝</span><span class="v mono">${tc(r.t1)}</span><span class="k">길이</span><span class="v">${secsText(r.t1 - r.t0)}</span></div>
+    <div class="btnCol"><button data-act="fillRange">${filled ? "배경 소리 채우기 풀기" : "비슷한 배경 소리로 채우기"}</button>
+    <button data-cmd="silence"><kbd>Shift+S</kbd>${muted ? "무음 풀기" : "무음으로"}</button>
+    <button data-cmd="delete"><kbd>Del</kbd>이 트랙에서만 지우기 (빈자리 남김)</button>
+    <button data-cmd="clear_marks"><kbd>Esc</kbd>구간 풀기</button></div>
+    <div class="note">이 소리 트랙에만 걸리는 구간입니다. '비슷한 배경 소리로 채우기'는 같은 소리 안에서 앞뒤와 가장 비슷한 배경 소리를 찾아 덮습니다 (Seedance 영상 첫머리 '딩' 소리 같은 것).</div>`;
+}
 window.__nfcState = S;
-window.__nfcTest = { canvasClick };
+window.__nfcTest = { canvasClick, setNobgm, nobgmDefault };
 })();

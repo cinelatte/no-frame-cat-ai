@@ -490,7 +490,7 @@ def _mute_filters(seg, src_from, src_len):
     return out
 
 
-def mix_chunk(root, segs, t0, length, media_by_id, key):
+def mix_chunk(root, segs, t0, length, media_by_id, key, srcfn=None):
     """조각 하나를 섞어 WAV로. 소리마다 ffmpeg로 풀고(빠르기·무음·서서히 키우기/줄이기까지),
     조각 안 자리에는 표본 단위로 직접 놓는다 → 길이가 언제나 정확하고 소리가 앞당겨지지 않는다."""
     import numpy as np
@@ -506,6 +506,9 @@ def mix_chunk(root, segs, t0, length, media_by_id, key):
         m = media_by_id.get(s.media)
         if not m or not m.audio or not os.path.exists(m.path):
             continue
+        path = srcfn(s) if srcfn else m.path                   # 소리 손질 결과 (시간 0이 원본과 같다)
+        if path is None:
+            raise RuntimeError("소리 손질 결과가 아직 없습니다")
         a, b = max(s.start, t0), min(s.start + s.dur, t0 + length)
         if b <= a:
             continue
@@ -522,7 +525,7 @@ def mix_chunk(root, segs, t0, length, media_by_id, key):
             x1 = (s.end - a) / TPS
             f.append(f"volume=volume='min(1,max(0,({x1:.6f}-t)/{s.fout / TPS:.6f}))':eval=frame")
         f.append(f"atrim=0:{(b - a) / TPS:.6f}")
-        cmd = [ffmpeg, "-v", "error", "-nostdin", "-ss", f"{src / TPS:.6f}", "-t", f"{n_src / TPS:.6f}", "-i", m.path,
+        cmd = [ffmpeg, "-v", "error", "-nostdin", "-ss", f"{src / TPS:.6f}", "-t", f"{n_src / TPS:.6f}", "-i", path,
                "-vn", "-af", ",".join(f), "-ac", "2", "-ar", str(MIX_SR), "-f", "f32le", "-"]
         r = subprocess.run(cmd, capture_output=True, **NOWIN)
         if r.returncode:

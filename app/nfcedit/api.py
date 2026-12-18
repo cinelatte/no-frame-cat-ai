@@ -25,6 +25,7 @@ from . import media as mediamod
 from . import prep
 from .player import NullViewer
 from .seams import SeamDesk
+from .sound import SoundDesk
 
 AUTOSAVE_SEC = 60
 
@@ -86,6 +87,7 @@ class Api:
         self._closed = threading.Event()
         self._after = {}                     # 작업 열쇠 → 끝나면 부를 함수
         self._seams = SeamDesk(self)
+        self._sound = SoundDesk(self)
         threading.Thread(target=self._autosave_loop, daemon=True).start()
         threading.Thread(target=self._prepare_black, daemon=True).start()
         threading.Thread(target=self._setup_cache, daemon=True).start()
@@ -171,6 +173,7 @@ class Api:
                       for m in p.media],
             "pos": self.pos, "playing": self.playing,
             "seam_badges": self._seams.badges(tl, p.media_by_id()), "bypass": self._bypass,
+            "sound": self._sound.view(tl, p.media_by_id()), "nbc": {"ok": self._sound.nbc.get("ok"), "reason": self._sound.nbc.get("reason", "")},
             **self._seams.pending_view(tl, p.media_by_id()),
         }
 
@@ -735,7 +738,7 @@ class Api:
 
     def _audio_edl(self, tl, by, sigs):
         """섞은 소리 조각이 모두 준비됐으면 그 목록, 아니면 None (영상에 든 원래 소리로 재생)."""
-        lay = resolve.audio_layout(tl)
+        lay = resolve.audio_layout(tl, self._bypass)
         if not tl.end:
             return None
         if not lay:
@@ -803,15 +806,33 @@ class Api:
                 near = 9 if abs(z0 - self.pos) < 30 * TPS else 6
                 self._q.add("tr", lambda ctx, k=k, spec=spec: prep.render_seam(root, k, spec, ctx), lane="light",
                             prio=near, key=k, label=ops.TR_NAMES.get(s.kind, ""))
-        lay = resolve.audio_layout(tl)
+        self._sound.queue(p)
+        lay = resolve.audio_layout(tl, self._bypass)
         if lay:
+            src = self._sound_src(by)
             for _, t0, n in prep.chunks(tl.end):
                 segs = prep.chunk_segs(lay, t0, n)
                 k = prep.chunk_key(segs, t0, n, sigs)
                 if not prep.chunk_ok(prep.chunk_path(root, k), n):
+                    if any(src(sg) is None for sg in segs):       # 소리 손질 결과가 아직 없으면 그 뒤에 섞는다
+                        continue
                     near = 10 if t0 <= self.pos < t0 + n else 8
-                    self._q.add("mix", lambda ctx, segs=segs, t0=t0, n=n, k=k: prep.mix_chunk(root, segs, t0, n, by, k),
+                    self._q.add("mix", lambda ctx, segs=segs, t0=t0, n=n, k=k: prep.mix_chunk(root, segs, t0, n, by, k, src),
                                 lane="light", prio=near, key=k)
+
+    def _sound_src(self, by):
+        """섞을 때 쓸 소리 파일: 소리 손질(배경음악 없애기·구간 채우기)이 걸린 조각은 그 결과, 아직 없으면 None."""
+        from .sound import spec_of
+
+        def src(seg):
+            m = by.get(seg.media)
+            if not m:
+                return ""
+            sp = spec_of(seg.fx)
+            if not sp:
+                return m.path
+            return self._sound.path(m, sp) if self._sound.ready(m, sp) else None
+        return src
 
     def _job_event(self, job, what):
         if job.key in self._after and what in ("done", "error", "cancel"):
@@ -860,6 +881,8 @@ class Api:
                 self._waves[sig] = prep.wave_b64(data)
                 self._notify({"type": "waves"})
             else:
+                if job.kind == "sound":
+                    self._notify({"type": "waves"})
                 self._schedule_reload(0.6, bg=True)
         if what in ("add", "done", "error", "cancel"):
             self._push_jobs()
@@ -887,7 +910,33 @@ class Api:
     @safe
     def waves(self):
         """소리 파형 (미디어 id → base64, 1초 100칸)."""
-        return {"waves": {m.id: self._waves[m.sig] for m in self._ed.project.media if m.sig in self._waves}}
+        p = self._ed.project
+        out = {m.id: self._waves[m.sig] for m in p.media if m.sig in self._waves}
+        out.update(self._sound.waves(p.timeline, p.media_by_id()))      # 소리 손질한 결과의 파형
+        return {"waves": out}
+
+    # ── 소리 손질 (NO BGM CAT) ─────────────────────────────
+    @safe
+    def sound_info(self):
+        n = self._sound.find()
+        return {"nbc": {"ok": n.get("ok"), "root": n.get("root", ""), "reason": n.get("reason", "")}}
+
+    @safe
+    def pick_nbc_root(self):
+        """NO BGM CAT을 찾지 못했을 때 설치 폴더를 직접 고른다."""
+        got = self._dialogs.pick_folder(self._settings.get("nbc_root", "")) if self._dialogs else None
+        if not got:
+            return {"nbc": {"ok": self._sound.nbc.get("ok"), "reason": self._sound.nbc.get("reason", "")}}
+        self._sound.set_root(got)
+        self._schedule_reload(0)
+        return {"nbc": {"ok": True, "root": got, "reason": ""}}
+
+    @safe
+    def sound_retry(self, clip_id):
+        p = self._ed.project
+        self._sound.retry(p.timeline, p.media_by_id(), clip_id)
+        self._schedule_reload(0)
+        return {}
 
     @safe
     def cache_info(self):
@@ -1116,6 +1165,7 @@ class Api:
     def _close(self):
         self._closed.set()
         self._q.close()
+        self._sound.close()
         if self._ed.history.dirty:
             self._autosave_now()            # 저장하지 않고 닫으면 다음에 복구할 수 있게 남긴다
         else:

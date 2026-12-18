@@ -324,8 +324,11 @@ def _pieces(tid, c, fx, e):
     return segs
 
 
-def audio_layout(tl):
-    """섞어야 할 소리 조각 전부. 끈 트랙·끈 클립은 뺀다."""
+SOUND_FX = ("nobgm", "fill")   # 소리 손질 (처리 전 비교 때 끈다)
+
+
+def audio_layout(tl, bypass=False):
+    """섞어야 할 소리 조각 전부. 끈 트랙·끈 클립은 뺀다. bypass: 처리 전 비교 — 소리 손질 효과를 뺀다."""
     edges = _audio_edges(tl)
     out = []
     for t in tl.tracks:
@@ -334,7 +337,8 @@ def audio_layout(tl):
         for c in t.clips:
             if c.mute or c.kind != "media":
                 continue
-            fx = tuple((x.kind, json.dumps(x.p, sort_keys=True)) for x in c.fx if x.on)
+            fx = tuple((x.kind, json.dumps(x.p, sort_keys=True)) for x in c.fx
+                       if x.on and not (bypass and x.kind in SOUND_FX))
             for seg in _pieces(t.id, c, fx, edges.get(c.id, {})):
                 last = out[-1] if out else None
                 if (last and last.track == seg.track and last.media == seg.media and last.fx == seg.fx

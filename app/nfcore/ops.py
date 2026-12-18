@@ -626,8 +626,9 @@ def unlink(tl, clip_ids):
         for tr in tl.tracks))
 
 
-def silence(tl, t0, t1, track_ids=None):
-    """소리 구간을 무음으로. 클립을 자르지 않고 '무음 구간'을 소재 시간으로 적어 둔다."""
+def silence(tl, t0, t1, track_ids=None, kind="mute"):
+    """소리 구간을 무음으로. 클립을 자르지 않고 '무음 구간'을 소재 시간으로 적어 둔다.
+    kind="fill": 같은 자리를 '비슷한 배경 소리로 채우기' 구간으로 적는다 (NO BGM CAT 구간 채우기)."""
     if t1 <= t0:
         return tl
     ids = {tr.id for tr in _tracks(tl, track_ids, kinds=("audio",))}
@@ -641,10 +642,10 @@ def silence(tl, t0, t1, track_ids=None):
             a, b = max(t0, c.start), min(t1, c.end)
             if a < b:
                 rng = [a - c.start + c.src_in, b - c.start + c.src_in]
-                old = next((x for x in c.fx if x.kind == "mute"), None)
+                old = next((x for x in c.fx if x.kind == kind), None)
                 merged = _merge((old.p.get("ranges", []) if old else []) + [rng])
-                fx = replace(old, p={"ranges": merged}) if old else Fx("mute", new_id("f"), p={"ranges": merged})
-                c = replace(c, fx=tuple(x for x in c.fx if x.kind != "mute") + (fx,))
+                fx = replace(old, p={"ranges": merged}) if old else Fx(kind, new_id("f"), p={"ranges": merged})
+                c = replace(c, fx=tuple(x for x in c.fx if x.kind != kind) + (fx,))
             clips.append(c)
         out.append(replace(tr, clips=tuple(clips)))
     return replace(tl, tracks=tuple(out))
@@ -816,7 +817,7 @@ def clear_nfc_seam(tl, left, right, a_end, b_start, media_dur=None):
     return replace(tl, seams=tuple(s for s in tl.seams if not (s.left == left and s.right == right and s.kind == "nfc")))
 
 
-def unsilence(tl, t0, t1, track_ids=None):
+def unsilence(tl, t0, t1, track_ids=None, kind="mute"):
     """무음 풀기: 고른 구간의 무음 표시를 지운다 (일부만 고르면 그 부분만)."""
     if t1 <= t0:
         return tl
@@ -828,7 +829,7 @@ def unsilence(tl, t0, t1, track_ids=None):
             continue
         clips = []
         for c in tr.clips:
-            old = next((x for x in c.fx if x.kind == "mute"), None)
+            old = next((x for x in c.fx if x.kind == kind), None)
             a, b = max(t0, c.start), min(t1, c.end)
             if old and a < b:
                 s0, s1 = a - c.start + c.src_in, b - c.start + c.src_in
@@ -842,7 +843,7 @@ def unsilence(tl, t0, t1, track_ids=None):
                         rs.append([r0, s0])
                     if s1 < r1:
                         rs.append([s1, r1])
-                fx = tuple(x for x in c.fx if x.kind != "mute")
+                fx = tuple(x for x in c.fx if x.kind != kind)
                 c = replace(c, fx=fx + ((replace(old, p={"ranges": rs}),) if rs else ()))
             clips.append(c)
         out.append(replace(tr, clips=tuple(clips)))
@@ -864,6 +865,46 @@ def muted(tl, t0, t1, track_ids=None):
             if not any(r0 <= s0 and s1 <= r1 for r0, r1 in rs):
                 return False
     return any_audio
+
+
+def fill_range(tl, t0, t1, track_ids=None):
+    """고른 구간을 같은 소리의 비슷한 배경 소리로 채운다 (NO BGM CAT 구간 채우기). 무음 구간처럼 소재 시간으로 적는다."""
+    return silence(tl, t0, t1, track_ids, kind="fill")
+
+
+def unfill_range(tl, t0, t1, track_ids=None):
+    return unsilence(tl, t0, t1, track_ids, kind="fill")
+
+
+NOBGM_KEYS = ("strong", "voice", "denoise", "loud")
+
+
+def set_nobgm(tl, clip_ids, p=None):
+    """소리 클립들의 배경음악 없애기를 켜거나(p: strong·voice·denoise·loud) 끈다(p=None). 한 번에 되돌릴 수 있게 한 동작."""
+    ids = set(clip_ids)
+    if p is not None:
+        p = {k: bool(p.get(k)) for k in NOBGM_KEYS}
+
+    def fn(c):
+        rest = tuple(x for x in c.fx if x.kind != "nobgm")
+        if p is None:
+            return replace(c, fx=rest)
+        old = next((x for x in c.fx if x.kind == "nobgm"), None)
+        return replace(c, fx=rest + (Fx("nobgm", old.id if old else new_id("f"), p=dict(p)),))
+    out, hit = [], False
+    for tr in tl.tracks:
+        if tr.kind != "audio":
+            out.append(tr)
+            continue
+        cl = []
+        for c in tr.clips:
+            if c.id in ids and c.kind == "media" and not tr.lock:
+                c, hit = fn(c), True
+            cl.append(c)
+        out.append(replace(tr, clips=tuple(cl)))
+    if not hit:
+        raise EditError("배경음악을 없앨 소리 클립이 없습니다")
+    return replace(tl, tracks=tuple(out))
 
 
 def set_transition(tl, left="", right="", kind="tr_dissolve", pre=None, post=None):
@@ -974,6 +1015,7 @@ OPS = {
     "set_transition": set_transition, "remove_seam": remove_seam,
     "move_track": move_track, "set_xform": set_xform,
     "set_nfc_seam": set_nfc_seam, "clear_nfc_seam": clear_nfc_seam, "unsilence": unsilence,
+    "fill_range": fill_range, "unfill_range": unfill_range, "set_nobgm": set_nobgm,
 }
 
 # 되돌리기 목록에 보일 이름
@@ -985,4 +1027,5 @@ LABELS = {
     "set_transition": "전환", "remove_seam": "전환 지우기",
     "move_track": "트랙 순서 바꾸기", "set_xform": "이미지 크기·위치",
     "set_nfc_seam": "컷 연결 정리", "clear_nfc_seam": "컷 연결 다시 고르기", "unsilence": "무음 풀기",
+    "fill_range": "배경 소리로 채우기", "unfill_range": "채우기 풀기", "set_nobgm": "배경음악 없애기",
 }

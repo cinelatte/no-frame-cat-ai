@@ -412,6 +412,64 @@ class OpsTest(unittest.TestCase):
         tl2 = ops.set_nfc_seam(tl, a.id, b.id, a.src_in + a.dur, b.src_in, p={"method": "plain"})
         self.assertEqual(tl2.find(b.id)[1].fx, ())
 
+    def test_sound_fx_ops(self):
+        """소리 손질: 배경음악 없애기는 소리 클립에만 한 번에, 구간 채우기는 소재 시간으로 (트랙 지정), 끄고 되돌리기."""
+        from nfcedit.sound import clip_spec, spec_of
+        ed = editor(2)
+        tl = ed.timeline
+        a1, a2 = aclips(tl)
+        t1 = ops.set_nobgm(tl, [a1.id, a2.id, vclips(tl)[0].id], {"strong": True, "x": 1})
+        self.assertEqual([x.kind for x in aclips(t1)[0].fx], ["nobgm"])
+        self.assertEqual(aclips(t1)[0].fx[0].p, {"strong": True, "voice": False, "denoise": False, "loud": False})
+        self.assertEqual(vclips(t1)[0].fx, ())                                          # 영상 클립에는 붙지 않음
+        fid = aclips(t1)[0].fx[0].id
+        t1b = ops.set_nobgm(t1, [a1.id], {"strong": False})
+        self.assertEqual(aclips(t1b)[0].fx[0].id, fid)                                   # 설정만 바뀌고 효과는 하나
+        t2 = ops.fill_range(t1, 10 * F, 20 * F, track_ids=["a1"])
+        f = next(x for x in aclips(t2)[0].fx if x.kind == "fill")
+        self.assertEqual(f.p["ranges"], [[10 * F, 20 * F]])
+        self.assertEqual(clip_spec(aclips(t2)[0])["fills"], [[10 * F, 20 * F]])
+        self.assertEqual(clip_spec(aclips(t2)[0])["bgm"]["strong"], True)
+        t3 = ops.unfill_range(t2, 12 * F, 14 * F, track_ids=["a1"])
+        self.assertEqual(next(x for x in aclips(t3)[0].fx if x.kind == "fill").p["ranges"], [[10 * F, 12 * F], [14 * F, 20 * F]])
+        self.assertIsNone(clip_spec(aclips(ops.set_nobgm(tl, [a1.id], None))[0]))
+        lay = resolve.audio_layout(t2)
+        self.assertTrue(spec_of(lay[0].fx))
+        self.assertIsNone(spec_of(resolve.audio_layout(t2, bypass=True)[0].fx))       # 처리 전 비교는 손질을 뺀다
+        with self.assertRaises(ops.EditError):
+            ops.set_nobgm(tl, [vclips(tl)[0].id], {})
+        from nfsound import clean
+        k1 = clean.result_key("s", clip_spec(aclips(t2)[0]))
+        k2 = clean.result_key("s", clip_spec(aclips(t3)[0]))
+        self.assertNotEqual(k1, k2)
+        self.assertEqual(clean.sep_key("s", {"strong": True}), clean.sep_key("s", {"strong": True, "voice": False}))
+
+    def test_fill_hides_click(self):
+        """구간 채우기: 고른 구간의 튀는 소리(딩)를 같은 소리의 비슷한 배경 소리로 덮는다. 구간 밖은 그대로."""
+        import numpy as np
+        from nfsound import fill
+        sr = 48000
+        rng = np.random.default_rng(3)
+        n = sr * 6
+        t = np.arange(n) / sr
+        bg = (0.05 * rng.standard_normal(n) + 0.03 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+        x = np.stack([bg, bg], axis=1)
+        a, b = int(1.0 * sr), int(1.4 * sr)
+        x[a:b] += (0.6 * np.sin(2 * np.pi * 1760 * t[a:b]) * np.exp(-(t[a:b] - 1.0) * 6))[:, None].astype(np.float32)
+        plans = fill.plan(x, sr, [(a, b, "bg")])
+        self.assertEqual(plans[0]["kind_used"], "bg")
+        y = fill.apply(x, plans)
+        rms = lambda v: float(np.sqrt((v ** 2).mean()))
+        self.assertLess(rms(y[a:b]), 1.6 * rms(bg[a:b]))                                # 딩이 사라지고 배경 크기 정도
+        self.assertGreater(rms(y[a:b]), 0.5 * rms(bg[a:b]))                             # 비워 두지 않음
+        self.assertTrue(np.array_equal(y[: a - int(0.1 * sr)], x[: a - int(0.1 * sr)]))
+        self.assertTrue(np.array_equal(y[b + int(0.1 * sr):], x[b + int(0.1 * sr):]))
+        y2 = fill.apply(x, fill.plan(x, sr, [(a, b, "mute")]))
+        self.assertLess(rms(y2[a + 2000:b - 2000]), 1e-6)
+        short = x[: sr // 2]                                                              # 쓸 만한 곳이 없으면 무음으로
+        p2 = fill.plan(short, sr, [(1000, sr // 2 - 1000, "bg")])
+        self.assertEqual(p2[0]["kind_used"], "mute")
+
     def test_one_color_match_per_clip(self):
         """한 클립에 색 맞춤은 하나만: 컷 체크리스트(컷 연결) 색 맞춤과 우클릭 색감만 맞추기는 나중 것이 대신한다."""
         from nfcore.model import Fx
