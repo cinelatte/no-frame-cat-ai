@@ -7,7 +7,7 @@ import sys
 import tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app"))
 from playwright.sync_api import sync_playwright  # noqa: E402
-URL = "http://127.0.0.1:8779/ui2/index.html?dev&noparts"; OUT = "/tmp/nfc_ui_stab"; os.makedirs(OUT, exist_ok=True); fails = []
+URL = "http://127.0.0.1:8779/ui2/index.html?dev&noparts&nodiag"; OUT = "/tmp/nfc_ui_stab"; os.makedirs(OUT, exist_ok=True); fails = []
 
 
 def check(name, ok, info=""):

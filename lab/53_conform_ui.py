@@ -1,7 +1,7 @@
 """프레임 정리 알림 화면 시험: scene4·scene5를 불러오면 알림이 뜨고, 미디어 목록 설명과 속성 창 설명이 보이는지."""
 import os
 from playwright.sync_api import sync_playwright
-URL = "http://127.0.0.1:8771/ui2/index.html?dev"; OUT = "/tmp/nfc_ui_conform"; os.makedirs(OUT, exist_ok=True); fails = []
+URL = "http://127.0.0.1:8771/ui2/index.html?dev&nodiag"; OUT = "/tmp/nfc_ui_conform"; os.makedirs(OUT, exist_ok=True); fails = []
 def check(name, ok, info=""):
     print(("통과 " if ok else "실패 ") + name + (f" — {info}" if info else ""), flush=True)
     if not ok: fails.append(name)

@@ -3,7 +3,7 @@
 우클릭 색감만 맞추기 → 컷 체크리스트 것을 대신함(겹치지 않음) → Ctrl+Z로 다시 컷 체크리스트 것."""
 import os
 from playwright.sync_api import sync_playwright
-URL = "http://127.0.0.1:8775/ui2/index.html?dev&noparts"; OUT = "/tmp/nfc_ui_sharp"; os.makedirs(OUT, exist_ok=True); fails = []
+URL = "http://127.0.0.1:8775/ui2/index.html?dev&noparts&nodiag"; OUT = "/tmp/nfc_ui_sharp"; os.makedirs(OUT, exist_ok=True); fails = []
 
 
 def check(name, ok, info=""):

@@ -28,6 +28,9 @@ from .seams import SeamDesk
 from .sound import SoundDesk
 from .tasks import Tasks
 from .export import Export, nbc_name
+from .diag import DiagDesk
+from nfcore import diagnose as dg
+from . import diagchecks  # noqa: F401  검사 등록
 
 AUTOSAVE_SEC = 60
 
@@ -92,6 +95,13 @@ class Api:
         self._sound = SoundDesk(self)
         self._tasks = Tasks(self)
         self._export = Export(self)
+        self._diag = DiagDesk(self)
+        self._cmp = None                     # 비교 화면: {"id": 진단 id, "fix": 고침 id, "label": …}
+        self._cmpv = None                    # 비교 화면 재생 엔진 (켤 때 만든다)
+        self._cmp_maker = None               # main.py가 넣어 준다: 두 번째 재생 엔진을 만드는 함수
+        self._cmp_last = None
+        self._cmp_map = []                   # 고친 타임라인 시간으로 바꾸기: [(t0, t1), …] 당겨 붙인 구간
+        self._cmp_ear = "main"               # 어느 쪽 소리를 들을지
         threading.Thread(target=self._autosave_loop, daemon=True).start()
         threading.Thread(target=self._prepare_black, daemon=True).start()
         threading.Thread(target=self._setup_cache, daemon=True).start()
@@ -178,6 +188,7 @@ class Api:
             "pos": self.pos, "playing": self.playing,
             "seam_badges": self._seams.badges(tl, p.media_by_id()), "bypass": self._bypass,
             "sound": self._sound.view(tl, p.media_by_id()), "parts": self._sound.parts_view(),
+            "diag": self._diag.view(), "cmp": self._cmp_view(),
             **self._seams.pending_view(tl, p.media_by_id()),
         }
 
@@ -344,6 +355,9 @@ class Api:
             self.media_rev += 1
             threading.Thread(target=self._make_thumbs, args=(new,), daemon=True).start()
             self._tell_conform(new)
+            ask = self._diag.on_import(new)
+            if ask:
+                self._notify({"type": "diag_ask", **ask})
         return self._changed({"added": len(new), "errors": errors})
 
     def _tell_conform(self, items):
@@ -614,6 +628,10 @@ class Api:
             self._reload_timer.start()
 
     def _reload(self, bg=False):
+        self._reload_main(bg)
+        self._reload_cmp()
+
+    def _reload_main(self, bg=False):
         """지금 타임라인을 재생 화면에 넣는다. 사본·섞은 소리가 준비된 만큼 쓰고, 모자란 것은 뒤에서 만든다."""
         try:
             if not self._gap:
@@ -638,7 +656,7 @@ class Api:
                     return prep.render_path(root, g.ref)
                 m = by[g.ref]
                 px = prep.proxy_path(root, m)
-                return px if prep.needs_proxy(m) and os.path.exists(px) else m.path
+                return px if prep.needs_proxy(m) and os.path.exists(px) and not self._diag.skip_proxy(m) else m.path
             video = resolve.mpv_edl(segs, path_of, self._gap) if segs else None
             audio = self._audio_edl(tl, by, sigs)
             key = (video, audio)
@@ -687,12 +705,13 @@ class Api:
                 return f
         m = by[g.ref]
         px = prep.proxy_path(self._cache, m)
-        return px if prep.needs_proxy(m) and os.path.exists(px) else m.path
+        return px if prep.needs_proxy(m) and os.path.exists(px) and not self._diag.skip_proxy(m) else m.path
 
-    def _comp_pieces(self, segs, tl, by, sigs):
+    def _comp_pieces(self, segs, tl, by, sigs, overlay=True):
         """이미지가 겹친 조각 → 만들어 둔 합성 화면. 아직이면 밑 영상(없으면 검은 화면)으로 틀고 뒤에서 만든다."""
         if not any(g.kind == "comp" for g in segs):
-            self._set_live([], tl)
+            if overlay:
+                self._set_live([], tl)
             return segs
         root = self._cache
         by_clip = {c.id: c for _, c in tl.clips()}
@@ -721,11 +740,108 @@ class Api:
                 live.append((g.start, g.end, imgs))
             todo.append((abs(g.start - self.pos), k, prep.comp_spec(g, by_clip, by, tl.size, tl.fps, ramps,
                                                                     base_path=fxf)))
-        self._set_live(live, tl)
+        if overlay:
+            self._set_live(live, tl)
         for i, (_, k, spec) in enumerate(sorted(todo, key=lambda x: x[0])):
             self._q.add("comp", lambda ctx, k=k, spec=spec: prep.render_comp(root, k, spec, ctx), lane="light",
                         prio=8 if i < 2 else 6, key=k, label="이미지 겹치기")
         return out
+
+    # ── 비교 화면 (진단 제안 하나만 적용한 모습) ──────────────
+    def _cmp_target(self):
+        """비교할 진단과 고침. 이미 적용했거나 사라졌으면 None."""
+        c = self._cmp
+        if not c:
+            return None, None
+        f = self._diag.find(c["id"])
+        if not f or self._ed.project.diag.get(f.id, "open") != "open" or not any(x.id == c["fix"] for x in f.fixes):
+            return None, None
+        return f, c["fix"]
+
+    def _cmp_view(self):
+        if self._cmp and not self._cmp_target()[0]:
+            self._cmp, self._cmp_ear = None, "main"         # 적용했거나 사라짐
+            self._cmp_ears()
+        return dict(self._cmp, ear=self._cmp_ear) if self._cmp else None
+
+    def _cmp_build(self):
+        p = self._ed.project
+        f, fix = self._cmp_target()
+        if not f:
+            return None
+        tl = dg.preview(p.timeline, f, fix, self._ed.media_dur())
+        cuts = [(kw["t0"], kw["t1"]) for op, kw in dg.plan(p.timeline, f, fix) if op == "delete_range" and kw.get("ripple")]
+        self._cmp_map = cuts
+        return replace(p, timeline=tl)
+
+    def _cmp_time(self, t):
+        for a, b in self._cmp_map:          # 뒤쪽 구간부터 (적용한 차례)
+            if t >= b:
+                t -= b - a
+            elif t > a:
+                t = a
+        return t
+
+    def _reload_cmp(self):
+        v = self._cmpv
+        if not v:
+            return
+        try:
+            p2 = self._cmp_build() if self._cmp else None
+            if p2 is None:
+                if self._cmp:
+                    self._cmp, self._cmp_ear = None, "main"
+                    self._cmp_ears()
+                    self._notify({"type": "refresh"})
+                if self._cmp_last is not None:
+                    self._cmp_last = None
+                    v.load(0, None)
+                return
+            tl, by = p2.timeline, p2.media_by_id()
+            sigs = {m.id: m.sig for m in p2.media}
+            self._queue_prep(p2)
+            root = self._cache
+            images = frozenset(m.id for m in p2.media if m.kind == "image")
+            segs = resolve.video_segments(tl, sigs, cached=lambda k: os.path.exists(prep.render_path(root, k)),
+                                          images=images, bypass=False, prev=self._zone_prev)
+            segs = self._comp_pieces(segs, tl, by, sigs, overlay=False)
+
+            def path_of(g):
+                if g.kind == "cache":
+                    return prep.render_path(root, g.ref)
+                m = by[g.ref]
+                px = prep.proxy_path(root, m)
+                return px if prep.needs_proxy(m) and os.path.exists(px) and not self._diag.skip_proxy(m) else m.path
+            video = resolve.mpv_edl(segs, path_of, self._gap) if segs else None
+            audio = self._audio_edl(tl, by, sigs)
+            key = (video, audio)
+            if key == self._cmp_last:
+                return
+            last, self._cmp_last = self._cmp_last, key
+            if last and last[0] == video and v.set_audio(audio):
+                return
+            v.frame = tl.frame
+            v.load(tl.end, video, audio, keep=self._cmp_time(self.pos))
+            self._cmp_ears()
+        except Exception:      # noqa: BLE001
+            self._cmp_last = None
+            self._log.exception("비교 화면 넣기 실패")
+
+    def _cmp_ears(self):
+        for v, on in ((self._viewer, self._cmp_ear == "main" or not self._cmpv),
+                      (self._cmpv, self._cmp_ear == "cmp")):
+            f = getattr(v, "set_mute", None) if v else None
+            if f:
+                f(not on)
+
+    def _cmp_viewer(self):
+        if self._cmpv is None and self._cmp_maker:
+            try:
+                self._cmpv = self._cmp_maker()
+            except Exception:      # noqa: BLE001
+                self._log.exception("비교 화면 재생 엔진을 만들지 못했습니다")
+                self._cmp_maker = None
+        return self._cmpv
 
     def _set_live(self, live, tl):
         """합성 전인 구간: 재생 화면에 이미지를 바로 얹고, 화면에는 그 구간을 알려 준다 (멈추면 정지 화면으로 보이게)."""
@@ -788,7 +904,7 @@ class Api:
         for m in p.media:
             if m.id not in used or not os.path.exists(m.path):
                 continue
-            if prep.needs_proxy(m) and not os.path.exists(prep.proxy_path(root, m)):
+            if prep.needs_proxy(m) and not os.path.exists(prep.proxy_path(root, m)) and not self._diag.skip_proxy(m):
                 conf = prep.needs_conform(m)     # 24fps로 정리하는 사본은 컷 연결 화면과 짝이라 컷 연결 줄에서 먼저
                 self._q.add("proxy", lambda ctx, m=m: prep.make_proxy(root, m, ctx), lane="seam" if conf else "heavy",
                             prio=8 if conf else 5,
@@ -811,6 +927,7 @@ class Api:
                 self._q.add("tr", lambda ctx, k=k, spec=spec: prep.render_seam(root, k, spec, ctx), lane="light",
                             prio=near, key=k, label=ops.TR_NAMES.get(s.kind, ""))
         self._sound.queue(p)
+        self._diag.queue(p)
         lay = resolve.audio_layout(tl, self._bypass)
         if lay:
             src = self._sound_src(by)
@@ -840,6 +957,8 @@ class Api:
 
     def _job_event(self, job, what):
         self._tasks.on_job(job, what)
+        if job.kind == "diag":
+            self._diag.on_job_end(job, what)
         if job.key in self._after and what in ("done", "error", "cancel"):
             fn = self._after.pop(job.key)
             if what == "done":
@@ -1097,6 +1216,7 @@ class Api:
     @safe
     def play(self, on=None):
         r = self._viewer.play(on)
+        self._cmp_follow(play=r)
         if r:
             self._q.hold("heavy")               # 재생하는 동안은 무거운 준비 작업을 쉬게 한다
         else:
@@ -1108,6 +1228,7 @@ class Api:
     def seek(self, t):
         self.pos = max(0, min(int(t), self._ed.timeline.end))
         self._viewer.seek(self.pos)
+        self._cmp_follow()
         return {}
 
     @safe
@@ -1141,7 +1262,7 @@ class Api:
                 return {"src": "", "t": t}
             m = by[base.media]
             px = prep.proxy_path(self._cache, m)
-            path = px if prep.needs_proxy(m) and os.path.exists(px) else m.path
+            path = px if prep.needs_proxy(m) and os.path.exists(px) and not self._diag.skip_proxy(m) else m.path
             at = (base.src_in + t - base.start) / TPS
         key = (path, round(at * 1000), width)
         if key not in self._frames:
@@ -1288,8 +1409,87 @@ class Api:
             self._imgs[m.id] = mediamod.image_preview(m.path, os.path.join(self._cache, "thumb"), m.sig)
         return {"src": self._imgs[m.id]}
 
-    def layout(self, rect, dpr=1.0):
+    def _cmp_follow(self, play=None):
+        """비교 화면을 원본 화면에 맞춰 같이 움직인다 (같은 장면, 당겨 붙인 만큼 맞춰서)."""
+        v = self._cmpv
+        if not v or not self._cmp_last:
+            return
+        try:
+            if play is False or (play is None and not self.playing):
+                v.play(False)
+            v.seek(self._cmp_time(self.pos))
+            if play:
+                v.play(True)
+        except Exception:      # noqa: BLE001
+            self._log.exception("비교 화면 따라가기 실패")
+
+    # ── 진단 ──────────────────────────────────────────────
+    @safe
+    def diag_list(self):
+        return {"rows": self._diag.rows(), **self._diag.view(), "settings": self._diag.settings()}
+
+    @safe
+    def diag_answer(self, checks, heavy=None, ask=True):
+        """불러오기 질문의 답 (진단할 것 · 큰 영상 편집 방식 · 다음부터 묻지 않기)."""
+        self._diag.answer(checks, heavy, ask)
+        self._schedule_reload(0)
+        return self._changed()
+
+    @safe
+    def diag_apply(self, fid, fix_id):
+        f = self._diag.find(fid)
+        if not f:
+            raise ValueError("이미 처리했거나 지금 타임라인에 없는 항목입니다")
+        with self._lock:
+            dg.apply(self._ed, f, fix_id)
+        label = next(x.label for x in f.fixes if x.id == fix_id)
+        return self._changed({"did": f"제안 적용: {label}"})
+
+    @safe
+    def diag_ignore(self, fid):
+        f = self._diag.find(fid)
+        if not f:
+            raise ValueError("이미 처리했거나 지금 타임라인에 없는 항목입니다")
+        with self._lock:
+            dg.ignore(self._ed, f)
+        return self._changed({"did": "제안 무시 (다시 진단해도 나오지 않습니다)"})
+
+    @safe
+    def diag_compare(self, fid=None, fix_id=None):
+        """비교 화면에 이 고침 하나만 적용한 모습을 띄운다. fid 없으면 끈다."""
+        if not fid:
+            self._cmp = None
+            self._cmp_ear = "main"
+            self._cmp_ears()
+        else:
+            f = self._diag.find(fid)
+            fix = next((x for x in (f.fixes if f else ()) if x.id == fix_id), None)
+            if not fix:
+                raise ValueError("비교할 제안이 없습니다")
+            self._cmp = {"id": fid, "fix": fix_id, "label": fix.label, "title": f.title}
+            if not self._settings.get("compare"):
+                self._settings["compare"] = True
+                self._save_settings()
+            if not self._cmp_viewer():
+                self._notify({"type": "status", "text": "비교 화면은 재생 엔진이 준비된 뒤에 열립니다"})
+        self._cmp_last = None
+        self._schedule_reload(0)
+        return {"view": self._view(), "settings": self._public_settings()}
+
+    @safe
+    def cmp_ear(self, side):
+        """어느 쪽 소리를 들을지: main(원본) | cmp(수정 예시)."""
+        self._cmp_ear = "cmp" if side == "cmp" else "main"
+        self._cmp_ears()
+        return {"view": self._view()}
+
+    def layout(self, rect, dpr=1.0, rect2=None):
         host = getattr(self._viewer, "host", None)
+        if host and self._cmpv is not None:
+            r2 = dict(rect2 or {"x": 0, "y": 0, "w": 0, "h": 0})
+            r2["show"] = bool(r2.get("show")) and bool(self._cmp)
+            host.dpr = dpr or 1.0
+            host.place(self._cmpv.name, r2)
         key = (round(rect.get("w", 0)), round(rect.get("h", 0)), bool(rect.get("show")), dpr)
         if key != self._layout_seen:
             self._layout_seen = key
@@ -1302,6 +1502,11 @@ class Api:
 
     def _close(self):
         self._closed.set()
+        if self._cmpv:
+            try:
+                self._cmpv.close()
+            except Exception:      # noqa: BLE001
+                pass
         self._q.close()
         self._sound.close()
         if self._ed.history.dirty:

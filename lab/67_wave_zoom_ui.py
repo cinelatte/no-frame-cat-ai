@@ -3,7 +3,7 @@
 무음 구간은 흐린 파형 + 가운데 납작한 선 · 채우기 만드는 중 빗금 → 결과는 주황 · 크게 열기 → 같은 보기 · 구간 고르기 → 무음 · Esc 닫기."""
 import os
 from playwright.sync_api import sync_playwright
-URL = "http://127.0.0.1:8778/ui2/index.html?dev&noparts"; OUT = "/tmp/nfc_ui_wave"; os.makedirs(OUT, exist_ok=True); fails = []
+URL = "http://127.0.0.1:8778/ui2/index.html?dev&noparts&nodiag"; OUT = "/tmp/nfc_ui_wave"; os.makedirs(OUT, exist_ok=True); fails = []
 
 
 def check(name, ok, info=""):

@@ -697,3 +697,35 @@ body.mode-sound .lane[data-kind="audio"] { background: rgba(93,202,165,.04); }
 .xopts { display: flex; flex-wrap: wrap; gap: 6px 14px; }
 .xo { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 .xo.dis { opacity: .45; cursor: default; }
+
+/* ── 진단 (5단계) ── */
+.dcount { display: inline-block; min-width: 15px; padding: 0 4px; border-radius: 8px; background: var(--accent, #e5484d); color: #fff; font-size: 10px; line-height: 15px; text-align: center; margin-left: 3px; }
+#diagPane { overflow: auto; flex: 1; min-height: 0; padding: 4px 6px; }
+.ditem { display: flex; gap: 7px; align-items: flex-start; padding: 6px 7px; border-radius: 6px; cursor: pointer; font-size: 12px; line-height: 1.45; border: 1px solid transparent; }
+.ditem:hover { background: var(--hover, rgba(255,255,255,.05)); }
+.ditem.on { border-color: var(--accent, #e5484d); background: rgba(229,72,77,.08); }
+.ditem .dk { flex: none; font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(120,160,255,.18); color: #9db7ff; margin-top: 1px; }
+.ditem .dk.audio { background: rgba(80,200,140,.18); color: #7fd8a8; }
+.ditem.seamrow .dk { background: rgba(255,190,80,.18); color: #ffc56b; }
+.ditem .dt { flex: 1; min-width: 0; }
+.ditem .dtc { color: var(--mute); margin-right: 6px; font-size: 11px; }
+.ditem .dl { display: block; color: var(--mute); font-size: 11px; }
+.ditem.lv3 .dk { box-shadow: 0 0 0 1px #e5484d inset; }
+.unsure { display: inline-block; margin-left: 5px; font-size: 10px; padding: 0 5px; border-radius: 4px; background: rgba(255,190,80,.2); color: #ffc56b; }
+.dempty { color: var(--mute); font-size: 12px; padding: 14px 6px; line-height: 1.6; }
+.dhead { font-size: 13px; margin-bottom: 8px; }
+.warnNote { border-left: 2px solid #ffc56b; }
+.fixrow { display: flex; gap: 6px; }
+.fixrow .primary { flex: 1; }
+.fixrow .small.on { border-color: var(--accent, #e5484d); }
+.fnote { margin: -2px 0 4px; font-size: 11px; }
+#cmpCap { display: flex; align-items: center; gap: 8px; text-transform: none; letter-spacing: 0; }
+#cmpCap .ears { margin-left: auto; display: flex; gap: 3px; }
+#cmpCap .ears button { font-size: 10.5px; padding: 1px 7px; height: 20px; }
+#cmpCap .ears button.on { border-color: var(--accent, #e5484d); color: var(--text, #fff); }
+.dchk { display: flex; gap: 7px; align-items: flex-start; margin: 5px 0; font-size: 12.5px; line-height: 1.45; cursor: pointer; }
+.dchk input { margin-top: 3px; }
+.xrow.dcol { grid-template-columns: 1fr; gap: 2px; }
+#diagPane[hidden] { display: none; }
+#poolList[hidden] { display: none; }
+.dfoot { padding: 10px 6px 4px; border-top: 1px solid var(--line); margin-top: 6px; }

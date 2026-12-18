@@ -4,7 +4,7 @@ import sys
 
 from playwright.sync_api import sync_playwright
 
-URL = "http://127.0.0.1:8770/ui2/index.html?dev&noparts"
+URL = "http://127.0.0.1:8770/ui2/index.html?dev&noparts&nodiag"
 OUT = "/tmp/nfc_ui_still"
 os.makedirs(OUT, exist_ok=True)
 fails = []

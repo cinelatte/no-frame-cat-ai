@@ -6,7 +6,7 @@
 import os
 import time
 from playwright.sync_api import sync_playwright
-URL = "http://127.0.0.1:8777/ui2/index.html?dev"; OUT = "/tmp/nfc_ui_tasks"; os.makedirs(OUT, exist_ok=True); fails = []
+URL = "http://127.0.0.1:8777/ui2/index.html?dev&nodiag"; OUT = "/tmp/nfc_ui_tasks"; os.makedirs(OUT, exist_ok=True); fails = []
 
 
 def check(name, ok, info=""):

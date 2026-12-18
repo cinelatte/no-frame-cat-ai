@@ -221,6 +221,12 @@ class MpvViewer(_Base):
             self.log.info("소리만 바꿈: 섞은 소리 %s", "예" if audio else "아니오")
             return True
 
+    def set_mute(self, on):
+        try:
+            self.p.mute = bool(on)
+        except Exception:      # noqa: BLE001
+            pass
+
     def set_zoom(self, zoom, pan_x=0.0, pan_y=0.0):
         """가운데 화면 확대: zoom은 맞춤 대비 log2 배율, pan은 화면 크기 대비 이동."""
         with self.lock:                        # 파일을 바꿔 넣어도 그대로 남는 설정이라 언제든 넣어 둔다
@@ -355,6 +361,9 @@ class NullViewer(_Base):
 
     def set_audio(self, audio):
         return True
+
+    def set_mute(self, on):
+        self.muted = bool(on)
 
     def set_zoom(self, zoom, pan_x=0.0, pan_y=0.0):
         self.zoom = (zoom, pan_x, pan_y)

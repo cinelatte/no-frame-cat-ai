@@ -2,7 +2,7 @@
 cut2를 기준으로 정하고 cut3 우클릭 → 색감만 맞추기 → 패널에 방식·색 차이·색감/선명도 막대·비교 버튼."""
 import os
 from playwright.sync_api import sync_playwright
-URL = "http://127.0.0.1:8774/ui2/index.html?dev&noparts"; OUT = "/tmp/nfc_ui_color"; os.makedirs(OUT, exist_ok=True); fails = []
+URL = "http://127.0.0.1:8774/ui2/index.html?dev&noparts&nodiag"; OUT = "/tmp/nfc_ui_color"; os.makedirs(OUT, exist_ok=True); fails = []
 
 
 def check(name, ok, info=""):

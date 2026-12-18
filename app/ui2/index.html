@@ -37,10 +37,12 @@
       <div class="phead">
         <button class="ptab on" data-ptab="media" data-icon="media">미디어 <span id="poolCount" class="mute">0</span></button>
         <button class="ptab" data-ptab="tr" data-icon="trans">전환</button>
+        <button class="ptab" data-ptab="diag" data-icon="check">진단 <span id="diagCount" class="dcount" hidden>0</span></button>
         <button id="bImport" class="icon flat" data-icon="plus" title="영상·소리·이미지 불러오기 (Ctrl+I)"></button></div>
       <div id="poolList"></div>
       <div id="poolEmpty" class="poolEmpty"><div><div class="emptyIc" data-icon="media"></div>미디어 목록이 비어 있습니다.<br>불러온 영상·소리·이미지가 여기에 나옵니다.
         <button class="emptyBtn">영상 불러오기</button></div></div>
+      <div id="diagPane" hidden><div id="diagList"></div></div>
       <div id="trPane" hidden>
         <div id="trList"></div>
         <p class="trHint">두 클립 사이에 끌어다 놓으면 전환이 들어갑니다.<br>클립 맨 앞·맨 뒤에 놓으면 페이드 인·아웃이 됩니다.<br>
@@ -54,8 +56,8 @@
         <div class="vbox" id="vbox"><div id="welcome" class="welcome"></div><div id="stage" hidden></div></div>
       </div>
       <div class="vwrap" id="vwR" hidden>
-        <div class="vcap">수정 예시</div>
-        <div class="vbox alt"><div class="placeholder">진단 제안이나 컷 연결 후보를 고르면<br>여기에 고친 모습을 미리 보여 드립니다.<br><span class="mute">(다음 단계에서 열립니다)</span></div></div>
+        <div class="vcap" id="cmpCap">수정 예시</div>
+        <div class="vbox alt" id="vbox2"><div class="placeholder" id="cmpEmpty">왼쪽 <b>진단</b> 목록에서 항목을 고르고<br>'비교 화면에서 보기'를 누르면<br>그 제안 하나만 적용한 모습을 여기에 보여 드립니다.</div></div>
       </div>
       <div id="transport">
         <input id="tc" class="tc" value="00:00:00:00" spellcheck="false" title="시간을 직접 쳐서 이동 (예: 120 → 1초 20프레임, 1:02:10, 83.5)">

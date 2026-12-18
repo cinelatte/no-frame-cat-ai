@@ -6,7 +6,7 @@ import os
 import shutil
 import subprocess
 from playwright.sync_api import sync_playwright
-URL = "http://127.0.0.1:8780/ui2/index.html?dev&noparts"; D = "/tmp/nfc_exp"; OUT = "/tmp/nfc_ui_exp"; os.makedirs(OUT, exist_ok=True); fails = []
+URL = "http://127.0.0.1:8780/ui2/index.html?dev&noparts&nodiag"; D = "/tmp/nfc_exp"; OUT = "/tmp/nfc_ui_exp"; os.makedirs(OUT, exist_ok=True); fails = []
 
 
 def check(name, ok, info=""):

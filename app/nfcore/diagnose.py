@@ -69,16 +69,32 @@ def plan(tl, f: Finding, fix_id):
     steps = []
     for at in sorted(locate(tl, f), key=lambda a: -a["t0"]):
         for op, kw in fix.steps:
-            steps.append((op, {k: at[v[1:]] if isinstance(v, str) and v[:1] == "$" else v for k, v in kw.items()}))
+            def fill(v):
+                if isinstance(v, str) and v[:1] == "$":
+                    return at[v[1:]]
+                if isinstance(v, list):
+                    return [fill(x) for x in v]
+                return v
+            steps.append((op, {k: fill(v) for k, v in kw.items()}))
+        if f.span:
+            break                                     # 타임라인 기준 문제는 한 번만
     return steps
+
+
+def preview(tl, f: Finding, fix_id, media_dur=None):
+    """고침을 적용해 본 타임라인 (기록은 남기지 않는다) — 비교 화면용."""
+    for op, kw in plan(tl, f, fix_id):
+        if op in ("trim", "set_xfade") and media_dur is not None:
+            kw = dict(kw, media_dur=media_dur)
+        tl = ops.OPS[op](tl, **kw)
+    return tl
 
 
 def apply(editor, f: Finding, fix_id):
     """고침 적용. 타임라인 변경과 '적용함' 표시가 되돌리기 한 단계로 묶인다."""
     fix = next(x for x in f.fixes if x.id == fix_id)
     tl = editor.timeline
-    for op, kw in plan(tl, f, fix_id):
-        tl = ops.OPS[op](tl, **kw)
+    tl = preview(tl, f, fix_id, editor.media_dur())
     ops.check(tl, editor.media_dur())
     p = editor.project
     return editor.history.commit(replace(p, timeline=tl, diag={**p.diag, f.id: "applied"}), f"제안 적용: {fix.label}")

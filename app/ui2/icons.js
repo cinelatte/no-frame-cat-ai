@@ -19,6 +19,7 @@
     import: '<path d="M8 2.5V10"/><path d="M5 7l3 3 3-3"/><path d="M3 9.5v3.5h10V9.5"/>',
     media: '<rect x="2" y="3" width="12" height="10" rx="1.2"/><path d="M2 6h12"/><path d="M5 3v3"/><path d="M8 3v3"/><path d="M11 3v3"/>',
     trans: '<rect x="2" y="4" width="7" height="8" rx="1"/><path d="M11 4h2a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-2"/><path d="M9 4l2 8"/>',
+    check: '<circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/><path d="M7 4.8v2.6"/><path d="M7 9.2v.1"/>',
     seam: '<rect x="2" y="2.5" width="12" height="11" rx="1.2"/><path d="M2 6h12"/><path d="M6 6v7.5"/><path d="m8.2 9.6 1.3 1.3 2.4-2.6"/>',
     home: '<path d="M4 3v10"/><path d="M12 3.5 6.5 8l5.5 4.5z"/>',
     end: '<path d="M12 3v10"/><path d="M4 3.5 9.5 8 4 12.5z"/>',

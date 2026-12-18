@@ -122,6 +122,8 @@ def main():
             host = WinHost(window)
             viewer = MpvViewer(mpv, host, "view", api._on_view_event, os.path.join(data, "cache"),
                                api._ed.timeline.frame, log=log)
+            api._cmp_maker = lambda: MpvViewer(mpv, host, "cmp", lambda e: None, os.path.join(data, "cache"),
+                                               api._ed.timeline.frame, log=log)
             api._attach_viewer(viewer)
             api._set_engine("준비됨", viewer.p.mpv_version)
             push({"type": "layout"})

@@ -94,7 +94,7 @@ const doOp = (op, kw = {}) => api.do(op, kw).then(apply);
 
 // ── 그리기 ───────────────────────────────────────────────
 function render() {
-  renderTop(); renderPool(); renderTimeline(); renderInspector(); renderWelcome(); renderStatus(); sendLayout();
+  renderTop(); renderPool(); renderTimeline(); renderInspector(); renderWelcome(); renderStatus(); renderCmp(); diagSync(); sendLayout();
 }
 
 function renderTop() {
@@ -447,6 +447,8 @@ function setPtab(k) {
   $("poolList").hidden = k !== "media";
   $("poolEmpty").hidden = k !== "media" || S.v.media.length > 0;
   $("trPane").hidden = k !== "tr";
+  $("diagPane").hidden = k !== "diag";
+  if (k === "diag") loadDiag(); else if (S.diagSel) { S.diagSel = null; renderInspector(); }
 }
 // 끌어 놓을 자리: 포인터 아래(없으면 맨 위) 영상 트랙에서 가장 가까운 클립 경계
 function trTarget(clientX, clientY) {
@@ -918,6 +920,7 @@ function renderInspector() { renderInspector0(); sndWaveDraw(); }
 function renderInspector0() {
   const body = $("insBody"), v = S.v;
   if (S.nfcSel && !S.sel.size && !S.range) return nfcInspector(body);
+  if (S.diagSel && S.ptab === "diag" && !S.sel.size && !S.range) return diagInspector(body);
   if (S.range && S.range.t1 > S.range.t0 && S.range.tid) return trackRangeInspector(body);
   if (S.range && S.range.t1 > S.range.t0) {
     $("insTitle").textContent = "고른 구간";
@@ -1031,7 +1034,10 @@ function sendLayout() {
   layoutRaf = requestAnimationFrame(() => {
     if (!S.v) return;
     const r = $("vbox").getBoundingClientRect();
-    api.layout({ x: r.left + 1, y: r.top + 1, w: r.width - 2, h: r.height - 2, show: hasClips() && !S.modal && !S.stage && !S.cover }, window.devicePixelRatio || 1);
+    const r2 = $("vbox2").getBoundingClientRect();
+    const show2 = !!S.settings.compare && !!S.v.cmp && hasClips() && !S.modal && !S.cover && r2.width > 4;
+    api.layout({ x: r.left + 1, y: r.top + 1, w: r.width - 2, h: r.height - 2, show: hasClips() && !S.modal && !S.stage && !S.cover }, window.devicePixelRatio || 1,
+               { x: r2.left + 1, y: r2.top + 1, w: r2.width - 2, h: r2.height - 2, show: show2 });
   });
 }
 new ResizeObserver(sendLayout).observe($("vbox"));
@@ -1272,6 +1278,8 @@ window.nfc = {
     else if (e.type === "sound") onSound(e.sound);
     else if (e.type === "parts") onParts(e.parts);
     else if (e.type === "tasks") onTasks(e.tasks);
+    else if (e.type === "diag") onDiag(e);
+    else if (e.type === "diag_ask") diagAsk(e);
     else if (e.type === "exported") toast(`${e.text}: ${e.path}`, { long: false, buttons: [{ label: "폴더 열기", fn: () => api.reveal_path(e.path) }] });
     else if (e.type === "canvas_click") canvasClick(e);
     else if (e.type === "comp") { S.compPending = e.pending || []; if (!S.playing) updateStage(); }
@@ -2003,7 +2011,10 @@ $("bNew").onclick = newProject;
 $("bOpen").onclick = () => openProject();
 $("bSave").onclick = e => save(e.shiftKey);
 $("bUndo").onclick = CMD.undo; $("bRedo").onclick = CMD.redo;
-$("bCompare").onclick = () => { S.settings.compare = !S.settings.compare; renderTop(); sendLayout(); api.set_setting("compare", S.settings.compare); };
+$("bCompare").onclick = () => {
+  S.settings.compare = !S.settings.compare; renderTop(); sendLayout(); api.set_setting("compare", S.settings.compare);
+  if (!S.settings.compare && S.v.cmp) api.diag_compare(null).then(r => apply(r, { quiet: true }));
+};
 $("bSeamTable").onclick = () => seamTable();
 $("sbOpen").onclick = () => seamTable();
 $("bSnap").onclick = () => { S.snap = !S.snap; $("bSnap").classList.toggle("on", S.snap); $("bSnap").setAttribute("aria-pressed", String(S.snap)); };
@@ -2695,6 +2706,144 @@ function renderCard() {
   c.dataset.live = "1"; c.hidden = false;
 }
 function renderTasks() { renderBubble(); renderCard(); }
+
+// ── 진단 (5단계) ─────────────────────────────────────────
+S.diag = { rows: [], key: "" }; S.diagSel = null; S.diagAskQ = null;
+const DIAG_KIND = { flash: "화면", dark: "화면", white: "화면", deform: "화면", gap: "화면", sync: "소리", adrop: "소리", silence: "소리", pop: "소리" };
+function onDiag(e) {
+  if (S.v) S.v.diag = { count: e.count, busy: e.busy, waiting: e.waiting };
+  diagBadge();
+  if (S.ptab === "diag") loadDiag();
+}
+function diagBadge() {
+  const d = (S.v && S.v.diag) || {}, el = $("diagCount");
+  const n = (d.count || 0) + (S.v && S.v.seam_total ? 1 : 0);
+  el.hidden = !n && !d.busy; el.textContent = d.busy && !d.count ? "…" : n;
+  el.title = d.busy ? `측정 중 (${d.busy}개)` : "";
+}
+function diagSync() {
+  diagBadge();
+  if (S.ptab !== "diag") return;
+  const d = S.v.diag || {}, k = `${S.v.rev}|${d.count}|${d.busy}|${S.v.seam_total}|${S.v.seam_pending}`;
+  if (k !== S.diag.key) loadDiag();
+}
+let diagT = 0;
+function loadDiag() {
+  clearTimeout(diagT);
+  diagT = setTimeout(async () => {
+    const r = await api.diag_list();
+    if (!r || !r.ok) return;
+    const d = S.v.diag || {};
+    S.diag = { rows: r.rows, key: `${S.v.rev}|${d.count}|${d.busy}|${S.v.seam_total}|${S.v.seam_pending}`, busy: r.busy, settings: r.settings };
+    if (S.diagSel && !r.rows.some(x => x.id === S.diagSel)) S.diagSel = null;
+    renderDiag(); renderInspector();
+  }, 60);
+}
+function renderDiag() {
+  const rows = S.diag.rows || [], v = S.v;
+  let h = "";
+  if (v.seam_total) h += `<div class="ditem seamrow" data-seamtable="1" title="컷 연결(이음매 겹침·색감 차이·정지 구간·프레임 정리)은 컷 체크리스트에서 확인합니다">
+      <span class="dk">컷</span><div class="dt"><b>컷 연결 ${v.seam_total}곳</b>${v.seam_pending ? ` · 확인 전 ${v.seam_pending}곳` : ""}<span class="dl">컷 체크리스트 열기 ›</span></div></div>`;
+  h += rows.map(x => `<div class="ditem${S.diagSel === x.id ? " on" : ""} lv${x.level}" data-did="${x.id}">
+      <span class="dk ${x.on}">${DIAG_KIND[x.kind] || (x.on === "audio" ? "소리" : "화면")}</span>
+      <div class="dt"><span class="mono dtc">${tc(x.t0)}</span>${esc(x.title)}${x.unsure ? '<span class="unsure">확인 필요</span>' : ""}
+      ${x.places > 1 ? `<span class="dl">${x.places}곳</span>` : ""}</div></div>`).join("");
+  if (!rows.length) {
+    const busy = S.diag.busy || (v.diag && v.diag.busy);
+    h += `<div class="dempty">${!hasClips() ? "영상을 불러오면 문제가 될 만한 곳을 찾아 여기에 모아 보여 드립니다."
+      : busy ? `살펴보는 중입니다 (${busy}개 남음)…` : (v.diag && v.diag.waiting) ? "불러오기 창에서 진단할 것을 고르면 시작합니다."
+      : "찾은 문제가 없습니다."}</div>`;
+  }
+  if (hasClips()) h += `<div class="dfoot"><button class="small" data-dset="1" title="진단할 것·큰 영상 편집 방식·다음부터 묻지 않기를 바꿉니다">진단 설정…</button></div>`;
+  $("diagList").innerHTML = h;
+}
+$("diagList").addEventListener("click", e => {
+  const st = e.target.closest("[data-seamtable]");
+  if (st) return seamTable();
+  if (e.target.closest("[data-dset]")) {
+    const cfg = S.diag.settings || {};
+    return diagAsk({ ids: [], big: S.v.media.some(m => m.kind === "video" && m.size && m.size[1] > 1080), checks: cfg.checks, ask: cfg.ask, heavy: cfg.heavy, manual: true });
+  }
+  const it = e.target.closest("[data-did]");
+  if (!it) return;
+  const x = S.diag.rows.find(r => r.id === it.dataset.did);
+  if (!x) return;
+  S.diagSel = x.id; S.sel.clear(); S.range = null;
+  api.seek(x.t0); S.pos = x.t0; renderPlayhead(); follow();
+  renderDiag(); renderTimeline(); renderInspector();
+});
+function diagInspector(body) {
+  const x = S.diag.rows.find(r => r.id === S.diagSel);
+  if (!x) { S.diagSel = null; return renderInspector0(); }
+  const cmp = S.v.cmp && S.v.cmp.id === x.id ? S.v.cmp.fix : null;
+  $("insTitle").textContent = "진단 · " + (DIAG_KIND[x.kind] || "");
+  body.innerHTML = `<div class="dhead lv${x.level}"><b>${esc(x.title)}</b></div>
+    <div class="prop"><span class="k">위치</span><span class="v mono">${tc(x.t0)} ~ ${tc(x.t1)}</span>
+      <span class="k">길이</span><span class="v">${secsText(x.t1 - x.t0)} · ${Math.max(1, Math.round((x.t1 - x.t0) / F()))}프레임</span>
+      ${x.name ? `<span class="k">소재</span><span class="v">${esc(x.name)}</span>` : ""}
+      ${x.places > 1 ? `<span class="k">나오는 곳</span><span class="v">${x.places}곳 (적용하면 모두 고칩니다)</span>` : ""}</div>
+    <div class="note">${esc(x.note)}</div>
+    ${x.unsure ? `<div class="note warnNote">확인 필요 · 프로그램이 확신하지 못하는 항목이라 자동으로 고치지 않습니다. 재생해 보고 정해 주세요.</div>` : ""}
+    <div class="btnCol">${x.fixes.map(f => `<div class="fixrow">
+        <button class="primary" data-dfix="${f.id}" title="${esc(f.note || "")}">적용: ${esc(f.label)}</button>
+        <button class="small${cmp === f.id ? " on" : ""}" data-dcmp="${f.id}" title="이 제안 하나만 적용한 모습을 오른쪽 비교 화면에 띄웁니다">${cmp === f.id ? "비교 중" : "비교 화면에서 보기"}</button></div>
+        ${f.note ? `<div class="dim fnote">${esc(f.note)}</div>` : ""}`).join("")}
+      <button data-dign="1">무시 (다시 진단해도 나오지 않음)</button></div>
+    <div class="dim">적용은 되돌리기(Ctrl+Z) 한 번으로 되돌릴 수 있습니다.</div>`;
+}
+$("insBody").addEventListener("click", async e => {
+  const fx = e.target.closest("[data-dfix]"), cp = e.target.closest("[data-dcmp]"), ig = e.target.closest("[data-dign]");
+  if (!(fx || cp || ig) || !S.diagSel) return;
+  const id = S.diagSel;
+  if (fx) apply(await api.diag_apply(id, fx.dataset.dfix));
+  else if (ig) apply(await api.diag_ignore(id));
+  else {
+    const on = S.v.cmp && S.v.cmp.id === id && S.v.cmp.fix === cp.dataset.dcmp;
+    apply(await api.diag_compare(on ? null : id, on ? null : cp.dataset.dcmp), { quiet: true });
+  }
+  loadDiag();
+});
+function renderCmp() {
+  const c = S.v.cmp;
+  $("cmpEmpty").hidden = !!c;
+  $("cmpCap").innerHTML = c ? `수정 예시 · ${esc(c.label)}
+      <span class="ears"><button data-ear="main" class="${c.ear === "main" ? "on" : ""}" title="원본 쪽 소리 듣기">원본 소리</button><button data-ear="cmp" class="${c.ear === "cmp" ? "on" : ""}" title="수정 예시 쪽 소리 듣기">수정 소리</button>
+      <button data-cmpoff="1" title="비교 끄기">✕</button></span>` : "수정 예시";
+}
+$("cmpCap").addEventListener("click", async e => {
+  const ear = e.target.closest("[data-ear]"), off = e.target.closest("[data-cmpoff]");
+  if (ear) apply(await api.cmp_ear(ear.dataset.ear), { quiet: true });
+  else if (off) { apply(await api.diag_compare(null), { quiet: true }); renderInspector(); }
+});
+// 불러오기 질문: 진단할 것 · 큰 영상 편집 방식 · 다음부터 묻지 않기 (한 창에)
+async function diagAsk(e) {
+  if (/[?&]nodiag\b/.test(location.search) && !e.manual) return api.diag_answer(e.checks || {}, e.heavy, e.ask !== false);   // 시험용: 묻지 않고 그대로
+  if (S.modal || S.tableOpen) { S.diagAskQ = e; setTimeout(() => { const q = S.diagAskQ; S.diagAskQ = null; if (q) diagAsk(q); }, 800); return; }
+  const c = e.checks || {};
+  const cb = (k, label, hint) => `<label class="dchk"><input type="checkbox" data-dck="${k}"${c[k] !== false ? " checked" : ""}> <span>${label}<br><span class="dim">${hint}</span></span></label>`;
+  const html = `<h3>불러온 영상 살펴보기</h3>
+    <p>문제가 될 만한 곳을 찾아 왼쪽 <b>진단</b> 목록에 모아 둡니다. 찾기만 하고, 고치는 것은 직접 고릅니다.</p>
+    <div class="xrow dcol"><b>진단할 것</b>
+      ${cb("video", "화면 문제", "흰 번쩍 프레임 · 시작·끝의 거의 빈 어두운 프레임")}
+      ${cb("deform", "모양이 갑자기 바뀌는 프레임", "생성 오류 의심 — '확인 필요'로만 표시하고 고치지 않습니다")}
+      ${cb("audio", "소리 문제", "컷에서 소리 끊김 · 소리가 뚝 비는 곳 · 짧게 튀는 소리")}</div>
+    ${e.big ? `<div class="xrow"><b>큰 영상 (1080 넘음)</b>${radios("dh", [["light", "가벼운 사본으로 편집 (권장 · 재생이 가벼움)"], ["orig", "원본 그대로 편집 (사본을 만들지 않음 · 재생이 무거울 수 있음)"]], e.heavy || "light")}</div>
+      <div class="dim">내보내기는 어느 쪽이든 원본 화질로 합니다.</div>` : ""}
+    <label class="dchk"><input type="checkbox" id="dnoask"${e.ask === false ? " checked" : ""}> <span>다음부터 묻지 않기 (지금 고른 대로 합니다)</span></label>
+    <p class="dim">컷 연결(겹친 동작·색감 차이·정지 구간)은 지금처럼 컷 체크리스트에서 확인합니다.</p>`;
+  const go = ask(html, [["확인", true, "primary"]]);
+  const read = () => {
+    const ck = {};
+    for (const el of document.querySelectorAll("#mBody [data-dck]")) ck[el.dataset.dck] = el.checked;
+    const h = document.querySelector('input[name="dh"]:checked');
+    return { ck, heavy: h ? h.value : null, ask: !$("dnoask").checked };
+  };
+  let val = read();
+  $("mBody").addEventListener("change", () => { val = read(); });
+  await go;
+  apply(await api.diag_answer(val.ck, val.heavy, val.ask), { quiet: true });
+  if (S.ptab === "diag") loadDiag();
+}
 window.__nfcState = S;
-window.__nfcTest = { canvasClick, setNobgm, nobgmDefault, partsAsk, onTasks };
+window.__nfcTest = { canvasClick, setNobgm, nobgmDefault, partsAsk, onTasks, renderDiag, diagAsk, api };
 })();

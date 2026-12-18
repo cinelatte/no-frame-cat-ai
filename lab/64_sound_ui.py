@@ -4,7 +4,7 @@ NFC_PARTS_MANIFEST=/tmp/fp/manifest.json — 64_make_parts.py 의 시험 부품�
 비슷한 배경 소리로 채우기 → 확대 파형에서 구간 → 무음 → 목록에서 지우기 → 되돌리기 → 영상 우클릭(이 영상 소리)."""
 import os
 from playwright.sync_api import sync_playwright
-URL = "http://127.0.0.1:8776/ui2/index.html?dev"; OUT = "/tmp/nfc_ui_sound"; os.makedirs(OUT, exist_ok=True); fails = []
+URL = "http://127.0.0.1:8776/ui2/index.html?dev&nodiag"; OUT = "/tmp/nfc_ui_sound"; os.makedirs(OUT, exist_ok=True); fails = []
 
 
 def check(name, ok, info=""):

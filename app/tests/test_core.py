@@ -470,6 +470,38 @@ class OpsTest(unittest.TestCase):
         p2 = fill.plan(short, sr, [(1000, sr // 2 - 1000, "bg")])
         self.assertEqual(p2[0]["kind_used"], "mute")
 
+    def test_diag_checks_follow_edits(self):
+        """진단: 측정값으로 흰 번쩍·튀는 소리를 찾고, 고침을 미리 보기(기록 없음)·적용(되돌리기 한 번)하면 위치를 따라간다."""
+        try:
+            import numpy  # noqa: F401
+            from nfcedit import diagchecks  # noqa: F401
+        except Exception:      # noqa: BLE001
+            self.skipTest("numpy 없음")
+        from nfcore import diagnose as dg
+        ed = editor(2)
+        mean = [100.0] * 120
+        mean[50] = 250.0
+        a_env = [-30.0] * 500
+        a_peak = [-20.0] * 500
+        for i in (300, 301):
+            a_env[i], a_peak[i] = -5.0, -1.0
+        data = {"sig1": {"v": {"mean": mean, "std": [30.0] * 120, "diff": [1.0] * 120}, "a": {"env": a_env, "peak": a_peak, "zero": []}}}
+        probe = type("P", (), {"get": lambda self, m: data.get(m.sig) if m else None})()
+        fs = dg.run(ed.project, probe=probe, only={"flash", "pop"})
+        kinds = sorted(f.kind for f in fs)
+        self.assertEqual(kinds, ["flash", "pop"])
+        fl = next(f for f in fs if f.kind == "flash")
+        self.assertEqual(dg.locate(ed.timeline, fl)[0]["t0"], 50 * F)
+        prev = dg.preview(ed.timeline, fl, "cut", ed.media_dur())
+        self.assertEqual(ed.timeline.end - prev.end, F)
+        rev = ed.history.rev
+        dg.apply(ed, fl, "cut")
+        self.assertEqual(ed.history.rev, rev + 1)
+        self.assertEqual(ed.project.diag[fl.id], "applied")
+        self.assertEqual(dg.open_findings(ed.project, fs), [next(f for f in fs if f.kind == "pop")])
+        ed.undo()
+        self.assertEqual(len(dg.open_findings(ed.project, fs)), 2)
+
     def test_sound_tab_ops(self):
         """소리 탭: 음량(무음~+12dB)·페이드(나누면 바깥쪽에만)·겹쳐 잇기(소재 여유만큼, 모자라면 안쪽에서)."""
         ed = editor(2)

@@ -2,7 +2,7 @@
 불러오면 가벼운 분석만 → 컷 체크리스트 알림 → 표(판단·색 맞춤·정지 구간) → [이대로 작업] → 이어짐만 방법 시험해 바로 붙이기."""
 import os
 from playwright.sync_api import sync_playwright
-URL = "http://127.0.0.1:8772/ui2/index.html?dev&noparts"; OUT = "/tmp/nfc_ui_table"; os.makedirs(OUT, exist_ok=True); fails = []
+URL = "http://127.0.0.1:8772/ui2/index.html?dev&noparts&nodiag"; OUT = "/tmp/nfc_ui_table"; os.makedirs(OUT, exist_ok=True); fails = []
 
 
 def check(name, ok, info=""):

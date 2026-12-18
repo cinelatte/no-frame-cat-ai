@@ -8,7 +8,7 @@ import time
 
 from playwright.sync_api import sync_playwright
 
-URL = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8770/ui2/index.html?dev"
+URL = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8770/ui2/index.html?dev&nodiag"
 OUT = sys.argv[2] if len(sys.argv) > 2 else "/tmp/nfc_img"
 os.makedirs(OUT, exist_ok=True)
 fails = []
