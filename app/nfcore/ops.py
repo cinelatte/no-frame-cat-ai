@@ -12,7 +12,7 @@ from .model import Clip, Fx, Media, Seam, Track, new_id
 
 INF = float("inf")
 
-# 장면 전환 (이음매 처리와 같은 자리를 쓴다: 경계 하나에 하나만)
+# 장면 전환 (컷 연결 처리와 같은 자리를 쓴다: 경계 하나에 하나만)
 TRANSITIONS = ("tr_dissolve", "tr_black", "tr_white")
 TR_NAMES = {"tr_dissolve": "디졸브", "tr_black": "페이드 (검은 화면)", "tr_white": "페이드 (흰 화면)"}
 
@@ -53,7 +53,7 @@ def _tracks(tl, track_ids=None, kinds=None):
 
 
 def _prune(tl):
-    """더는 맞닿지 않는 이음매 처리를 지운다. 전환은 클립이 짧아졌으면 클립 길이 안으로 줄인다.
+    """더는 맞닿지 않는 컷 연결 처리를 지운다. 전환은 클립이 짧아졌으면 클립 길이 안으로 줄인다.
     한쪽만 있는 전환(클립 맨 앞·맨 뒤 페이드)은 그 클립이 있으면 남는다."""
     pos = {c.id: (t.id, c) for t, c in tl.clips()}
     out, changed = [], False
@@ -134,7 +134,7 @@ def problems(tl, media_dur=None):
                 if media_dur and c.media in media_dur and c.src_in + c.dur > media_dur[c.media]:
                     out.append(f"소재 끝을 넘어감: {c.id}")
     if _prune(tl) is not tl:
-        out.append("맞닿지 않은 이음매 처리가 남아 있음")
+        out.append("맞닿지 않은 컷 연결 처리가 남아 있음")
     return out
 
 
@@ -284,7 +284,7 @@ def split(tl, t, track_ids=None, clip_ids=None, linked=True):
             else:
                 clips.append(c)
         out.append(replace(tr, clips=tuple(clips)))
-    # 잘린 클립의 끝에 있던 이음매 처리는 오른쪽 조각으로 넘어간다
+    # 잘린 클립의 끝에 있던 컷 연결 처리는 오른쪽 조각으로 넘어간다
     seams = tuple(replace(s, left=moved.get(s.left, s.left)) for s in tl.seams)
     return _prune(replace(tl, tracks=tuple(out), seams=seams))
 
@@ -610,7 +610,7 @@ def set_fx(tl, clip_id, fx: Fx):
 
 
 def set_user_match(tl, clip_id, fx: Fx, drop=()):
-    """우클릭 '색감만 맞추기': 효과를 붙이고, 같은 클립의 이음매 색 맞춤(drop의 id들)은 뗀다 — 색 맞춤이 겹치지 않게."""
+    """우클릭 '색감만 맞추기': 효과를 붙이고, 같은 클립의 컷 연결 색 맞춤(drop의 id들)은 뗀다 — 색 맞춤이 겹치지 않게."""
     tl = _map_clip(tl, clip_id, lambda c: replace(c, fx=tuple(x for x in c.fx if x.id not in tuple(drop))))
     return set_fx(tl, clip_id, fx)
 
@@ -660,7 +660,7 @@ def _merge(ranges):
     return out
 
 
-# ── 이음매 ────────────────────────────────────────────────
+# ── 컷 연결 ────────────────────────────────────────────────
 
 def set_seam(tl, left, right, kind="cut", pre=0, post=0, p=None, info=None, cands=(), pick=-1):
     """맞닿은 두 클립 사이의 처리를 정한다. kind='cut'이고 후보도 없으면 처리를 지운다."""
@@ -668,7 +668,7 @@ def set_seam(tl, left, right, kind="cut", pre=0, post=0, p=None, info=None, cand
     if ta.id != tb.id or a.end != b.start:
         raise EditError("맞닿은 클립이 아닙니다")
     if pre > a.dur or post > b.dur or pre < 0 or post < 0:
-        raise EditError("이음매 처리 구간이 클립보다 깁니다")
+        raise EditError("컷 연결 처리 구간이 클립보다 깁니다")
     old = next((s for s in tl.seams if s.left == left and s.right == right), None)
     rest = tuple(s for s in tl.seams if s is not old)
     if kind == "cut" and not cands:
@@ -679,11 +679,11 @@ def set_seam(tl, left, right, kind="cut", pre=0, post=0, p=None, info=None, cand
     return replace(tl, seams=rest + (s,))
 
 
-AUDIO_FADE = 21_168_000   # 이음매 처리한 자리의 소리 겹쳐 잇기 길이 (0.03초, 0.1.13과 같음)
-SEAM_GRADE = "seamgrade"  # 이음매 처리가 뒤 클립에 붙이는 색감 맞춤 효과의 id
-SEAM_MATCH = "seammatch"  # 확인표가 뒤 클립에 붙이는 색감·선명도 맞춤(영역별 방식) 효과의 id
+AUDIO_FADE = 21_168_000   # 컷 연결 처리한 자리의 소리 겹쳐 잇기 길이 (0.03초, 0.1.13과 같음)
+SEAM_GRADE = "seamgrade"  # 컷 연결 처리가 뒤 클립에 붙이는 색감 맞춤 효과의 id
+SEAM_MATCH = "seammatch"  # 컷 체크리스트가 뒤 클립에 붙이는 색감·선명도 맞춤(영역별 방식) 효과의 id
 USER_MATCH = "colormatch"  # 우클릭 '색감만 맞추기' 효과의 id
-SEAM_FIT = "seamfit"      # 이음매 처리가 뒤 클립에 붙이는 고정 보정(크기·위치) 효과의 id
+SEAM_FIT = "seamfit"      # 컷 연결 처리가 뒤 클립에 붙이는 고정 보정(크기·위치) 효과의 id
 
 
 def _own_ends(tl, clip, edge):
@@ -696,7 +696,7 @@ def _own_ends(tl, clip, edge):
 
 
 def seam_retrim(tl, left, right, a_end, b_start, media_dur=None):
-    """맞닿은 두 클립의 이음매 자리를 다시 자른다: 앞 클립 끝을 소재 시간 a_end, 뒤 클립 시작을 b_start로.
+    """맞닿은 두 클립의 컷 연결 자리를 다시 자른다: 앞 클립 끝을 소재 시간 a_end, 뒤 클립 시작을 b_start로.
     연결된 소리도 함께. 길이가 바뀐 만큼 모든 트랙(잠긴 트랙 제외)을 당기거나 민다 (Ctrl+Delete처럼)."""
     (ta, a), (tb, b) = tl.find(left), tl.find(right)
     if ta.id != tb.id or a.end != b.start:
@@ -707,7 +707,7 @@ def seam_retrim(tl, left, right, a_end, b_start, media_dur=None):
     da = a_end - (a.src_in + a.dur)
     db = b.src_in - b_start
     if a.dur + da < u or b.dur + db < u:
-        raise EditError("이음매 처리 뒤 클립이 너무 짧아집니다")
+        raise EditError("컷 연결 처리 뒤 클립이 너무 짧아집니다")
     if b_start < 0:
         raise EditError("뒤 영상 시작 전을 가리킵니다")
     if media_dur and a.media in media_dur and a_end > media_dur[a.media]:
@@ -747,14 +747,14 @@ def seam_retrim(tl, left, right, a_end, b_start, media_dur=None):
         add.setdefault(tid, []).append(c)
     out = [replace(tr, clips=tuple(sorted(tr.clips + tuple(add.get(tr.id, ())), key=lambda c: c.start)))
            for tr in rest.tracks]
-    # 잠시 빼 둔 클립에 걸린 이음매·전환은 되살린다 (다른 트랙에서 잘려 바뀐 것은 그대로)
+    # 잠시 빼 둔 클립에 걸린 컷 연결·전환은 되살린다 (다른 트랙에서 잘려 바뀐 것은 그대로)
     have = {x.id for x in rest.seams}
     back = tuple(x for x in tl.seams if x.id not in have and (x.left in own or x.right in own))
     return _no_overlap(_set_tracks(replace(rest, seams=rest.seams + back), out))
 
 
 def _audio_pair(tl, left, right):
-    """이음매 양쪽 영상 클립에 연결된 소리 클립 중 같은 트랙에서 맞닿은 짝 (없으면 None)."""
+    """컷 연결 양쪽 영상 클립에 연결된 소리 클립 중 같은 트랙에서 맞닿은 짝 (없으면 None)."""
     _, a = tl.find(left)
     _, b = tl.find(right)
     if not a.link or not b.link:
@@ -770,14 +770,14 @@ def _audio_pair(tl, left, right):
 
 def set_nfc_seam(tl, left, right, a_end, b_start, pre=0, post=0, p=None, info=None, cands=(), pick=-1,
                  grade=None, media_dur=None, fit=None, match=None):
-    """이음매 처리(엔진)를 적용한다 — 되돌리기 한 번에 모두 풀린다.
+    """컷 연결 처리(엔진)를 적용한다 — 되돌리기 한 번에 모두 풀린다.
     - 앞·뒤 클립을 고른 지점으로 다시 자르고 모든 트랙을 당기거나 민다
-    - 이음매(kind='nfc')에 처리 구간(pre/post)과 설정(p)을 적는다. 'plain'(그냥 붙이기)도 고른 것으로 남긴다
+    - 컷 연결(kind='nfc')에 처리 구간(pre/post)과 설정(p)을 적는다. 'plain'(그냥 붙이기)도 고른 것으로 남긴다
     - 뒤 클립 전체 색감 맞춤 효과(grade: {'gk','base','b'})를 붙이거나 뗀다
     - 뒤 클립 전체 고정 보정(fit: seamfit.estimate 결과)을 붙이거나 뗀다 — 색감 맞춤보다 먼저 건다
     - 뒤 클립 색감·선명도 맞춤(match: color_match 효과의 p)을 붙이거나 뗀다
     - 색을 맞추면(grade·match) 그 클립의 우클릭 색감 맞춤은 뗀다 — 한 클립에 색 맞춤은 하나만 (나중 것이 대신함)
-    - 연결된 소리는 이음매 자리에서 짧게 겹쳐 잇는다"""
+    - 연결된 소리는 컷 연결 자리에서 짧게 겹쳐 잇는다"""
     p = dict(p or {})
     tl = seam_retrim(tl, left, right, a_end, b_start, media_dur)
     _, b = tl.find(right)
@@ -806,8 +806,8 @@ def set_nfc_seam(tl, left, right, a_end, b_start, pre=0, post=0, p=None, info=No
 
 
 def clear_nfc_seam(tl, left, right, a_end, b_start, media_dur=None):
-    """이음매 처리를 걷어 낸다: 앞·뒤 클립을 처리 전 자리로 다시 자르고, 뒤 클립의 색감 맞춤·고정 보정을 떼고,
-    이음매 기록을 지운다 (확인표에서 다시 고를 때). 소리 겹침(xfade)은 그대로."""
+    """컷 연결 처리를 걷어 낸다: 앞·뒤 클립을 처리 전 자리로 다시 자르고, 뒤 클립의 색감 맞춤·고정 보정을 떼고,
+    컷 연결 기록을 지운다 (컷 체크리스트에서 다시 고를 때). 소리 겹침(xfade)은 그대로."""
     tl = seam_retrim(tl, left, right, a_end, b_start, media_dur)
     _, b = tl.find(right)
     fx = tuple(x for x in b.fx if x.id not in (SEAM_GRADE, SEAM_FIT, SEAM_MATCH))
@@ -869,7 +869,7 @@ def muted(tl, t0, t1, track_ids=None):
 def set_transition(tl, left="", right="", kind="tr_dissolve", pre=None, post=None):
     """장면 전환을 놓거나 바꾼다. 두 클립 사이면 left·right 모두, 클립 맨 앞이면 right만(페이드 인),
     맨 뒤면 left만(페이드 아웃). pre/post: 경계 앞뒤로 전환이 덮는 길이 (없으면 처음 길이 1초,
-    같은 자리에 있던 전환을 바꾸는 것이면 그 길이를 그대로 쓴다). 그 자리에 있던 이음매 처리는 바뀐다."""
+    같은 자리에 있던 전환을 바꾸는 것이면 그 길이를 그대로 쓴다). 그 자리에 있던 컷 연결 처리는 바뀐다."""
     if kind not in TRANSITIONS:
         raise EditError("모르는 전환입니다")
     if not left and not right:
@@ -981,8 +981,8 @@ LABELS = {
     "add_track": "트랙 추가", "set_track": "트랙 설정", "remove_track": "트랙 지우기", "place": "놓기", "append_media": "영상 추가",
     "insert": "끼워 넣기", "split": "자르기", "delete_range": "구간 지우기", "delete_clips": "지우기", "ripple_delete_clips": "지우고 당겨 붙이기",
     "trim": "다듬기", "move": "옮기기", "drop_clips": "옮기기", "set_clip": "클립 설정", "set_fx": "효과", "set_user_match": "색감만 맞추기", "del_fx": "효과 지우기",
-    "unlink": "연결 풀기", "silence": "무음으로", "set_seam": "이음매 처리", "set_markers": "표시",
+    "unlink": "연결 풀기", "silence": "무음으로", "set_seam": "컷 연결 처리", "set_markers": "표시",
     "set_transition": "전환", "remove_seam": "전환 지우기",
     "move_track": "트랙 순서 바꾸기", "set_xform": "이미지 크기·위치",
-    "set_nfc_seam": "이음매 정리", "clear_nfc_seam": "이음매 다시 고르기", "unsilence": "무음 풀기",
+    "set_nfc_seam": "컷 연결 정리", "clear_nfc_seam": "컷 연결 다시 고르기", "unsilence": "무음 풀기",
 }

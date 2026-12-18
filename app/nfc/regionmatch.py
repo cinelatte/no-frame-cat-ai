@@ -104,7 +104,7 @@ def _gain(ref, tgt):
 
 
 def sharp_stats(frames):
-    """한 컷의 선명도 재료 (확인표용, 몇 장): 피부 잔결·얼굴 크기, 초점 맞은 곳 잔결."""
+    """한 컷의 선명도 재료 (컷 체크리스트용, 몇 장): 피부 잔결·얼굴 크기, 초점 맞은 곳 잔결."""
     sk = _skin(frames)
     fd = _focus_detail(frames)
     return {"det": sk["det"] if sk else None, "size": sk["size"] if sk else None, "focus": fd}

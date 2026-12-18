@@ -1,4 +1,4 @@
-"""편집기 이음매 처리 흐름 시험 (창 없이 Api만):
+"""편집기 컷 연결 처리 흐름 시험 (창 없이 Api만):
 불러오기 → 자동 분석·적용 → 알림 → 처리 구간·색감 화면 만들기 → 재생 목록에 들어감 → 방법 바꾸기 → 되돌리기.
 
 python3 lab/41_seam_api.py A.mp4 B.mp4
@@ -44,7 +44,7 @@ print("알림:", [e["text"] for e in events if e.get("type") == "toast"])
 tl = api._ed.timeline
 s = next(x for x in tl.seams if x.kind == "nfc")
 F = tl.frame
-print("이음매:", s.p["method"], "앞", s.pre // F, "뒤", s.post // F, "자르기", (s.p["orig"][1] - s.p["a_end"]) // F,
+print("컷 연결:", s.p["method"], "앞", s.pre // F, "뒤", s.post // F, "자르기", (s.p["orig"][1] - s.p["a_end"]) // F,
       (s.p["b_start"] - s.p["orig"][2]) // F, "속도", s.p.get("ramp"))
 print("되돌리기 이름:", api._ed.history.undo_label)
 badges = api._view()["seam_badges"]

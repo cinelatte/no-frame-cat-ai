@@ -1,9 +1,9 @@
-"""이음매 처리 엔진(nfc)을 편집기에 잇는 곳.
+"""컷 연결 처리 엔진(nfc)을 편집기에 잇는 곳.
 
 기존 NO FRAME CAT(0.1.13)의 엔진(nfc.engine.Job)을 그대로 쓴다. 여기서는
   1) 맞닿은 두 클립을 엔진에 넣어 후보를 찾고 (analyze),
   2) 고른 방법·후보로 계획을 세워, 타임라인에서 클립을 어디서 자를지와 처리 구간을 정하고 (decide),
-  3) 처리 구간(이음매 앞뒤)만 영상으로 만들어 재생에 끼우고 (render_zone),
+  3) 처리 구간(컷 연결 앞뒤)만 영상으로 만들어 재생에 끼우고 (render_zone),
   4) 뒤 클립 전체에 걸리는 색감 맞춤을 소재 전체에 입혀 만들어 둔다 (render_fx).
 
 약속
@@ -13,7 +13,7 @@
   (앞쪽 속도 맞춤이면 처음 m장이 n장으로). 타임라인 길이도 이와 똑같이 맞춘다.
 - 처리 구간 밖은 원래 프레임 그대로(뒤 클립은 색감 맞춤만 입혀서) 튼다 → 0.1.13 저장 결과와 같은 화면.
 - 색감 맞춤(grade)은 뒤 클립 전체에 계속 걸린다 → 뒤 클립의 효과(Fx kind="grade")로 붙이고,
-  계산 결과는 캐시 폴더에 파일로 둔다. 파일이 없어지면 이음매 설정으로 다시 계산한다.
+  계산 결과는 캐시 폴더에 파일로 둔다. 파일이 없어지면 컷 연결 설정으로 다시 계산한다.
 """
 from __future__ import annotations
 
@@ -140,11 +140,11 @@ class SeamJob:
         trims = [{"start": a_rng[0] / TPS, "end": a_rng[1] / TPS}, {"start": b_rng[0] / TPS, "end": b_rng[1] / TPS}]
         self.job = engine.Job([a_path, b_path], trims=trims, cadences=[cadence_of(a_path), cadence_of(b_path)])
         self.a0, self.b0 = frames(a_rng[0]), frames(b_rng[0])
-        self.a_fx = a_fx            # 앞 클립에 이미 걸린 효과 (앞 이음매의 색감 맞춤 등): f(frame, 소재 번호)
+        self.a_fx = a_fx            # 앞 클립에 이미 걸린 효과 (앞 컷 연결의 색감 맞춤 등): f(frame, 소재 번호)
         self.A, self.B = self.job.sources
         self.media_n = (_media_frames(a_path, self.job.retimed[0].n), _media_frames(b_path, self.job.retimed[1].n))
         self.fit = None             # 뒤 클립 전체 고정 보정 (seamfit.estimate 결과), 없으면 None
-        self.base_opts = {}         # 확인표에서 고른 것 (예: 색 맞춤 안 함 → {"color": False}), 모든 방법에 먼저 건다
+        self.base_opts = {}         # 컷 체크리스트에서 고른 것 (예: 색 맞춤 안 함 → {"color": False}), 모든 방법에 먼저 건다
 
     def close(self):
         for S in self.job.sources:
@@ -369,7 +369,7 @@ def _clean(x):
 # ── 효과 (소재 전체에 입히는 것) ───────────────────────────
 
 class GradeFx:
-    """뒤 클립 전체 색감 맞춤. base: 분석 범위 시작의 24fps 번호, b: 이음매 b (엔진 계획 기준)."""
+    """뒤 클립 전체 색감 맞춤. base: 분석 범위 시작의 24fps 번호, b: 컷 연결 b (엔진 계획 기준)."""
 
     def __init__(self, grade, base, b):
         self.grade, self.base, self.b = grade, int(base), int(b)
@@ -419,7 +419,7 @@ class MatchFx:
 
     def __init__(self, cm, strength, sharp=1.0, ramp=None):
         self.cm, self.strength, self.sharp = cm, float(strength), float(sharp)
-        self.ramp = ramp          # [소재 프레임 번호, 장수]: 이음매 처리 구간이 끝난 뒤부터 선명도를 서서히 (튀지 않게)
+        self.ramp = ramp          # [소재 프레임 번호, 장수]: 컷 연결 처리 구간이 끝난 뒤부터 선명도를 서서히 (튀지 않게)
 
     def __call__(self, frame, f):
         if isinstance(self.cm, MatchPlus):
@@ -578,7 +578,7 @@ def render_fx(out, path, fn, ctx=None):
 
 def render_conform(out, path, ctx=None):
     """프레임 정리: 24fps가 아닌 영상(30fps 등)을 엔진과 같은 방식으로 24fps로 되돌린 가벼운 사본 (소리 포함).
-    이음매 처리 화면과 프레임이 똑같아 처리 구간 앞뒤에서 튀지 않는다."""
+    컷 연결 처리 화면과 프레임이 똑같아 처리 구간 앞뒤에서 튀지 않는다."""
     from nfc import cadence, io as nio
     src = cadence.Retimed(nio.FrameSource(path), cadence_of(path))
     src.method = "opencv"
@@ -602,7 +602,7 @@ def _sources(pairs):
 
 
 def clip_sharp(ff, path, t0, dur, n=4):
-    """확인표용 가벼운 선명도 재료: 클립에 보이는 구간에서 고르게 n장 (한 번에 풀기) → regionmatch.sharp_stats."""
+    """컷 체크리스트용 가벼운 선명도 재료: 클립에 보이는 구간에서 고르게 n장 (한 번에 풀기) → regionmatch.sharp_stats."""
     from nfc import regionmatch
     from .prep import NOWIN
     dur = max(dur, 0.2)
@@ -622,7 +622,7 @@ def clip_sharp(ff, path, t0, dur, n=4):
 
 
 class _FxView:
-    """클립에 이미 걸린 효과(크기·위치 고정, 이음매 색감 등)를 입힌 모습으로 읽는다 — 보이는 그대로 견주게."""
+    """클립에 이미 걸린 효과(크기·위치 고정, 컷 연결 색감 등)를 입힌 모습으로 읽는다 — 보이는 그대로 견주게."""
 
     def __init__(self, src, fn):
         self.src, self.fn, self.n = src, fn, src.n
@@ -661,7 +661,7 @@ def color_match(ref_path, ref_rng, tgt_path, tgt_rng, cancel=None, ref_fx=None, 
 # ── 방법 고르기 ───────────────────────────────────────────
 
 def methods(sj, result, method="opencv"):
-    """이음매를 잇는 방법들 (추천 순서). 각 항목: key, pick(후보 번호), opts, why."""
+    """컷 연결을 잇는 방법들 (추천 순서). 각 항목: key, pick(후보 번호), opts, why."""
     cands, kind = result["cands"], result.get("kind") or {}
     raw = sj._raw
     first = {}
@@ -730,7 +730,7 @@ def variants(result, top=2):
                         "label": "바로 붙이기 · 이어진 시점", "where": f"앞 끝 {c['cut_a_sec']}초·뒤 앞 {c['cut_b_sec']}초 자름"})
     for i, c in enumerate(cands):
         if c["kind"] == "overlap" and result.get("keep_still"):
-            continue                     # 확인표에서 정지 구간을 '그대로'로 골랐으면 멈춘 부분을 겹쳐 줄이지 않는다
+            continue                     # 컷 체크리스트에서 정지 구간을 '그대로'로 골랐으면 멈춘 부분을 겹쳐 줄이지 않는다
         if c["kind"] == "overlap":
             out.append({"key": "overlap", "pick": i, "opts": {}, "rank": 0, "label": VARIANT_NAMES["overlap"],
                         "where": f"{c.get('lmax_sec', 0)}초 겹침"})

@@ -131,7 +131,7 @@ check(e2["b_in"] - e1["b_in"] == cut_b and e1["end"] - e2["end"] == cut_b, f"뒤
 check(e2["grade_b"] == (e1["grade_b"] or 0) + cut_b, "색감 맞춤이 보이는 첫 프레임부터 시작")
 
 d = api.seam_detail(s.left, s.right)["seam"]
-check(set((d.get("still") or {}).get("done", {})) == {"a", "b"}, "이음매 패널에 줄인 것이 보임")
+check(set((d.get("still") or {}).get("done", {})) == {"a", "b"}, "컷 연결 패널에 줄인 것이 보임")
 n = len(events)
 r = api.seam_still(s.left, s.right, "a", "undo")
 wait(lambda: any(e.get("type") == "toast" and "되돌" in e.get("text", "") for e in events[n:]), 120, "앞 끝 되돌리기")

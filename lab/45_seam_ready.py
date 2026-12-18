@@ -1,4 +1,4 @@
-"""1단계 시험: 이음매 처리가 타임라인에 들어가는 순간 재생에 필요한 파일이 이미 다 있는지
+"""1단계 시험: 컷 연결 처리가 타임라인에 들어가는 순간 재생에 필요한 파일이 이미 다 있는지
 (덜 된 화면이 재생되는 때가 한 번도 없는지) 계속 지켜본다. 방법을 바꿀 때도 같은지 본다.
 
 python3 lab/45_seam_ready.py A.mp4 B.mp4
@@ -26,7 +26,7 @@ for i, p in enumerate(sys.argv[1:3]):
 
 
 def missing():
-    """지금 타임라인을 틀 때 이음매 자리에 필요한데 없는 파일 이름들."""
+    """지금 타임라인을 틀 때 컷 연결 자리에 필요한데 없는 파일 이름들."""
     p = api._ed.project
     tl, by = p.timeline, p.media_by_id()
     sigs = {m.id: m.sig for m in p.media}
@@ -98,7 +98,7 @@ stop.set()
 api._close()
 log = open(os.path.join(api._data, "editor.log"), encoding="utf-8").read().splitlines()
 for line in log:
-    if "이음매" in line and ("준비 끝" in line or "적용 " in line or "완성" in line):
+    if "컷 연결" in line and ("준비 끝" in line or "적용 " in line or "완성" in line):
         print("  기록:", line.split(" INFO ")[-1][:150])
 print("덜 된 화면이 타임라인에 들어가 있던 순간:", seen_bad[:5] or "한 번도 없음")
 if seen_bad:

@@ -72,8 +72,8 @@ class Api:
         self.media_rev = 0
         self._thumbs = {}
         self._frames, self._imgs = {}, {}
-        self._zone_prev = {}                 # 이음매 id → (자리, 처리 화면 열쇠): 다시 만드는 동안 전 화면을 튼다
-        self._bypass = False                 # 처리 전 비교 (이음매 처리·색감 맞춤을 잠시 끔)
+        self._zone_prev = {}                 # 컷 연결 id → (자리, 처리 화면 열쇠): 다시 만드는 동안 전 화면을 튼다
+        self._bypass = False                 # 처리 전 비교 (컷 연결 처리·색감 맞춤을 잠시 끔)
         self._base_segs = []                 # 정지 화면용: 시간별 밑 영상 파일
         self._auto_rev = 0
         self._reload_timer = None
@@ -617,8 +617,8 @@ class Api:
             self._queue_prep(p)
             try:
                 self._seams.scan(p)
-            except Exception:      # noqa: BLE001  이음매 일로 재생이 막히지 않게
-                self._log.exception("이음매 작업 넣기 실패")
+            except Exception:      # noqa: BLE001  컷 연결 일로 재생이 막히지 않게
+                self._log.exception("컷 연결 작업 넣기 실패")
             root = self._cache
             images = frozenset(m.id for m in p.media if m.kind == "image")
             segs = resolve.video_segments(tl, sigs, cached=lambda k: os.path.exists(prep.render_path(root, k)),
@@ -782,7 +782,7 @@ class Api:
             if m.id not in used or not os.path.exists(m.path):
                 continue
             if prep.needs_proxy(m) and not os.path.exists(prep.proxy_path(root, m)):
-                conf = prep.needs_conform(m)     # 24fps로 정리하는 사본은 이음매 화면과 짝이라 이음매 줄에서 먼저
+                conf = prep.needs_conform(m)     # 24fps로 정리하는 사본은 컷 연결 화면과 짝이라 컷 연결 줄에서 먼저
                 self._q.add("proxy", lambda ctx, m=m: prep.make_proxy(root, m, ctx), lane="seam" if conf else "heavy",
                             prio=8 if conf else 5,
                             key=prep.proxy_path(root, m), label=os.path.basename(m.path))
@@ -833,11 +833,11 @@ class Api:
                 try:
                     self._seams.on_done(job)
                 except Exception:      # noqa: BLE001
-                    self._log.exception("이음매 적용 중 문제")
-                    self._seams.busy = None          # 다음 이음매가 막히지 않게
+                    self._log.exception("컷 연결 적용 중 문제")
+                    self._seams.busy = None          # 다음 컷 연결이 막히지 않게
                     self._seams.note.clear()
             elif what in ("error", "cancel"):
-                self._log.warning("이음매 작업 %s %s: %s", what, job.kind, job.error)
+                self._log.warning("컷 연결 작업 %s %s: %s", what, job.kind, job.error)
                 if job.kind in ("seamzone", "fxr") and what == "error":
                     self._seams.fails[job.key] = self._seams.fails.get(job.key, 0) + 1
                     self._notify({"type": "error", "text": f"{job.label}을(를) 만들지 못했습니다. 기록 폴더의 editor.log를 봐 주세요."})
@@ -872,7 +872,7 @@ class Api:
         sm = sum(j.kind in ("seam", "seamapply", "seamprep", "seamzone", "fxr", "colormatch") for j in pend)
         parts = []
         if sm:
-            parts.append(f"이음매 처리 중 ({sm}개)")
+            parts.append(f"컷 연결 처리 중 ({sm}개)")
         if tr:
             parts.append(f"전환·이미지 준비 중 ({tr}개)")
         if proxy:
@@ -963,7 +963,7 @@ class Api:
             self._frames[key] = mediamod.frame_jpeg(path, at, width)
         return {"src": self._frames[key], "t": t}
 
-    # ── 이음매 처리 ──────────────────────────────────────
+    # ── 컷 연결 처리 ──────────────────────────────────────
     def _changed_async(self):
         """작업 일꾼이 편집을 바꿨을 때: 재생 목록과 화면을 새로."""
         self._schedule_reload(0)
@@ -974,11 +974,11 @@ class Api:
         return {"seam": self._seams.detail(left, right, run=bool(run))}
 
     def seam_table(self, all=False):
-        """작업 전 확인표 (이음매 처리가 아직 없는 자리들). all: 이미 작업한 자리도 (확인표 다시 열기)."""
+        """작업 전 컷 체크리스트 (컷 연결 처리가 아직 없는 자리들). all: 이미 작업한 자리도 (컷 체크리스트 다시 열기)."""
         return self._seams.table(bool(all))
 
     def seam_confirm(self, rows):
-        """확인표에서 고른 대로 작업한다. rows: [{left, right, kind: cont|shot|trans, color: bool, still: {a: cut|keep, b: ..}}]"""
+        """컷 체크리스트에서 고른 대로 작업한다. rows: [{left, right, kind: cont|shot|trans, color: bool, still: {a: cut|keep, b: ..}}]"""
         if not isinstance(rows, list):
             return {"error": "알 수 없는 요청입니다"}
         r = self._seams.confirm(rows)
@@ -1001,7 +1001,7 @@ class Api:
 
     @safe
     def seam_label(self, left, right, answer):
-        """지금 이음매 느낌 기록: answer = good(자연스러움) · bad(어색함)."""
+        """지금 컷 연결 느낌 기록: answer = good(자연스러움) · bad(어색함)."""
         return {"ok": True, **self._seams.label(left, right, answer)}
 
     @safe
@@ -1012,7 +1012,7 @@ class Api:
 
     @safe
     def set_bypass(self, on):
-        """처리 전 비교: 켜면 이음매 처리·색감 맞춤 없이 틀고 보여 준다."""
+        """처리 전 비교: 켜면 컷 연결 처리·색감 맞춤 없이 틀고 보여 준다."""
         self._bypass = bool(on)
         self._frames.clear()
         return self._changed()
@@ -1031,8 +1031,8 @@ class Api:
         if any(x.id == _ops.SEAM_GRADE and x.on for x in c.fx):
             s = next((x for x in tl.seams if x.right == c.id and x.kind == "nfc"), None)
             if s and (s.pre or s.post):
-                raise ValueError("이어짐 이음매에서 색을 맞춘 클립입니다 (이음매 처리 화면과 이어져 있어 따로 바꿀 수 없음). "
-                                 "확인표에서 그 이음매의 색 맞춤을 끄고 다시 해 주세요")
+                raise ValueError("이어짐 컷 연결에서 색을 맞춘 클립입니다 (컷 연결 처리 화면과 이어져 있어 따로 바꿀 수 없음). "
+                                 "컷 체크리스트에서 그 컷 연결의 색 맞춤을 끄고 다시 해 주세요")
         tp, rp = by[c.media].path, by[r.media].path
         cr, rr = [c.src_in, c.src_in + c.dur], [r.src_in, r.src_in + r.dur]
         rname = os.path.basename(rp)
@@ -1061,7 +1061,7 @@ class Api:
                                                                     "src": {"ref": r.media, "rr": rr, "tr": cr}}))
             i = res["info"]
             self._log.info("색감만 맞추기 %s ← 기준 %s: %s%s", os.path.basename(tp), rname, sw._clean(i),
-                           f" (이음매 색 맞춤 {len(drop)}개를 대신함)" if drop else "")
+                           f" (컷 연결 색 맞춤 {len(drop)}개를 대신함)" if drop else "")
             de = f" · 색 차이 {i.get('de_before')} → {i.get('de_after')}" if i.get("de_before") is not None else ""
             shp = i.get("sharp") or {}
             sh = f" · 선명도 맞춤 {shp.get('by', '')} 잔결 {round(1 + (shp.get('gain') or 0), 1)}배" if (shp.get("gain") or 0) > 0.05 else " · 선명도는 차이가 거의 없어 그대로"
