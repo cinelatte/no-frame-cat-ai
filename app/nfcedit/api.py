@@ -26,6 +26,7 @@ from . import prep
 from .player import NullViewer
 from .seams import SeamDesk
 from .sound import SoundDesk
+from .tasks import Tasks
 
 AUTOSAVE_SEC = 60
 
@@ -88,6 +89,7 @@ class Api:
         self._after = {}                     # 작업 열쇠 → 끝나면 부를 함수
         self._seams = SeamDesk(self)
         self._sound = SoundDesk(self)
+        self._tasks = Tasks(self)
         threading.Thread(target=self._autosave_loop, daemon=True).start()
         threading.Thread(target=self._prepare_black, daemon=True).start()
         threading.Thread(target=self._setup_cache, daemon=True).start()
@@ -835,6 +837,7 @@ class Api:
         return src
 
     def _job_event(self, job, what):
+        self._tasks.on_job(job, what)
         if job.key in self._after and what in ("done", "error", "cancel"):
             fn = self._after.pop(job.key)
             if what == "done":
@@ -886,6 +889,7 @@ class Api:
                 self._schedule_reload(0.6, bg=True)
         if what in ("add", "done", "error", "cancel"):
             self._push_jobs()
+            self._tasks.push(force=what != "add")
 
     def _push_jobs(self):
         pend = self._q.pending()
@@ -933,6 +937,19 @@ class Api:
             raise ValueError("부품을 둘 폴더를 골라 주세요")
         self._sound.start_parts(root)
         return {"parts": self._sound.parts_view()}
+
+    @safe
+    def tasks(self):
+        return {"tasks": self._tasks.view()}
+
+    @safe
+    def cancel_task(self, tid):
+        """진행 카드의 멈추기: 부품 받기 · 배경음악 없애기."""
+        if tid == "parts":
+            self._sound.cancel_parts()
+        elif tid == "bgm":
+            self._sound.cancel_bgm()
+        return {}
 
     @safe
     def cancel_parts(self):

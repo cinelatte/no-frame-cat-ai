@@ -23,7 +23,7 @@ import zipfile
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FOLDER = "NoFrameCat_parts"
-CHUNK = 1 << 20
+CHUNK = 1 << 20 if not os.environ.get("NFC_PARTS_TEST_DELAY") else 1 << 18
 SKIP = {"python", "ffmpeg", "wheel:numpy", "wheel:pywebview", "wheel:bottle", "wheel:pythonnet", "wheel:clr_loader",
         "wheel:cffi", "wheel:pycparser"}
 UA = "NoFrameCat-parts/1"
@@ -184,6 +184,8 @@ def _download(i, dest, progress, cancelled, base, total, tries=6):
                             break
                         f.write(b)
                         done += len(b)
+                        if os.environ.get("NFC_PARTS_TEST_DELAY"):          # 시험: 천천히 받기
+                            time.sleep(float(os.environ["NFC_PARTS_TEST_DELAY"]))
                         if time.time() - last > 0.5:
                             last = time.time()
                             rate = (done - have) / max(1e-3, last - t0)

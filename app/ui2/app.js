@@ -1248,6 +1248,7 @@ window.nfc = {
     else if (e.type === "waves") loadWaves();
     else if (e.type === "sound") onSound(e.sound);
     else if (e.type === "parts") onParts(e.parts);
+    else if (e.type === "tasks") onTasks(e.tasks);
     else if (e.type === "canvas_click") canvasClick(e);
     else if (e.type === "comp") { S.compPending = e.pending || []; if (!S.playing) updateStage(); }
     else if (e.type === "jobs") { $("jobs").textContent = e.text || ""; S.jobsBusy = !!e.busy; setLogo(); }
@@ -1968,7 +1969,9 @@ async function start() {
   mountLogo(); renderTop(); renderTrPane();
   loadWaves();
   zoomTo(S.pps, 0);
-  setTimeout(() => { const pt = S.v && S.v.parts; if (pt && !pt.ok && pt.state !== "busy" && pt.missing > 0) partsAsk(); }, 900);
+  initTasks();
+  if (!/[?&]noparts\b/.test(location.search))           // 시험 주소(?dev&noparts)에서는 묻지 않음
+    setTimeout(() => { const pt = S.v && S.v.parts; if (pt && !pt.ok && pt.state !== "busy" && pt.missing > 0) partsAsk(); }, 900);
   if (DEV) {
     const es = new EventSource("/events");
     es.onmessage = m => window.nfc.onEvent(JSON.parse(m.data));
@@ -2026,8 +2029,7 @@ function onParts(pt) {
   if (!S.v || !pt) return;
   const was = (S.v.parts || {}).state;
   S.v.parts = pt;
-  if (pt.state === "busy") $("jobs").textContent = `부품 받는 중 ${Math.round((pt.f || 0) * 100)}%`;
-  if (pt.state === "done" && was === "busy") { $("jobs").textContent = ""; toast("배경음악 없애기 부품을 다 받았습니다. 이제 배경음악 없애기를 쓸 수 있습니다", { long: true }); }
+  if (pt.state === "done" && was === "busy") { toast("배경음악 없애기 부품을 다 받았습니다. 이제 배경음악 없애기를 쓸 수 있습니다", { long: true }); }
   if (pt.state === "error" && was !== "error") toast(pt.msg || "부품을 받지 못했습니다", { err: true, buttons: [{ label: "다시 받기", fn: partsAsk }] });
   if ($("sndBox")) renderInspector();
 }
@@ -2229,6 +2231,73 @@ function trackRangeInspector(body) {
     <button data-cmd="clear_marks"><kbd>Esc</kbd>구간 풀기</button></div>
     <div class="note">이 소리 트랙에만 걸리는 구간입니다. '비슷한 배경 소리로 채우기'는 같은 소리 안에서 앞뒤와 가장 비슷한 배경 소리를 찾아 덮습니다 (Seedance 영상 첫머리 '딩' 소리 같은 것).</div>`;
 }
+// ── 기다리는 작업 알림: 노캣 말풍선(영어, 모든 작업, 3초마다 차례로) · 오른쪽 아래 진행 카드(큰 작업만) ─────────
+// 말풍선을 누르면 사라지고 카드가 열린다. 다시 보려면 노캣 로고를 누른다. 카드는 오른쪽 속성 칸 아래쪽이라 영상을 가리지 않는다.
+function initTasks() {
+  if ($("bubble")) return;
+  const b = document.createElement("div"); b.id = "bubble"; b.hidden = true; b.title = "누르면 사라집니다 (다시 보려면 노캣 로고를 누르세요)";
+  const c = document.createElement("div"); c.id = "tcard"; c.hidden = true;
+  document.body.append(b, c);
+  b.addEventListener("click", () => { S.bubOff = true; S.cardOff = false; b.hidden = true; renderTasks(); });
+  c.addEventListener("click", e => {
+    const x = e.target.closest("[data-tc]"); if (!x) return;
+    if (x.dataset.tc === "close") { S.cardOff = true; S.cardSeen = new Set((S.tasks || []).filter(t => t.big).map(t => t.id)); renderTasks(); }
+    else api.cancel_task(x.dataset.tc);
+  });
+  $("logo").addEventListener("click", e => {            // 숨긴 말풍선 다시 보기 (작업이 있을 때만, 노캣 멈춤은 그대로)
+    if (S.bubOff && (S.tasks || []).length) { e.stopImmediatePropagation(); e.preventDefault(); S.bubOff = false; S.bubI = 0; renderTasks(); }
+  }, true);
+  window.addEventListener("resize", placeBubble);
+  S.tasks = []; S.bubI = 0;
+  setInterval(() => { if ((S.tasks || []).length > 1) { S.bubI++; renderBubble(); } }, 3000);
+  api.tasks().then(r => { if (r && r.ok) onTasks(r.tasks); });
+}
+function placeBubble() {
+  const b = $("bubble"), l = $("logo"); if (!b || !l) return;
+  const r = l.getBoundingClientRect();
+  b.style.left = Math.round(r.left + 4) + "px"; b.style.top = Math.round(r.bottom + 9) + "px";
+}
+function onTasks(list) {
+  const was = S.tasks || [];
+  S.tasks = list || [];
+  if (was.length && !S.tasks.length) {                    // 다 끝남
+    clearTimeout(S.doneTimer);
+    S.doneUntil = Date.now() + 2000;
+    S.doneTimer = setTimeout(() => { S.doneUntil = 0; renderTasks(); }, 2000);
+  } else if (S.tasks.length) S.doneUntil = 0;
+  const big = S.tasks.filter(t => t.big).map(t => t.id);
+  if (S.cardOff && big.some(id => !(S.cardSeen || new Set()).has(id))) S.cardOff = false;     // 닫은 뒤 새 큰 작업이 오면 다시
+  renderTasks();
+}
+function bubbleSeq() {
+  const t = S.tasks || [];
+  return t.length > 1 ? [{ bubble: `<b>${t.length}</b> tasks running`, raw: true }, ...t] : t;
+}
+function renderBubble() {
+  const b = $("bubble"); if (!b) return;
+  const done = S.doneUntil && Date.now() < S.doneUntil;
+  const seq = bubbleSeq();
+  if (S.bubOff || (!seq.length && !done) || S.modal) { b.hidden = true; return; }
+  const t = done ? { bubble: "Done!" } : seq[S.bubI % seq.length];
+  b.innerHTML = t.raw ? t.bubble : esc(t.bubble).replace(/(\d+%|\d+\/\d+|\(\d+ left\)|\(\+\d+\))/, "<b>$1</b>");
+  b.classList.toggle("done", !!done);
+  b.hidden = false; placeBubble();
+}
+function renderCard() {
+  const c = $("tcard"); if (!c) return;
+  const big = (S.tasks || []).filter(t => t.big);
+  if (!big.length) {
+    if (c.dataset.live === "1" && S.doneUntil) { c.querySelector(".tct").textContent = "끝났습니다"; const bar = c.querySelector(".bar i"); if (bar) bar.style.width = "100%"; c.dataset.live = "0"; }
+    else if (!S.doneUntil) { c.hidden = true; c.dataset.live = "0"; }
+    return;
+  }
+  if (S.cardOff) { c.hidden = true; return; }
+  const t = big[0], more = big.length > 1 ? ` · 다른 작업 ${big.length - 1}개` : "";
+  c.innerHTML = `<div class="tch"><span class="tct">${esc(t.title)}</span><span>${t.stop ? `<button data-tc="${t.stop}" title="멈추기">${ICON("pause")}</button>` : ""}<button data-tc="close" title="닫기">✕</button></span></div>
+    <div class="bar"><i style="width:${Math.round((t.f || 0) * 100)}%"></i></div><div class="tcd">${esc((t.detail || "") + more) || "&nbsp;"}</div>`;
+  c.dataset.live = "1"; c.hidden = false;
+}
+function renderTasks() { renderBubble(); renderCard(); }
 window.__nfcState = S;
-window.__nfcTest = { canvasClick, setNobgm, nobgmDefault, partsAsk };
+window.__nfcTest = { canvasClick, setNobgm, nobgmDefault, partsAsk, onTasks };
 })();

@@ -44,6 +44,7 @@ class SoundDesk:
         self._worker = None
         self._wlock = threading.Lock()
         self._sent = 0.0
+        self._stopped = set()    # 진행 카드에서 멈춘 결과 열쇠
         self.parts = {"state": "none", "f": 0.0, "msg": ""}      # 부품 받기: none | busy | done | error
         self._pjob = None
 
@@ -127,6 +128,7 @@ class SoundDesk:
             return
         self._psent = now
         self.api._notify({"type": "parts", "parts": self.parts_view()})
+        self.api._tasks.push(force=force)
 
     def _get_worker(self):
         with self._wlock:
@@ -174,17 +176,20 @@ class SoundDesk:
                 self.st[key] = {"state": "need", "f": 0.0, "msg": "배경음악 없애기 부품을 받으면 시작합니다"}
                 self._push(force=True)
                 continue
-            self.st[key] = {"state": "wait", "f": 0.0, "msg": "기다리는 중"}
+            self.st[key] = {"state": "wait", "f": 0.0, "msg": "기다리는 중", "bgm": bool(sp.get("bgm")), "name": os.path.basename(m.path)}
             self.api._q.add("sound", lambda ctx, m=m, sp=sp, key=key: self._run(ctx, m, sp, key), lane="sound",
                             prio=7 if sp.get("bgm") else 9, key="sound:" + key, label=os.path.basename(m.path))
 
     def _run(self, ctx, m, sp, key):
-        self.st[key] = {"state": "busy", "f": 0.0, "msg": "준비 중"}
+        meta = {"bgm": bool(sp.get("bgm")), "name": os.path.basename(m.path)}
+        self.st[key] = dict(meta, state="busy", f=0.0, msg="준비 중")
         self._push(force=True)
         t0 = time.time()
 
         def prog(f, msg):
-            self.st[key] = {"state": "busy", "f": round(f, 3), "msg": msg}
+            if key in self._stopped:
+                return
+            self.st[key] = dict(meta, state="busy", f=round(f, 3), msg=msg)
             self._push()
         try:
             w = self._get_worker() if sp.get("bgm") else None
@@ -200,13 +205,27 @@ class SoundDesk:
             self._push(force=True)
             raise
         if out is None:
-            self.st.pop(key, None)
+            if key in self._stopped:
+                self._stopped.discard(key)
+                self.st[key] = dict(meta, state="error", f=0.0, msg="멈췄습니다. 오른쪽 클릭 → '다시 해 보기'로 이어서 합니다.")
+            else:
+                self.st.pop(key, None)
             self._push(force=True)
             return None
         self.st[key] = {"state": "done", "f": 1.0, "msg": ""}
         self.api._log.info("소리 손질 %s %s %.1f초", os.path.basename(m.path), json.dumps(sp, ensure_ascii=False), time.time() - t0)
         self._push(force=True)
         return out
+
+    def cancel_bgm(self):
+        """배경음악 없애기를 멈춘다 (기다리던 것까지). 효과는 그대로 남고, 다음에 다시 넣을 때 이어서 한다."""
+        for k, v in list(self.st.items()):
+            if v.get("bgm") and v["state"] in ("busy", "wait"):
+                if v["state"] == "busy":
+                    self._stopped.add(k)
+                self.api._q.cancel(key="sound:" + k)
+                self.st[k] = dict(v, state="error", f=0.0, msg="멈췄습니다. 오른쪽 클릭 → '다시 해 보기'로 이어서 합니다.")
+        self._push(force=True)
 
     def retry(self, tl, by, clip_id):
         w = self.wanted(tl, by).get(clip_id)
@@ -230,6 +249,7 @@ class SoundDesk:
         self._sent = now
         p = self.api._ed.project
         self.api._notify({"type": "sound", "sound": self.view(p.timeline, p.media_by_id())})
+        self.api._tasks.push(force=force)
 
     def waves(self, tl, by):
         out = {}

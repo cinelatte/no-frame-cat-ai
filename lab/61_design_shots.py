@@ -6,7 +6,7 @@ OUT = sys.argv[1]; os.makedirs(OUT, exist_ok=True)
 with sync_playwright() as p:
     b = p.chromium.launch(); page = b.new_page(viewport={"width": 1600, "height": 900}, device_scale_factor=1)
     errors = []; page.on("pageerror", lambda e: errors.append(str(e)))
-    page.goto("http://127.0.0.1:8773/ui2/index.html?dev"); page.wait_for_function("window.__nfcState && window.__nfcState.v")
+    page.goto("http://127.0.0.1:8773/ui2/index.html?dev&noparts"); page.wait_for_function("window.__nfcState && window.__nfcState.v")
     FR = "data:image/jpeg;base64," + base64.b64encode(open("/tmp/mock_frame.jpg", "rb").read()).decode()
     def frame():   # 시험 서버에는 재생기가 없어 가운데 화면에 정지 화면을 깔아 둔다 (시안 보기용)
         page.evaluate("u => { const v = document.getElementById('vbox'); v.style.background = `#000 url(${u}) center/contain no-repeat`; const w = document.getElementById('welcome'); if (w) w.style.display = 'none'; }", FR)

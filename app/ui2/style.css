@@ -630,3 +630,21 @@ input[type=checkbox] { accent-color: var(--accent); }
 .note.err { border-color: #b3261e; }
 #sndBox .btnRow button.wide { flex: 1.9; }
 .partsPath { display: flex; align-items: center; gap: 8px; margin: 6px 0; padding: 6px 8px; background: rgba(0,0,0,.3); border-radius: 5px; } .partsPath .mono { flex: 1; word-break: break-all; }
+
+/* 기다리는 작업 알림: 노캣 말풍선 · 진행 카드 */
+@keyframes bubBob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2px); } }
+#bubble { position: fixed; z-index: 70; background: #f2f2f2; color: #1b1c1f; border-radius: 10px; padding: 5px 10px; font-size: 12px; line-height: 16px;
+  white-space: nowrap; cursor: pointer; animation: bubBob 1.6s ease-in-out infinite; box-shadow: 0 2px 8px rgba(0,0,0,.35); }
+#bubble:before { content: ""; position: absolute; left: 14px; top: -6px; border: 6px solid transparent; border-bottom-color: #f2f2f2; border-top: 0; }
+#bubble b { color: #e5484d; font-weight: 600; }
+#bubble.done { background: #e5484d; color: #fff; } #bubble.done:before { border-bottom-color: #e5484d; }
+#tcard { position: fixed; z-index: 70; right: 12px; bottom: 44px; width: 236px; background: #2a2c31; border: 1px solid #4a4c52; border-radius: 8px;
+  padding: 8px 10px; font-size: 12px; color: #d9dadd; box-shadow: 0 4px 14px rgba(0,0,0,.4); }
+#tcard .tch { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+#tcard .tct { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tcard .tch button { width: 20px; height: 20px; padding: 0; border: 0; background: transparent; color: #b8bac0; font-size: 11px; display: inline-flex; align-items: center; justify-content: center; }
+#tcard .tch button:hover { color: #fff; background: rgba(255,255,255,.08); border-radius: 4px; }
+#tcard .tch button svg { width: 12px; height: 12px; }
+#tcard .bar { height: 4px; background: #3a3c42; border-radius: 2px; overflow: hidden; margin: 6px 0 4px; }
+#tcard .bar i { display: block; height: 4px; background: #e5484d; transition: width .3s; }
+#tcard .tcd { color: #8b8e95; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
