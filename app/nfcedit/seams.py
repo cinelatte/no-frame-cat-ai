@@ -13,6 +13,7 @@ import threading
 import time
 
 from nfcore import ops, resolve
+from nfcore.model import Fx
 from nfcore.resolve import cache_key
 from nfcore.time import TPS
 
@@ -44,6 +45,9 @@ class SeamDesk:
         self.errors = {}         # (left, right) → 분석하지 못한 까닭
         self.fail_note = {}      # (left, right) → 자동으로 적용하지 않은 까닭과 방법
         self.kinds = {}          # 가벼운 분석 열쇠 → 판단 (seamkind.survey)
+        self.sharps = {}         # 클립(소재·보이는 구간) 열쇠 → 선명도 재료 (regionmatch.sharp_stats)
+        self.sharp_req = {}      # 확인표에서 '이어짐 + 선명도 맞춤'을 고른 자리 → True (붙인 뒤 선명도 맞춤)
+        self.sharp_wait = set()  # 선명도 맞춤을 계산 중인 자리
         self.kind_wait = set()
         self.go = {}             # 확인표에서 '이어짐'으로 확인한 자리 (left, right) → {"color": bool}
         self.after = {}          # 적용한 뒤 할 정지 구간 처리 (left, right) → [(side, act)]
@@ -220,10 +224,43 @@ class SeamDesk:
             self.kind_wait.add(key)
             ae, bs = (a.src_in + a.dur) / TPS, b.src_in / TPS
 
-            def run(ctx, pa=ma.path, pb=mb.path, ae=ae, bs=bs, key=key, pair=(a.id, b.id)):
+            ca = (ma.path, ma.sig, a.src_in, a.dur)
+            cb = (mb.path, mb.sig, b.src_in, b.dur)
+
+            def run(ctx, pa=ma.path, pb=mb.path, ae=ae, bs=bs, key=key, pair=(a.id, b.id), ca=ca, cb=cb):
                 from .media import tools
-                return {"key": key, "pair": pair, "kind": seamkind.survey(tools()[0], pa, ae, pb, bs)}
+                ff = tools()[0]
+                kind = seamkind.survey(ff, pa, ae, pb, bs)
+                try:                       # 선명도 비교 (확인표 '선명도 맞춤' 칸) — 못 재도 판단은 그대로
+                    from nfc import regionmatch
+                    kind["sharp"] = regionmatch.sharp_gain(self._clip_sharp(ff, *ca), self._clip_sharp(ff, *cb))
+                except Exception as e:      # noqa: BLE001
+                    self.api._log.warning("선명도 비교 못 함 %s: %s", pair, e)
+                return {"key": key, "pair": pair, "kind": kind}
             self.api._q.add("seamkind", run, lane="light", prio=6, key="kind-" + key, label="이음매 판단")
+
+    def _clip_sharp(self, ff, path, sig, src_in, dur):
+        """클립(보이는 구간) 하나의 선명도 재료 — 이웃한 두 이음매가 같이 쓰므로 한 번만 재서 둔다."""
+        key = cache_key("seamSh", 1, sig, src_in, dur)
+        if key in self.sharps:
+            return self.sharps[key]
+        fp = os.path.join(self.root, "seam", "sharp-" + key + ".json")
+        try:
+            with open(fp, encoding="utf-8") as f:
+                self.sharps[key] = json.load(f)
+                return self.sharps[key]
+        except (OSError, ValueError):
+            pass
+        st = sw._clean(sw.clip_sharp(ff, path, src_in / TPS, dur / TPS))
+        self.sharps[key] = st
+        try:
+            os.makedirs(os.path.dirname(fp), exist_ok=True)
+            with open(fp + ".part", "w", encoding="utf-8") as f:
+                json.dump(st, f)
+            os.replace(fp + ".part", fp)
+        except OSError:
+            pass
+        return st
 
     def _on_kind(self, job):
         r = job.result
@@ -236,8 +273,10 @@ class SeamDesk:
             os.replace(self._kind_path(r["key"]) + ".part", self._kind_path(r["key"]))
         except OSError:
             pass
-        self.api._log.info("이음매 판단 %s: %s%s (차이 %s, 밝기 %s)", r["pair"], r["kind"]["kind"],
-                           " 애매" if r["kind"].get("amb") else "", r["kind"].get("match"), r["kind"].get("lum"))
+        shp = r["kind"].get("sharp") or {}
+        self.api._log.info("이음매 판단 %s: %s%s (차이 %s, 밝기 %s, 선명도 %s %s)", r["pair"], r["kind"]["kind"],
+                           " 애매" if r["kind"].get("amb") else "", r["kind"].get("match"), r["kind"].get("lum"),
+                           shp.get("by", "-"), shp.get("gain", "-"))
         self.api._notify({"type": "seams"})
         self._maybe_table()
 
@@ -283,8 +322,11 @@ class SeamDesk:
         pair = (a.id, b.id)
         m = s.p.get("method", "")
         ch = self.choices.get(pair)
+        mfx = next((x for x in b.fx if x.id == ops.SEAM_MATCH and x.on), None)
+        sharp = bool(mfx and (mfx.p.get("sharp") or 0) > 0)
         if ch:
             kind, color, still = ch["kind"], ch["color"], {sd: dict(v) for sd, v in ch["still"].items()}
+            sharp = ch.get("sharp", sharp)
         else:
             kind = s.p.get("tkind") or ("cont" if s.p.get("by") != "table" else
                                         ((k or {}).get("kind") if (k or {}).get("kind") in ("shot", "trans") else "shot"))
@@ -295,12 +337,16 @@ class SeamDesk:
         parts = [sw.METHOD_NAMES.get(m, m) + ("" if live else " (손으로 바뀜)")]
         if s.p.get("fail"):
             parts[0] = "원본대로 붙임 (방법 못 찾음)"
-        if any(x.id == ops.SEAM_GRADE and x.on for x in b.fx):
+        if any(x.id == ops.SEAM_GRADE and x.on for x in b.fx) or (mfx and (mfx.p.get("strength") or 0) > 0):
             parts.append("색 맞춤")
+        if mfx and (mfx.p.get("sharp") or 0) > 0:
+            parts.append("선명도 맞춤")
+        if any(x.id == ops.USER_MATCH and x.on for x in b.fx):
+            parts.append("색감만 맞추기(우클릭)")
         if any(x.id == ops.SEAM_FIT and x.on for x in b.fx):
             parts.append("크기·위치 고정")
         cut = [("앞 끝" if sd == "a" else "뒤 시작") + f" 정지 {v['sec']}초 줄임" for sd, v in still.items() if v.get("choice") == "cut"]
-        return kind, color, still, " · ".join(parts + cut)
+        return kind, color, still, " · ".join(parts + cut), sharp
 
     def table(self, all=False):
         """확인표: 자리마다 앱의 판단·색 차이·정지 구간과 기본 선택.
@@ -321,13 +367,15 @@ class SeamDesk:
                        "prog": prog, "amb": bool((k or {}).get("amb")), "why": (k or {}).get("why", ""),
                        "lum": (k or {}).get("lum"), "dcol": (k or {}).get("dcol"), "ready": k is not None or bool(s),
                        "done": bool(s), "busy": (a.id, b.id) in self.note or (a.id, b.id) in self.go}
+                si = (k or {}).get("sharp")
+                row["sharp_info"] = si
                 if s:
-                    kind, color, still, state = self._row_now(tl, by, a, b, s, k)
-                    row.update(kind=kind, color=color, still=still, state=state)
+                    kind, color, still, state, sharp = self._row_now(tl, by, a, b, s, k)
+                    row.update(kind=kind, color=color, still=still, state=state, sharp=sharp)
                 else:
                     still = self._still_row(tl, by, a, b)
                     row.update(kind=prog, color=prog == "cont", still={sd: dict(v, choice="keep") for sd, v in still.items()},
-                               state="")
+                               state="", sharp=bool(si and (si.get("gain") or 0) >= SHARP_ON))
                 self._rows_info[(a.id, b.id)] = row["still"]
                 rows.append(row)
         return {"rows": rows}
@@ -336,12 +384,12 @@ class SeamDesk:
         """확인표에서 고른 대로: 이어짐 → 방법 시험(무거움), 다른 숏·전환 → 그냥 붙이기(색 맞춤을 고르면 하드컷 색감만).
         이미 작업한 자리(redo)는 처리를 걷어 내고 새로 고른 대로 다시. 이번 확인표에서 이어지는 작업은 되돌리기 한 번에 풀린다."""
         api = self.api
-        n = {"cont": 0, "plain": 0, "hard": 0, "still": 0, "redo": 0, "override": 0}
+        n = {"cont": 0, "plain": 0, "hard": 0, "still": 0, "redo": 0, "override": 0, "sharp": 0}
         self._flow_n += 1
         mk = f"seamtable-{self._flow_n}"
         for row in rows:
             pair = (row["left"], row["right"])
-            kind, color = row.get("kind"), bool(row.get("color"))
+            kind, color, sharp = row.get("kind"), bool(row.get("color")), bool(row.get("sharp"))
             with api._lock:
                 tl, by = api._ed.project.timeline, api._ed.project.media_by_id()
                 try:
@@ -378,8 +426,9 @@ class SeamDesk:
             acts = [(side, "cut" if v == "cut" else "keep") for side, v in (row.get("still") or {}).items()
                     if v in ("cut", "keep")]
             info = self._rows_info.get(pair) or {}
-            self.choices[pair] = {"kind": kind, "color": color,
+            self.choices[pair] = {"kind": kind, "color": color, "sharp": sharp,
                                   "still": {sd: dict(info.get(sd) or {}, choice=v) for sd, v in acts}}
+            n["sharp"] += int(sharp)
             self.flow[pair] = mk
             prog, amb = (k or {}).get("kind"), bool((k or {}).get("amb"))
             if kind == "cont":
@@ -388,20 +437,24 @@ class SeamDesk:
                     o["no_blend"] = True          # 앱은 확실히 다른 숏으로 봤는데 '이어짐'으로 고름: 섞는 방법은 자동으로 쓰지 않음
                     n["override"] += 1
                 self.go[pair] = o
+                if sharp:
+                    self.sharp_req[pair] = True
+                    self.sharp_wait.add(pair)
                 n["cont"] += 1
                 continue
             n["still"] += sum(1 for _, x in acts if x == "cut")
             self.after[pair] = acts
-            if color and kind == "shot":
-                self._queue_simple(pair, ranges)
-                n["hard"] += 1
+            if (color and kind == "shot") or sharp:
+                self._queue_simple(pair, ranges, color=color and kind == "shot", sharp=sharp, tkind=kind)
+                n["hard"] += int(color and kind == "shot")
+                n["plain"] += int(not (color and kind == "shot"))
             else:
                 self._plain(pair, ranges, "", tkind=kind)
                 n["plain"] += 1
         self._table_told = None          # 되돌려서 다시 확인 전이 되면 확인표를 다시 알린다
         parts = [f"다시 고른 곳 {n['redo']}곳" if n["redo"] else "", f"이어짐 {n['cont']}곳 (방법 시험 중)" if n["cont"] else "",
                  f"그냥 붙이기 {n['plain']}곳" if n["plain"] else "", f"하드컷(색감 맞춤) {n['hard']}곳" if n["hard"] else "",
-                 f"정지 줄이기 {n['still']}곳" if n["still"] else ""]
+                 f"정지 줄이기 {n['still']}곳" if n["still"] else "", f"선명도 맞춤 {n['sharp']}곳" if n["sharp"] else ""]
         txt = " · ".join(x for x in parts if x)
         api._log.info("확인표 적용: %s%s", txt or "없음", f" (판단과 다르게 이어짐 {n['override']}곳)" if n["override"] else "")
         if txt:
@@ -443,26 +496,79 @@ class SeamDesk:
                "p": p, "info": {}}
         self._apply(pair, dec, ranges, msg=msg)
 
-    def _queue_simple(self, pair, ranges):
-        """다른 숏 + 색 맞춤: 자르지 않고 색감만 (하드컷)."""
+    def _queue_simple(self, pair, ranges, color=True, sharp=False, tkind="shot"):
+        """다른 숏·전환: 자르지 않고, 고른 것만 — 색감(영역별 방식, 같은 장소면 같은 물체끼리)·선명도를 앞 클립에 맞춘다.
+        색감만 맞추기(우클릭)와 같은 계산이라 같은 결과. 색을 맞추면 하드컷(색감만), 선명도만이면 그냥 붙이기."""
         api = self.api
         with api._lock:
             tl, by = api._ed.project.timeline, api._ed.project.media_by_id()
             (_, a), (_, b) = tl.find(pair[0]), tl.find(pair[1])
-            pa, pb, afx = by[a.media].path, by[b.media].path, self._a_fx(a)
+            pa, pb, am = by[a.media].path, by[b.media].path, a.media
+            afx = self._a_fx(a)
         ar, br = ranges
 
         def run(ctx):
-            sj = sw.SeamJob(pa, ar, pb, br, a_fx=afx)
+            mp = sw.color_match(pa, ar, pb, br, _Cancel(ctx), ref_fx=afx)
+            match = {"ck": sw.save_obj(self.root, mp, "c"), "strength": 1.0 if color else 0.0, "sharp": 1.0 if sharp else 0.0,
+                     "ref": os.path.basename(pa), "info": sw._clean(mp.info), "src": {"ref": am, "rr": list(ar), "tr": list(br)}}
+            m = "hardcut" if color else "plain"
+            p = {"method": m, "orig": ar + br, "by": "table", "tkind": tkind}
+            dec = {"method": m, "a_end": ar[1], "b_start": br[0], "pre": 0, "post": 0, "grade": None, "fit": None,
+                   "match": match, "p": p, "info": {}}
+            api._log.info("확인표 색감·선명도 %s: 색 %s · 선명도 %s · %s", pair, "맞춤" if color else "그대로",
+                          "맞춤" if sharp else "그대로", sw._clean(mp.info))
+            return {"pair": pair, "dec": dec, "ranges": ranges, "auto": False}
+        api._q.add("seamsimple", run, lane="seam", prio=10, key="simple-" + "-".join(pair),
+                   label="색감 맞춤" if color else "선명도 맞춤")
+        api._push_jobs()
+
+    def _queue_sharp(self, pair):
+        """이어짐 + 선명도 맞춤: 붙인 뒤 뒤 클립의 잔결을 앞 클립만큼 (색은 이음매 처리가 맞춘 그대로).
+        처리 구간 화면에는 선명도 맞춤이 들어가지 않으므로 처리 구간이 끝난 뒤 1초 동안 서서히 켠다."""
+        api = self.api
+        with api._lock:
+            tl, by = api._ed.project.timeline, api._ed.project.media_by_id()
             try:
-                sj.analyze(cancel=_Cancel(ctx))
-                dec = self._decide(sj, {"raw": []}, {"key": "hardcut", "pick": None, "opts": {}}, ar, br)
-                dec["p"]["by"] = "table"
-                dec["p"]["tkind"] = "shot"
-                return {"pair": pair, "dec": dec, "ranges": ranges, "auto": False}
-            finally:
-                sj.close()
-        api._q.add("seamsimple", run, lane="seam", prio=10, key="simple-" + "-".join(pair), label="하드컷 색감 맞춤")
+                (_, a), (_, b) = tl.find(pair[0]), tl.find(pair[1])
+            except KeyError:
+                self.sharp_wait.discard(pair)
+                return
+            pa, pb, am = by[a.media].path, by[b.media].path, a.media
+            ar, br = _rng(a), _rng(b)
+            afx = self._a_fx(a)
+            bfx = sw.fx_chain(self.root, [x for x in b.fx if x.id not in (ops.SEAM_MATCH, ops.USER_MATCH)])
+        key = "sharp-" + "-".join(pair)
+
+        def run(ctx):
+            # 뒤 클립은 이음매 처리가 붙인 크기·위치 고정과 색감을 입힌 모습으로 잰다 (확대 보정은 잔결을 줄임)
+            mp = sw.color_match(pa, ar, pb, br, _Cancel(ctx), ref_fx=afx, tgt_fx=bfx)
+            return {"ck": sw.save_obj(self.root, mp, "c"), "info": sw._clean(mp.info)}
+
+        def done(job):
+            self.sharp_wait.discard(pair)
+            res = job.result
+            with api._lock:
+                tl = api._ed.timeline
+                try:
+                    (_, a), (_, b) = tl.find(pair[0]), tl.find(pair[1])
+                except KeyError:
+                    return
+                s = self.seam_of(tl, a, b)
+                if not s or _rng(b) != br:
+                    api._log.info("선명도 맞춤 건너뜀 (그사이 바뀜) %s", pair)
+                    return
+                f0 = int((b.src_in + (s.post or 0)) // sw.FRAME)
+                fx = Fx("color_match", ops.SEAM_MATCH, p={"ck": res["ck"], "strength": 0.0, "sharp": 1.0, "ramp": [f0, 24],
+                                                          "ref": os.path.basename(pa), "info": res["info"],
+                                                          "src": {"ref": am, "rr": list(ar), "tr": list(br)}})
+                api._ed.do("set_user_match", merge=self.flow.get(pair), clip_id=b.id, fx=fx, drop=[ops.USER_MATCH])
+            shp = res["info"].get("sharp") or {}
+            api._log.info("선명도 맞춤 %s: %s %s", pair, shp.get("by"), shp.get("gain"))
+            if not self.after.get(pair) and pair not in self.go:
+                self.flow.pop(pair, None)
+            api._changed_async()
+        api._after[key] = done
+        api._q.add("seamsharp", run, lane="seam", prio=9, key=key, label="선명도 맞춤")
         api._push_jobs()
 
     # ── 편집할 때마다 ──────────────────────────────────────
@@ -505,11 +611,30 @@ class SeamDesk:
 
     def _a_fx(self, a):
         """앞 클립에 걸린 효과(앞 이음매의 색감 맞춤 등) → 프레임 함수. 계산 파일이 없으면 다시 만든다."""
-        try:
-            return sw.fx_chain(self.root, a.fx)
-        except KeyError:
-            self._regrade(a)
-            return sw.fx_chain(self.root, a.fx)
+        for _ in range(3):              # 없어진 계산 파일마다 한 번씩 다시 만든다
+            try:
+                return sw.fx_chain(self.root, a.fx)
+            except KeyError as e:
+                if e.args and e.args[0] in (ops.SEAM_MATCH, ops.USER_MATCH):
+                    self._rematch(a, e.args[0])
+                else:
+                    self._regrade(a)
+        return sw.fx_chain(self.root, a.fx)
+
+    def _rematch(self, clip, fid):
+        """색감·선명도 맞춤 계산 파일이 없어졌을 때(캐시를 지움 등): 적어 둔 기준·구간으로 다시 계산해 같은 이름으로 둔다."""
+        import pickle
+        fx = next(x for x in clip.fx if x.id == fid)
+        src = fx.p.get("src")
+        by = self.api._ed.project.media_by_id()
+        if not src or src.get("ref") not in by or clip.media not in by:
+            raise RuntimeError("색감 맞춤을 다시 계산할 기준을 찾지 못했습니다 (다시 맞춰 주세요)")
+        mp = sw.color_match(by[src["ref"]].path, src["rr"], by[clip.media].path, src["tr"])
+        path = sw.obj_path(self.root, fx.p["ck"])
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".part", "wb") as f:
+            pickle.dump(mp, f, protocol=4)
+        os.replace(path + ".part", path)
 
     def _queue_analyze(self, tl, by, a, b, ar, br, key, auto=False, then=None, opts=None):
         """분석 (자동이면 가장 나은 방법까지 정해 둔다). opts: 확인표에서 고른 것 ({"color": bool})."""
@@ -820,7 +945,7 @@ class SeamDesk:
             try:
                 tl2 = ops.set_nfc_seam(tl, pair[0], pair[1], dec["a_end"], dec["b_start"], pre=dec["pre"],
                                        post=dec["post"], p=dec["p"], info=dec["info"], grade=dec["grade"],
-                                       media_dur=api._ed.media_dur(), fit=dec.get("fit"))
+                                       media_dur=api._ed.media_dur(), fit=dec.get("fit"), match=dec.get("match"))
             except ops.EditError as e:
                 self.busy = None
                 self.note.pop(pair, None)
@@ -895,18 +1020,24 @@ class SeamDesk:
             try:
                 api._ed.do("set_nfc_seam", merge=self.flow.get(pair), left=a.id, right=b.id, a_end=dec["a_end"], b_start=dec["b_start"],
                            pre=dec["pre"], post=dec["post"], p=dec["p"], info=dec["info"], grade=dec["grade"],
-                           media_dur=api._ed.media_dur(), fit=dec.get("fit"))
+                           media_dur=api._ed.media_dur(), fit=dec.get("fit"), match=dec.get("match"))
             except ops.EditError as e:
                 api._log.warning("이음매 적용 실패 %s: %s", pair, e)
+                self.sharp_req.pop(pair, None)
+                self.sharp_wait.discard(pair)
                 self._apply_failed(pair, dec, ranges, auto, e)
                 return
         self.seen.add(pair)
+        if self.sharp_req.pop(pair, False) and dec.get("method") != "plain":
+            self._queue_sharp(pair)            # 이어짐 + 선명도 맞춤: 붙인 뒤 뒤 클립에 (처리 구간이 끝난 뒤부터 서서히)
+        elif pair not in self.sharp_req:
+            self.sharp_wait.discard(pair)
         api._log.info("이음매 적용 %s: %s%s, 앞 끝 %s · 뒤 시작 %s, 처리 구간 %d/%d프레임", pair, dec["method"],
                       " (자동)" if auto else "", dec["a_end"], dec["b_start"], dec["pre"] // sw.FRAME, dec["post"] // sw.FRAME)
         if msg != "":
             self._toast(msg or self.summary(dec, ar, br, auto))
         acts = self.after.pop(pair, None)
-        if not [x for x in (acts or ()) if x[1] != "keep"] and pair not in self.go:
+        if not [x for x in (acts or ()) if x[1] != "keep"] and pair not in self.go and pair not in self.sharp_wait:
             self.flow.pop(pair, None)          # 이 자리의 확인표 작업이 끝남 (뒤에 사용자가 하는 것은 따로 되돌리기)
         for side, act in acts or ():
             try:
@@ -933,8 +1064,10 @@ class SeamDesk:
         if dec.get("fit"):
             from . import seamfit
             extra.append("뒤 영상 " + seamfit.describe(dec["fit"]) + " 맞춤")
-        if dec.get("grade"):
+        if dec.get("grade") or (dec.get("match") or {}).get("strength"):
             extra.append("색감 맞춤")
+        if (dec.get("match") or {}).get("sharp"):
+            extra.append("선명도 맞춤")
         if dec["p"].get("ramp"):
             extra.append("속도 맞춤")
         name = sw.METHOD_NAMES.get(dec["method"], dec["method"])
@@ -1503,6 +1636,9 @@ class SeamDesk:
             os.replace(path + ".part", path)
         finally:
             sj.close()
+
+
+SHARP_ON = 0.10      # 확인표 '선명도 맞춤' 기본 켬: 잰 차이가 이만큼(잔결 약 1.1배) 넘을 때
 
 
 class _Cancel:

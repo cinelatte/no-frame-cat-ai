@@ -191,16 +191,34 @@ function colorFxHtml(c) {
   const fx = (c.fx || []).filter(x => x.on);
   const g = fx.find(x => x.kind === "grade"), cm = fx.find(x => x.kind === "color_match");
   let h = g ? `<div class="note">앞 영상에 맞춘 <b>이음매 색감 맞춤</b>이 이 클립 전체에 걸려 있습니다. 이음매 표시를 눌러 바꿀 수 있습니다.</div>` : "";
-  if (cm) h += `<h4>색감만 맞추기</h4><div class="prop"><span class="k">기준</span><span class="v">${esc(cm.p.ref || "")}</span>
-    <span class="k">강도</span><span class="v"><input type="range" min="0" max="100" step="5" value="${Math.round((cm.p.strength ?? 1) * 100)}" data-cmstr="${c.id}" style="width:120px"> <span id="cmv">${Math.round((cm.p.strength ?? 1) * 100)}%</span></span></div>
-    <div class="btnCol"><button data-cmoff="${c.id}">색감 맞춤 지우기</button></div>`;
+  if (cm) {
+    const inf = cm.p.info || {}, shp = inf.sharp || null;
+    const pct = v => Math.round((v ?? 1) * 100);
+    const de = inf.de_before != null ? `${inf.de_before} → ${inf.de_after}` : "";
+    const sharpTxt = shp ? ((shp.gain || 0) > 0.05 ? `${shp.by} 잔결을 기준 컷만큼 (약 ${(1 + shp.gain).toFixed(1)}배)` : "기준 컷과 차이가 거의 없음") : "";
+    h += `<h4>${cm.id === "seammatch" ? "확인표 색감·선명도 맞춤" : "색감만 맞추기"}</h4><div class="prop"><span class="k">기준</span><span class="v">${esc(cm.p.ref || "")}</span>
+    ${inf.method ? `<span class="k">방식</span><span class="v">${esc(inf.method)}${de ? ` · 색 차이 ${de}` : ""}</span>` : ""}
+    <span class="k">색감</span><span class="v"><input type="range" min="0" max="100" step="5" value="${pct(cm.p.strength)}" data-cmstr="${c.id}" style="width:120px"${inf.use === "none" ? " disabled" : ""}> <span id="cmv">${pct(cm.p.strength)}%</span></span>
+    ${shp ? `<span class="k">선명도</span><span class="v"><input type="range" min="0" max="100" step="5" value="${pct(cm.p.sharp)}" data-cmshp="${c.id}" style="width:120px"${(shp.gain || 0) > 0.05 ? "" : " disabled"}> <span id="cmsv">${pct(cm.p.sharp)}%</span>
+      <div class="dim" style="margin-top:3px">${esc(sharpTxt)}</div></span>` : ""}</div>
+    <div class="btnCol"><button data-cmbp="1" class="${S.v.bypass ? "on" : ""}">${S.v.bypass ? "맞추기 전 모습 끄기" : "맞추기 전과 비교 (잠시 끄고 보기)"}</button>
+      <button data-cmoff="${c.id}">색감 맞춤 지우기</button></div>`;
+  }
   return h;
 }
-document.addEventListener("input", e => { const el = e.target.closest("[data-cmstr]"); if (el) $("cmv").textContent = el.value + "%"; });
+document.addEventListener("click", e => {
+  if (!e.target.closest("[data-cmbp]")) return;
+  api.set_bypass(!S.v.bypass).then(r => { apply(r); status(S.v.bypass ? "맞추기 전 모습입니다 (색감 맞춤·이음매 처리 꺼짐)" : "맞춘 모습으로 돌아왔습니다"); });
+});
+document.addEventListener("input", e => {
+  const el = e.target.closest("[data-cmstr]"); if (el) $("cmv").textContent = el.value + "%";
+  const es = e.target.closest("[data-cmshp]"); if (es) $("cmsv").textContent = es.value + "%";
+});
 document.addEventListener("change", e => {
-  const el = e.target.closest("[data-cmstr]"); if (!el) return;
-  const [, c] = findClip(el.dataset.cmstr); const cm = c && (c.fx || []).find(x => x.kind === "color_match"); if (!cm) return;
-  doOp("set_fx", { clip_id: c.id, fx: Object.assign({}, cm, { p: Object.assign({}, cm.p, { strength: el.value / 100 }) }) });
+  const el = e.target.closest("[data-cmstr],[data-cmshp]"); if (!el) return;
+  const id = el.dataset.cmstr || el.dataset.cmshp, key = el.dataset.cmstr ? "strength" : "sharp";
+  const [, c] = findClip(id); const cm = c && (c.fx || []).find(x => x.kind === "color_match"); if (!cm) return;
+  doOp("set_fx", { clip_id: c.id, fx: Object.assign({}, cm, { p: Object.assign({}, cm.p, { [key]: el.value / 100 }) }) });
 });
 
 // ── 이음매 처리 (서로 다른 영상이 맞닿은 자리) ──────────────
@@ -1043,10 +1061,17 @@ async function seamTable(opt = {}) {
     }
     return out.join("") || `<span class="dim">없음</span>`;
   };
+  const sharpCell = (x, i, on) => {
+    const si = x.sharp_info, g = si ? (si.gain || 0) : null;
+    const none = g !== null && g < 0.05 && !on;
+    const txt = g === null ? "잰 값 없음" : g < 0.05 ? "차이 거의 없음" : `${si.by === "얼굴" ? "얼굴" : "초점 맞은 곳"} 잔결 약 ${(1 + g).toFixed(1)}배 차이`;
+    return `<label><input type="checkbox" data-i="${i}" data-k="sharp"${on ? " checked" : ""}${x.busy || none ? " disabled" : ""}> 맞춤</label>
+      <div class="dim">${esc(txt)}</div>`;
+  };
   const npend = rows.filter(x => !x.done).length;
   const html = `<div class="stTitle">이음매 확인표 <span class="dim">— ${npend ? `확인 전 ${npend}곳. ` : ""}바꿀 곳만 고치고 [이대로 작업]을 누르세요. 고른 대로만 작업하고, 이미 작업한 줄은 바꾼 줄만 다시 작업합니다.</span></div>
-  <div class="stWrap"><table class="seamTable"><thead><tr><th>#</th><th>이음매</th><th>지금 상태</th><th>판단</th><th>색 맞춤</th><th>정지 구간</th></tr></thead><tbody>
-  ${rows.map((x, i) => { const kind = val(x, "kind", x.kind), color = val(x, "color", x.color), w = x.ready ? seamWarn(x, kind, color) : "";
+  <div class="stWrap"><table class="seamTable"><thead><tr><th>#</th><th>이음매</th><th>지금 상태</th><th>판단</th><th>색 맞춤</th><th>선명도 맞춤</th><th>정지 구간</th></tr></thead><tbody>
+  ${rows.map((x, i) => { const kind = val(x, "kind", x.kind), color = val(x, "color", x.color), sharp = val(x, "sharp", !!x.sharp), w = x.ready ? seamWarn(x, kind, color) : "";
     return `<tr data-row="${i}" class="${x.amb ? "amb" : ""}${x.ready ? "" : " wait"}${x.done ? " done" : " pend"}">
     <td>${i + 1}</td>
     <td><div>${esc(x.names[0])}</div><div class="dim">→ ${esc(x.names[1])}</div>
@@ -1057,20 +1082,23 @@ async function seamTable(opt = {}) {
       <div class="rowWarn" data-w="${i}"${w ? "" : " hidden"}>${esc(w)}</div></td>
     <td>${x.ready ? `<label><input type="checkbox" data-i="${i}" data-k="color"${color ? " checked" : ""}${x.busy ? " disabled" : ""}> 맞춤</label>
       ${x.dcol != null ? `<div class="dim">색 차이 ${x.dcol}</div>` : ""}` : ""}</td>
+    <td>${x.ready ? sharpCell(x, i, sharp) : ""}</td>
     <td>${x.ready ? stillCell(x, i) : ""}</td></tr>`; }).join("")}
   </tbody></table></div>
   <div class="dim">이어짐: 이어지는 자리를 찾아 바로 붙입니다 (색 맞춤을 켜면 색도 이어지게). 다른 숏·전환 효과: 자르지 않고 그냥 붙입니다 (색 맞춤을 켜면 색감만 맞춤).
+  선명도 맞춤: 뒤 영상의 잔결을 앞 영상만큼 살립니다 (차이가 있으면 기본으로 켜짐 · 이어짐은 처리 구간이 끝난 뒤 1초 동안 서서히).
   이어짐의 정지 구간: '줄이기'면 멈춘 부분을 겹쳐 줄이고, '그대로'면 정지 화면을 남기고 이어지는 자리에서 바로 붙입니다.
   확인표로 한 작업은 Ctrl+Z 한 번에 되돌아갑니다 (그사이 다른 편집을 하지 않았다면).</div>`;
   const q = (i, sel) => $("mBody").querySelector(`[data-i="${i}"]${sel}`);
   const read = (x, i) => {
     const kind = q(i, '[data-k="kind"]') ? q(i, '[data-k="kind"]').value : x.kind;
     const color = q(i, '[data-k="color"]') ? q(i, '[data-k="color"]').checked : x.color;
+    const sharp = q(i, '[data-k="sharp"]') ? q(i, '[data-k="sharp"]').checked : !!x.sharp;
     const still = {};
     for (const el of $("mBody").querySelectorAll(`select[data-i="${i}"][data-still]`)) still[el.dataset.still] = el.value;
-    return { kind, color, still };
+    return { kind, color, sharp, still };
   };
-  const changed = (x, p) => p.kind !== x.kind || p.color !== x.color
+  const changed = (x, p) => p.kind !== x.kind || p.color !== x.color || p.sharp !== !!x.sharp
     || Object.entries(p.still).some(([sd, v]) => v !== ((x.still[sd] || {}).choice || "keep"));
   const refresh = () => rows.forEach((x, i) => {
     if (!x.ready) return;
@@ -1096,7 +1124,7 @@ async function seamTable(opt = {}) {
   const send = [], warns = [], keep = {};
   rows.forEach((x, i) => {
     const p = picks[i]; if (!p || x.busy) return;
-    keep[keyOf(x)] = Object.assign({ kind: p.kind, color: p.color }, ...Object.entries(p.still).map(([sd, v]) => ({ ["still_" + sd]: v })));
+    keep[keyOf(x)] = Object.assign({ kind: p.kind, color: p.color, sharp: p.sharp }, ...Object.entries(p.still).map(([sd, v]) => ({ ["still_" + sd]: v })));
     if (x.done && !changed(x, p)) return;
     send.push(Object.assign({ left: x.left, right: x.right, redo: x.done }, p));
     const w = seamWarn(x, p.kind, p.color); if (w) warns.push(`${i + 1}번: ${w}`);
