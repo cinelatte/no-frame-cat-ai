@@ -65,7 +65,7 @@ with sync_playwright() as p:
     check("대사만 남기기 켬", True)
     # 파형 위 끌기 → 이 트랙만의 구간 → 채우기
     bb = page.locator(".clip.a").first.bounding_box()
-    y = bb["y"] + bb["height"] * 0.7
+    y = bb["y"] + bb["height"] * 0.88          # 음량선(가운데) 아래 파형
     page.mouse.move(bb["x"] + bb["width"] * 0.20, y); page.mouse.down()
     page.mouse.move(bb["x"] + bb["width"] * 0.30, y, steps=6); page.mouse.up()
     rng = page.evaluate("__nfcState.range || null") if page.evaluate("'range' in window.__nfcState") else None

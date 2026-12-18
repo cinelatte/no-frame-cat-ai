@@ -470,6 +470,41 @@ class OpsTest(unittest.TestCase):
         p2 = fill.plan(short, sr, [(1000, sr // 2 - 1000, "bg")])
         self.assertEqual(p2[0]["kind_used"], "mute")
 
+    def test_sound_tab_ops(self):
+        """소리 탭: 음량(무음~+12dB)·페이드(나누면 바깥쪽에만)·겹쳐 잇기(소재 여유만큼, 모자라면 안쪽에서)."""
+        ed = editor(2)
+        tl = ed.timeline
+        a1, a2 = aclips(tl)
+        t1 = ops.set_audio(tl, a1.id, db=20)
+        self.assertEqual(next(x for x in aclips(t1)[0].fx if x.kind == "gain").p["db"], 12.0)
+        self.assertEqual(aclips(ops.set_audio(t1, a1.id, db=0))[0].fx, ())               # 0dB면 효과를 뗀다
+        t2 = ops.set_audio(tl, a1.id, fin=24 * F, fout=24 * F)
+        f = next(x for x in aclips(t2)[0].fx if x.kind == "fade")
+        self.assertEqual((f.p["fin"], f.p["fout"]), (24 * F, 24 * F))
+        t2b = ops.set_audio(t2, a1.id, fin=200 * F)                                        # 겹치면 바꾼 쪽을 줄임
+        f = next(x for x in aclips(t2b)[0].fx if x.kind == "fade")
+        self.assertEqual(f.p["fin"] + f.p["fout"], a1.dur)
+        t3 = ops.split(t2, 60 * F, clip_ids=[a1.id])
+        l, r = [c for c in aclips(t3) if c.media == a1.media][:2]
+        fl = next(x for x in l.fx if x.kind == "fade").p
+        fr = next(x for x in r.fx if x.kind == "fade").p
+        self.assertEqual((fl["fin"], fl["fout"], fr["fin"], fr["fout"]), (24 * F, 0, 0, 24 * F))
+        with self.assertRaises(ops.EditError):
+            ops.set_audio(tl, vclips(tl)[0].id, db=3)
+        md = ed.media_dur()
+        x = ops.set_xfade(tl, a1.id, a2.id, 12 * F, media_dur=md)                          # 두 영상 모두 처음부터 끝까지: 여유 없음
+        s = next(y for y in x.seams if y.kind == "xfade")
+        self.assertEqual((s.pre, s.post, s.p["len"], s.p["inner"]), (0, 0, 12 * F, 12 * F))
+        e = resolve._audio_edges(x)
+        self.assertEqual((e[a1.id]["fout"], e[a2.id]["fin"]), (6 * F, 6 * F))
+        y = ops.set_xfade(t3, l.id, r.id, 12 * F, media_dur=md)                            # 한 클립을 나눈 두 조각: 여유 있음
+        s = next(z for z in y.seams if z.kind == "xfade" and z.left == l.id)
+        self.assertEqual((s.pre + s.post, s.p["inner"]), (12 * F, 0))
+        self.assertEqual([z for z in ops.set_xfade(x, a1.id, a2.id, 0).seams if z.kind == "xfade"], [])
+        lay = resolve.audio_layout(t2)
+        self.assertEqual((lay[0].cstart, lay[0].cend), (a1.start, a1.end))
+        self.assertEqual((resolve.audio_layout(tl)[0].cstart, resolve.audio_layout(tl)[0].cend), (0, 0))   # 페이드가 없으면 자리를 적지 않음
+
     def test_one_color_match_per_clip(self):
         """한 클립에 색 맞춤은 하나만: 컷 체크리스트(컷 연결) 색 맞춤과 우클릭 색감만 맞추기는 나중 것이 대신한다."""
         from nfcore.model import Fx

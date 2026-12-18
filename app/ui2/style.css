@@ -675,3 +675,19 @@ input[type=checkbox] { accent-color: var(--accent); }
 #bigWave { flex: 1; min-height: 60px; width: 100%; display: block; background: rgba(0,0,0,.35); border-radius: 5px; cursor: text; touch-action: none; }
 #bigSnd .sbar.big { height: 10px; }
 #bigSnd .bsHelp { font-size: 11px; }
+
+/* 소리 탭: 음량선 · 페이드 점 · 겹쳐 잇기 · 소리 작업 모드 (25) */
+.clip .vol { position: absolute; height: 9px; z-index: 3; cursor: ns-resize; }
+.clip .vol::after { content: ""; position: absolute; left: 0; right: 0; top: 4px; height: 1px; background: rgba(255,214,102,.55); }
+.clip .vol.on::after, .clip .vol:hover::after { height: 2px; top: 3.5px; background: #ffd666; }
+.clip .fdot { position: absolute; width: 8px; height: 8px; border-radius: 50%; z-index: 4; cursor: ew-resize; background: rgba(255,214,102,.35); border: 1px solid rgba(255,214,102,.8); box-sizing: border-box; }
+.clip .fdot.on, .clip .fdot:hover { background: #ffd666; }
+.clip .env { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 2; overflow: visible; }
+.clip .env polyline { fill: none; stroke: #ffd666; stroke-width: 1.5; }
+.trband.xf { background: rgba(93,202,165,.22); border-color: rgba(93,202,165,.75); }
+.trband.xf .cut { background: rgba(93,202,165,.9); }
+.tritem.snd .tv.sndx { position: relative; background: #1f2a26; }
+.tritem.snd .tv.sndx i { position: absolute; top: 30%; bottom: 30%; width: 62%; border-radius: 3px; }
+.tritem.snd .tv.sndx .wa { left: 4%; background: linear-gradient(90deg, rgba(93,202,165,.8), rgba(93,202,165,.1)); }
+.tritem.snd .tv.sndx .wb { right: 4%; background: linear-gradient(90deg, rgba(93,202,165,.1), rgba(93,202,165,.8)); }
+body.mode-sound .lane[data-kind="audio"] { background: rgba(93,202,165,.04); }

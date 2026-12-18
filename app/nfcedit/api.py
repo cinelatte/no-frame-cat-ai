@@ -223,7 +223,7 @@ class Api:
         if op not in ops.OPS:
             raise ValueError(f"알 수 없는 동작: {op}")
         kw = dict(kw or {})
-        if op == "trim":
+        if op in ("trim", "set_xfade"):
             kw.setdefault("media_dur", self._ed.media_dur())
         if op == "set_fx" and isinstance(kw.get("fx"), dict):
             kw["fx"] = Fx.load(kw["fx"])

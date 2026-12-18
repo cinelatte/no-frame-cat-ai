@@ -254,6 +254,8 @@ class ASeg:
     fin: int = 0         # 앞에서 서서히 커지는 길이 (겹쳐 잇기)
     fout: int = 0        # 끝에서 서서히 작아지는 길이
     src_len: int = 0     # 0이 아니면 소재 src_len 만큼을 dur 동안 튼다 (속도 맞춤 구간)
+    cstart: int = 0      # 이 조각이 속한 소리 클립의 타임라인 시작·끝 (클립 페이드 인·아웃 자리)
+    cend: int = 0
 
     @property
     def end(self):
@@ -271,10 +273,11 @@ def _audio_edges(tl):
             if not a or not b or a.end != b.start:
                 continue
             h = min(s.pre, b.src_in)
+            inner = int(s.p.get("inner", 0))                 # 소재 여유가 모자란 만큼은 클립 안쪽에서 줄이고 키운다
             out.setdefault(a.id, {})["after"] = s.post
-            out[a.id]["fout"] = h + s.post
+            out[a.id]["fout"] = h + s.post + inner // 2
             out.setdefault(b.id, {})["before"] = h
-            out[b.id]["fin"] = h + s.post
+            out[b.id]["fin"] = h + s.post + (inner - inner // 2)
         elif s.kind == "nfc" and s.p.get("ramp"):
             a, b = pos.get(s.left), pos.get(s.right)
             if not nfc_live(s, a, b):
@@ -316,7 +319,9 @@ def _pieces(tid, c, fx, e):
         k = p[3] / p[1] if p[3] else 1.0
         p[1] += after
         p[3] += int(round(after * k)) if p[3] else 0
-    segs = [ASeg(tid, c.media, a, d, max(0, s0), fx, src_len=sl) for a, d, s0, sl in ps if d > 0]
+    fade = any(k == "fade" for k, _ in fx)            # 클립 자리는 페이드가 있을 때만 (나누기만 해서는 섞은 소리가 바뀌지 않게)
+    segs = [ASeg(tid, c.media, a, d, max(0, s0), fx, src_len=sl, cstart=c.start if fade else 0, cend=c.end if fade else 0)
+            for a, d, s0, sl in ps if d > 0]
     if e.get("fin"):
         segs[0] = replace(segs[0], fin=e["fin"])
     if e.get("fout"):
@@ -342,6 +347,7 @@ def audio_layout(tl, bypass=False):
             for seg in _pieces(t.id, c, fx, edges.get(c.id, {})):
                 last = out[-1] if out else None
                 if (last and last.track == seg.track and last.media == seg.media and last.fx == seg.fx
+                        and not any(k == "fade" for k, _ in seg.fx)          # 클립 페이드는 클립 자리 그대로
                         and not (last.fout or seg.fin or last.src_len or seg.src_len)
                         and last.start + last.dur == seg.start and last.src_in + last.dur == seg.src_in):
                     out[-1] = replace(last, dur=last.dur + seg.dur, fout=seg.fout)   # 나누기만 한 자리는 한 조각으로

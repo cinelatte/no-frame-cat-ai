@@ -276,9 +276,10 @@ def split(tl, t, track_ids=None, clip_ids=None, linked=True):
             if c.id in cut:
                 rid = new_id("c")
                 moved[c.id] = rid
-                clips.append(replace(c, dur=t - c.start))
+                fl, fr = _split_fades(c, t)
+                clips.append(replace(c, dur=t - c.start, fx=fl))
                 clips.append(replace(c, id=rid, start=t, dur=c.end - t, src_in=c.src_in + t - c.start,
-                                     link=relink.get(c.link, c.link)))
+                                     link=relink.get(c.link, c.link), fx=fr))
             elif c.start >= t and c.link in relink:
                 clips.append(replace(c, link=relink[c.link]))
             else:
@@ -867,6 +868,73 @@ def muted(tl, t0, t1, track_ids=None):
     return any_audio
 
 
+# ── 소리 조절: 음량 · 페이드 · 겹쳐 잇기 (소리 탭) ─────────────
+GAIN_MIN, GAIN_MAX = -60.0, 12.0     # dB. GAIN_MIN 이하는 무음
+
+
+def _split_fades(c, t):
+    """나눌 때 페이드는 바깥쪽에만 남긴다 (앞 조각은 페이드 인, 뒤 조각은 페이드 아웃)."""
+    f = next((x for x in c.fx if x.kind == "fade"), None)
+    if not f:
+        return c.fx, c.fx
+    rest = tuple(x for x in c.fx if x.kind != "fade")
+    fin, fout = int(f.p.get("fin", 0)), int(f.p.get("fout", 0))
+    left = rest + ((replace(f, p={"fin": min(fin, t - c.start), "fout": 0}),) if fin else ())
+    right = rest + ((replace(f, id=new_id("f"), p={"fin": 0, "fout": min(fout, c.end - t)}),) if fout else ())
+    return left, right
+
+
+def set_audio(tl, clip_id, db=None, fin=None, fout=None):
+    """소리 클립의 음량(dB, 무음~+12)과 페이드 인·아웃 길이(틱). None 은 그대로. 0 dB·페이드 0 이면 효과를 뗀다."""
+    tr, c = tl.find(clip_id)
+    if not tr or tr.kind != "audio" or c.kind != "media":
+        raise EditError("소리 클립이 아닙니다")
+    if tr.lock:
+        raise EditError("잠긴 트랙입니다")
+    fx = list(c.fx)
+    if db is not None:
+        db = max(GAIN_MIN, min(GAIN_MAX, float(db)))
+        old = next((x for x in fx if x.kind == "gain"), None)
+        fx = [x for x in fx if x.kind != "gain"]
+        if abs(db) > 0.05:
+            fx.append(Fx("gain", old.id if old else new_id("f"), p={"db": round(db, 2)}))
+    if fin is not None or fout is not None:
+        old = next((x for x in fx if x.kind == "fade"), None)
+        a = int(fin if fin is not None else (old.p.get("fin", 0) if old else 0))
+        b = int(fout if fout is not None else (old.p.get("fout", 0) if old else 0))
+        a, b = max(0, min(a, c.dur)), max(0, min(b, c.dur))
+        if a + b > c.dur:                                  # 둘이 겹치면 방금 바꾼 쪽을 줄인다
+            if fin is not None:
+                a = c.dur - b
+            else:
+                b = c.dur - a
+        fx = [x for x in fx if x.kind != "fade"]
+        if a or b:
+            fx.append(Fx("fade", old.id if old else new_id("f"), p={"fin": a, "fout": b}))
+    return _map_clip(tl, clip_id, lambda x: replace(x, fx=tuple(fx)))
+
+
+XFADE_LENS = (7_056_000, 70_560_000, 352_800_000, 705_600_000)   # 0.01 · 0.1 · 0.5 · 1초 (NO BGM CAT과 같음)
+
+
+def set_xfade(tl, left, right, length, media_dur=None):
+    """맞닿은 두 소리 클립을 length(틱)만큼 겹쳐 잇는다. 소재에 남는 부분(앞 클립 뒤·뒤 클립 앞)으로 겹치고,
+    모자라면 그만큼 클립 안쪽에서 서서히 줄이고 키운다 (p.inner). length 0 이면 겹쳐 잇기를 지운다."""
+    (ta, a), (tb, b) = tl.find(left), tl.find(right)
+    if not ta or ta.kind != "audio" or ta.id != tb.id or a.end != b.start:
+        raise EditError("맞닿은 소리 클립이 아닙니다")
+    length = int(length)
+    if length <= 0:
+        return replace(tl, seams=tuple(x for x in tl.seams if not (x.left == left and x.right == right)))
+    length = min(length, a.dur + b.dur)
+    half = length // 2
+    room_a = max(0, (media_dur or {}).get(a.media, a.src_in + a.dur) - (a.src_in + a.dur)) if media_dur else 0
+    post = min(half, room_a, b.dur)
+    pre = min(length - half, b.src_in, a.dur)
+    inner = max(0, length - pre - post)
+    return set_seam(tl, left, right, "xfade", pre=pre, post=post, p={"len": length, "inner": inner})
+
+
 def fill_range(tl, t0, t1, track_ids=None):
     """고른 구간을 같은 소리의 비슷한 배경 소리로 채운다 (NO BGM CAT 구간 채우기). 무음 구간처럼 소재 시간으로 적는다."""
     return silence(tl, t0, t1, track_ids, kind="fill")
@@ -1016,6 +1084,7 @@ OPS = {
     "move_track": move_track, "set_xform": set_xform,
     "set_nfc_seam": set_nfc_seam, "clear_nfc_seam": clear_nfc_seam, "unsilence": unsilence,
     "fill_range": fill_range, "unfill_range": unfill_range, "set_nobgm": set_nobgm,
+    "set_audio": set_audio, "set_xfade": set_xfade,
 }
 
 # 되돌리기 목록에 보일 이름
@@ -1028,4 +1097,5 @@ LABELS = {
     "move_track": "트랙 순서 바꾸기", "set_xform": "이미지 크기·위치",
     "set_nfc_seam": "컷 연결 정리", "clear_nfc_seam": "컷 연결 다시 고르기", "unsilence": "무음 풀기",
     "fill_range": "배경 소리로 채우기", "unfill_range": "채우기 풀기", "set_nobgm": "배경음악 없애기",
+    "set_audio": "소리 조절", "set_xfade": "소리 겹쳐 잇기",
 }

@@ -180,7 +180,8 @@ function renderTimeline() {
   const segOf = new Set(S.v.seams.filter(x => !TR_NAMES[x.kind]).map(s => s.right));
   $("lanes").innerHTML = order.map(tr => {
     const clips = tr.clips.map(c => clipHtml(tr, c, sel.has(c.id), !sel.has(c.id) && part.has(c.id), segOf.has(c.id))).join("");
-    const bands = tr.kind === "video" ? S.v.seams.filter(x => TR_NAMES[x.kind] && trackOfSeam(x) === tr.id).map(bandHtml).join("") : "";
+    const bands = tr.kind === "video" ? S.v.seams.filter(x => TR_NAMES[x.kind] && trackOfSeam(x) === tr.id).map(bandHtml).join("")
+      : tr.kind === "audio" ? S.v.seams.filter(x => x.kind === "xfade" && x.p && x.p.len && trackOfSeam(x) === tr.id).map(xfBandHtml).join("") : "";
     const nfc = tr.id === basePair()[0] ? (S.v.seam_badges || []).map(nfcHtml).join("") : "";
     return `<div class="lane ${tr.lock ? "locked" : ""}" style="height:${LANE_H[tr.kind]}px" data-tid="${tr.id}" data-kind="${tr.kind}">${clips}${bands}${nfc}</div>`;
   }).join("");
@@ -436,7 +437,9 @@ function bandHtml(x) {
 function renderTrPane() {
   $("trList").innerHTML = Object.entries(TR_NAMES).map(([k, n]) =>
     `<div class="tritem" draggable="true" data-kind="${k}" title="${n}: 두 클립 사이에 끌어다 놓으세요">
-      <div class="tv"><i class="pa"></i><i class="pc"></i><i class="pb"></i></div><div class="nm">${n}</div></div>`).join("");
+      <div class="tv"><i class="pa"></i><i class="pc"></i><i class="pb"></i></div><div class="nm">${n}</div></div>`).join("")
+    + `<div class="tritem snd" draggable="true" data-kind="xfade" title="소리 겹쳐 잇기: 맞닿은 두 소리 클립 사이에 끌어다 놓으세요 (처음 0.5초, 띠 양 끝을 끌어 길이 조절)">
+      <div class="tv sndx"><i class="wa"></i><i class="wb"></i></div><div class="nm">소리 겹쳐 잇기</div></div>`;
 }
 function setPtab(k) {
   S.ptab = k;
@@ -824,7 +827,7 @@ function drawWaves() {
       const i0 = Math.floor(src + x / width * len), i1 = Math.max(i0 + 1, Math.floor(src + (x + 1) / width * len));
       let v = 0; for (let i = i0; i < i1 && i < w.length; i++) if (w[i] > v) v = w[i];
       if (marks) { const kd = sndKindAt(c, (i0 + i1) / 2 / 100 * TPS(), done); g.fillStyle = WAVE_COL[kd] || color; }   // 무음은 흐리게, 채운 곳은 주황
-      const h = v / 255 * (height - 2); if (h > 0.5) g.fillRect(x, mid - h / 2, 1, h);
+      const h = Math.min(height - 2, v / 255 * (height - 2) * (c ? envAt(c, (i0 + i1) / 2 / 100 * TPS()) : 1)); if (h > 0.5) g.fillRect(x, mid - h / 2, 1, h);
     }
     if (marks) for (const r of sndRanges(c, "mute")) {        // 무음 구간: 가운데 납작한 선
       const l = (r[0] / TPS() * 100 - src) / len * width, rr = (r[1] / TPS() * 100 - src) / len * width;
@@ -859,6 +862,7 @@ function clipHtml(tr, c, isSel, isPartner, seamLeft) {
     }
     const sd = SND()[c.id];
     if (sd) { extra += sndBadge(sd); if (sd.wave && S.waves[sd.wave]) wk = sd.wave; }
+    if (c.media) extra += volHtml(c, w);
   }
   if (k === "a" && S.waves[wk]) extra += `<canvas class="wave" data-media="${wk}" data-cid="${c.id}" data-src="${c.src_in}" data-dur="${c.dur}"></canvas>`;
   const seam = seamLeft ? S.v.seams.find(s => s.right === c.id) : null;
@@ -925,6 +929,17 @@ function renderInspector0() {
       <button data-act="fillRange">${rangeMuted(S.range.t0, S.range.t1, null, "fill") ? "배경 소리 채우기 풀기" : "소리를 비슷한 배경 소리로 채우기"}</button>
       <button data-cmd="clear_marks"><kbd>Esc</kbd>구간 풀기</button></div>
       <div class="note">구간은 모든 트랙에 걸칩니다. 잠근 트랙은 바뀌지 않습니다. 소리 트랙 하나만 고르려면 그 클립의 파형 위를 끄세요.</div>`;
+    return;
+  }
+  if (S.mode === "sound") {
+    const [tr, c] = S.sel.size === 1 ? findClip([...S.sel][0]) : [null, null];
+    if (c && tr.kind === "audio" && c.media) {
+      $("insTitle").textContent = "소리 클립 · " + c.name;
+      body.innerHTML = soundValues(tr, c) + soundHtml(tr, c);
+      return;
+    }
+    $("insTitle").textContent = "소리 작업";
+    body.innerHTML = `<div class="note">소리 클립을 누르면 음량·페이드 값과 소리 손질(배경음악 없애기·구간 채우기)이 여기에 보입니다.</div>${soundValuesHelp()}`;
     return;
   }
   if (S.sel.size === 1) {
@@ -1512,16 +1527,33 @@ $("scroller").addEventListener("pointerdown", e => {
     S.selSeam = x.id; S.sel.clear(); S.range = null;
     if (e.target.classList.contains("bh")) {
       if (tr && tr.lock) { toast("잠긴 트랙입니다. 트랙 머리의 자물쇠를 눌러 풀어 주세요"); return; }
-      S.drag = { type: "band", seam: x, edge: e.target.classList.contains("l") ? "l" : "r", x0: e.clientX, y0: e.clientY, moved: false };
+      S.drag = { type: x.kind === "xfade" ? "xfband" : "band", seam: x, edge: e.target.classList.contains("l") ? "l" : "r", x0: e.clientX, y0: e.clientY, moved: false };
     }
     renderTimeline(); renderInspector();
-    status(`${TR_NAMES[x.kind]} · Delete로 지우기 · 양 끝을 끌어 타이밍 조절`);
+    status(x.kind === "xfade" ? `소리 겹쳐 잇기 ${secsText(x.p.len)} · Delete로 풀기 · 양 끝을 끌어 길이 조절` : `${TR_NAMES[x.kind]} · Delete로 지우기 · 양 끝을 끌어 타이밍 조절`);
     return;
   }
   const nb = e.target.closest(".nfcb");
   if (nb) { if (nb.dataset.pend) seamTable({ focus: [nb.dataset.nl, nb.dataset.nr] }); else openNfc(nb.dataset.nl, nb.dataset.nr); return; }
   if (S.selSeam) { S.selSeam = null; }
   if (S.nfcSel) { S.nfcSel = null; S.nfcD = null; }
+  const vh = e.target.closest(".clip .vol, .clip .fdot");
+  if (vh) {
+    const ce = vh.closest(".clip"), [tr, c] = findClip(ce.dataset.cid);
+    if (tr.lock) { toast("잠긴 트랙입니다. 트랙 머리의 자물쇠를 눌러 풀어 주세요"); return; }
+    const isVol = vh.classList.contains("vol"), now = Date.now();
+    if (isVol && S.lastVol && S.lastVol.id === c.id && now - S.lastVol.t < 400) {      // 두 번 누르면 0 dB
+      S.lastVol = null;
+      if (gainOf(c)) doOp("set_audio", { clip_id: c.id, db: 0 }).then(() => status("음량을 0 dB로 되돌렸습니다"));
+      return;
+    }
+    if (isVol) S.lastVol = { id: c.id, t: now };
+    $("scroller").setPointerCapture(e.pointerId);
+    if (!S.sel.has(c.id)) { S.sel = new Set([c.id]); S.range = null; }
+    S.drag = { type: vh.classList.contains("vol") ? "vol" : "fade", side: vh.classList.contains("l") ? "l" : "r", c, ce, x0: e.clientX, y0: e.clientY, moved: false };
+    ce.classList.add("sel");
+    return;
+  }
   const clipEl = e.target.closest(".clip");
   const laneEl = e.target.closest(".lane") || (e.target.closest("#content, #scroller") ? true : null);
   $("scroller").setPointerCapture(e.pointerId);
@@ -1556,12 +1588,14 @@ $("scroller").addEventListener("pointerdown", e => {
 
 window.addEventListener("pointermove", e => {
   const d = S.drag; if (!d) return;
-  if (!d.moved && Math.abs(e.clientX - d.x0) < 3 && (!["move", "box"].includes(d.type) || Math.abs(e.clientY - d.y0) < 3)) return;
+  if (!d.moved && Math.abs(e.clientX - d.x0) < 3 && (!["move", "box", "vol"].includes(d.type) || Math.abs(e.clientY - d.y0) < 3)) return;
   d.moved = true;
   if (d.type === "move") dragMove(e, d);
   else if (d.type === "trim") dragTrim(e, d);
   else if (d.type === "box") dragBox(e, d);
   else if (d.type === "band") dragBand(e, d);
+  else if (d.type === "vol" || d.type === "fade") dragVol(e, d);
+  else if (d.type === "xfband") dragXf(e, d);
   else if (d.type === "range") {
     const ex = new Set(), tg = snapTargets(ex);
     const t = Math.min(snapTo(tAt(e.clientX), tg, e.altKey), S.v.end);
@@ -1702,6 +1736,18 @@ window.addEventListener("pointerup", async e => {
     if (!d.moved && d.clip) { S.sel = new Set([d.clip]); seek(tAt(e.clientX), true); renderTimeline(); }
     renderRange(); renderInspector();
   } else if (d.type === "rangeEdge") renderInspector();
+  else if (d.type === "vol" || d.type === "fade") {
+    if (d.moved && d.val !== undefined) {
+      const kw = { clip_id: d.c.id };
+      if (d.type === "vol") kw.db = d.val; else kw[d.side === "l" ? "fin" : "fout"] = d.val;
+      const r = await doOp("set_audio", kw); if (!r.ok) renderTimeline();
+    } else renderInspector();                                // 다시 그리지 않아야 두 번 누르기가 이어진다
+    renderStatus();
+  }
+  else if (d.type === "xfband") {
+    if (d.moved && d.len) { const r = await doOp("set_xfade", { left: d.seam.left, right: d.seam.right, length: d.len }); if (!r.ok) renderTimeline(); }
+    else renderTimeline();
+  }
   else if (d.type === "band") {
     if (d.moved && d.pre !== undefined && (d.pre !== d.seam.pre || d.post !== d.seam.post)) {
       const x = d.seam;
@@ -1735,7 +1781,7 @@ $("scroller").addEventListener("contextmenu", e => {
     e.preventDefault();
     const x = S.v.seams.find(y => y.id === band.dataset.sid); if (!x) return;
     S.selSeam = x.id; S.focus = "timeline"; renderTimeline();
-    return showMenu(e.clientX, e.clientY, [["전환 지우기", () => { S.selSeam = null; doOp("remove_seam", { seam_id: x.id }); }]]);
+    return showMenu(e.clientX, e.clientY, [[x.kind === "xfade" ? "겹쳐 잇기 풀기" : "전환 지우기", () => { S.selSeam = null; doOp("remove_seam", { seam_id: x.id }); }]]);
   }
   const ce = e.target.closest(".clip");
   if (ce) {
@@ -1853,6 +1899,13 @@ function edgeNear(t) {
   return fsnap(t);
 }
 $("scroller").addEventListener("dragover", e => {
+  if ([...e.dataTransfer.types].includes("text/nfc-tr") && S.trDrag === "xfade") {
+    if (!hasClips()) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = "copy";
+    const tg = xfTarget(e.clientX, e.clientY); xfGhost(tg);
+    $("status").textContent = tg ? "놓으면 두 소리를 0.5초 겹쳐 잇습니다" : "맞닿은 소리 클립이 없습니다";
+    return;
+  }
   if ([...e.dataTransfer.types].includes("text/nfc-tr")) {
     if (!hasClips()) return;
     e.preventDefault(); e.dataTransfer.dropEffect = "copy";
@@ -1874,6 +1927,12 @@ $("scroller").addEventListener("dragover", e => {
 $("scroller").addEventListener("dragleave", e => { if (!$("scroller").contains(e.relatedTarget)) { dropLine(null); trGhost(null); } });
 $("scroller").addEventListener("drop", e => {
   const kind = e.dataTransfer.getData("text/nfc-tr");
+  if (kind === "xfade") {
+    e.preventDefault(); const tg = xfTarget(e.clientX, e.clientY); xfGhost(null); S.trDrag = null;
+    if (!tg) return toast("맞닿은 두 소리 클립 사이에 놓아 주세요");
+    doOp("set_xfade", { left: tg.left, right: tg.right, length: Math.round(TPS() / 2) }).then(r => { if (r && r.ok) status("두 소리를 0.5초 겹쳐 이었습니다. 띠 양 끝을 끌어 길이를 바꿉니다"); });
+    return;
+  }
   if (kind) { e.preventDefault(); const tg = trTarget(e.clientX, e.clientY); trGhost(null); S.trDrag = null; dropTransition(kind, tg); return; }
   const mid = e.dataTransfer.getData("text/nfc-media"); dropLine(null);
   if (!mid) return;
@@ -2064,6 +2123,7 @@ function soundMenu(c, x, y) {
     : [["배경음악 없애기", () => setNobgm(ids, nobgmDefault())], ["소리 손질… (처리 설정 고르기)", () => openSound(c)]];
   if (r) items.push("-", [rangeMuted(r.t0, r.t1, null, "fill", r.tid) ? "이 구간 채우기 풀기" : "이 구간 비슷한 배경 소리로 채우기", () => fillRange(c)],
     [rangeMuted(r.t0, r.t1, null, "mute", r.tid) ? "이 구간 무음 풀기" : "이 구간 무음", () => CMD.silence()]);
+  items.push(...xfItems(c, x));
   if (sd && sd.state === "error") items.push("-", ["다시 해 보기", () => api.sound_retry(c.id).then(apply)]);
   if (sd && sd.state === "need" && (S.v.parts || {}).state !== "busy") items.push("-", ["배경음악 없애기 부품 받기", partsAsk]);
   showMenu(x, y, items);
@@ -2380,6 +2440,135 @@ function trackRangeInspector(body) {
     <button data-cmd="delete"><kbd>Del</kbd>이 트랙에서만 지우기 (빈자리 남김)</button>
     <button data-cmd="clear_marks"><kbd>Esc</kbd>구간 풀기</button></div>
     <div class="note">이 소리 트랙에만 걸리는 구간입니다. '비슷한 배경 소리로 채우기'는 같은 소리 안에서 앞뒤와 가장 비슷한 배경 소리를 찾아 덮습니다 (Seedance 영상 첫머리 '딩' 소리 같은 것).</div>`;
+}
+// ── 소리 탭: 음량선 · 페이드 점 · 소리 겹쳐 잇기 · 소리 작업 모드 ─────────────────────
+// 음량: 클립 안 노란 선을 위아래로 (무음 ~ +12dB, 가운데가 0dB, 두 번 누르면 0dB). 페이드: 선 양 끝 점을 좌우로.
+const GMAX = Math.pow(10, 12 / 20);
+function envAt(c, srcT) {             // 파형 높이에 음량·페이드를 반영 (보이는 크기는 파형처럼 0.6제곱)
+  const db = gainOf(c), [fi, fo] = fadeOf(c);
+  let k = db <= -60 ? 0 : Math.pow(Math.pow(10, db / 20), 0.6);
+  const t = srcT - c.src_in;
+  if (fi && t < fi) k *= Math.max(0, t / fi);
+  if (fo && t > c.dur - fo) k *= Math.max(0, (c.dur - t) / fo);
+  return k;
+}
+function gainOf(c) { const f = fxOf(c, "gain"); return f ? +f.p.db : 0; }
+function fadeOf(c) { const f = fxOf(c, "fade"); return f ? [f.p.fin || 0, f.p.fout || 0] : [0, 0]; }
+function dbToP(db) { return db <= -60 ? 0 : Math.sqrt(Math.pow(10, db / 20) / GMAX); }
+function pToDb(p) { if (p <= 0.03) return -60; let db = 20 * Math.log10(p * p * GMAX); if (Math.abs(db) < 0.6) db = 0; return Math.max(-60, Math.min(12, Math.round(db * 10) / 10)); }
+function dbText(db) { return db <= -60 ? "무음" : (db > 0 ? "+" : "") + db.toFixed(1) + " dB"; }
+function volGeo() { const H = LANE_H.audio - 6, top = 15; return { top, wh: Math.max(10, H - top - 3) }; }
+function volHtml(c, w) {
+  const [fi, fo] = fadeOf(c), db = gainOf(c), g = volGeo(), y = g.top + (1 - dbToP(db)) * g.wh, bot = g.top + g.wh;
+  const xi = Math.min(t2x(fi), w), xo = Math.max(0, w - t2x(fo));
+  const env = (fi || fo) ? `<svg class="env" width="${w}" height="${bot + 2}"><polyline points="${fi ? `0,${bot} ` : ""}${xi},${y} ${xo},${y}${fo ? ` ${w},${bot}` : ""}"/></svg>` : "";
+  return `${env}<div class="vol${db ? " on" : ""}" style="left:${xi}px;width:${Math.max(4, xo - xi)}px;top:${y - 4}px" title="음량 ${dbText(db)} — 위아래로 끌기 (두 번 누르면 0 dB)"></div>
+    <div class="fdot l${fi ? " on" : ""}" style="left:${xi - 4}px;top:${y - 4}px" title="페이드 인 ${secsText(fi)} — 좌우로 끌기"></div>
+    <div class="fdot r${fo ? " on" : ""}" style="left:${xo - 4}px;top:${y - 4}px" title="페이드 아웃 ${secsText(fo)} — 좌우로 끌기"></div>`;
+}
+function dragVol(e, d) {
+  const c = d.c, r = d.ce.getBoundingClientRect(), g = volGeo();
+  const vol = d.ce.querySelector(".vol"), dl = d.ce.querySelector(".fdot.l"), dr = d.ce.querySelector(".fdot.r");
+  if (d.type === "vol") {
+    const p = Math.min(1, Math.max(0, 1 - (e.clientY - r.top - g.top) / g.wh)), db = pToDb(p), y = g.top + (1 - dbToP(db)) * g.wh;
+    d.val = db;
+    for (const el of [vol, dl, dr]) if (el) el.style.top = (y - 4) + "px";
+    const sv = d.ce.querySelector(".env"); if (sv) sv.remove();
+    $("status").textContent = `음량 ${dbText(db)}`;
+  } else {
+    const [fi, fo] = fadeOf(c), t = tAt(e.clientX);
+    let v = d.side === "l" ? t - c.start : c.start + c.dur - t;
+    v = Math.max(0, Math.min(c.dur - (d.side === "l" ? fo : fi), Math.round(v / (TPS() / 100)) * (TPS() / 100)));   // 0.01초 단위
+    if (v < TPS() / 50) v = 0;
+    d.val = v;
+    const x = t2x(v);
+    if (d.side === "l") { dl.style.left = (x - 4) + "px"; vol.style.left = x + "px"; vol.style.width = Math.max(4, r.width - x - t2x(fo)) + "px"; }
+    else { dr.style.left = (r.width - x - 4) + "px"; vol.style.width = Math.max(4, r.width - x - t2x(fi)) + "px"; }
+    $("status").textContent = `페이드 ${d.side === "l" ? "인" : "아웃"} ${v ? (v / TPS()).toFixed(2) + "초" : "없음"}`;
+  }
+}
+document.addEventListener("dblclick", e => {
+  const v = e.target.closest(".clip .vol"); if (!v) return;
+  const [, c] = findClip(v.closest(".clip").dataset.cid); if (c && gainOf(c)) doOp("set_audio", { clip_id: c.id, db: 0 }).then(() => status("음량을 0 dB로 되돌렸습니다"));
+});
+// 소리 겹쳐 잇기 띠 (사용자가 정한 것만 보인다 — 자르기·컷 연결이 자동으로 거는 짧은 겹침은 숨김)
+function xfBandHtml(x) {
+  const [, l] = findClip(x.left); if (!l) return "";
+  const cut = l.start + l.dur, L = x.p.len, w = Math.max(6, t2x(L));
+  return `<div class="trband xf${S.selSeam === x.id ? " sel" : ""}" data-sid="${x.id}" style="left:${t2x(cut - L / 2)}px;width:${w}px"
+    title="소리 겹쳐 잇기 · ${secsText(L)}\\n양 끝을 끌어 길이 조절 · 눌러서 고른 뒤 Delete로 풀기"><div class="cut" style="left:${t2x(L / 2)}px"></div>
+    <div class="tl">${w > 70 ? "겹쳐 잇기" : ""}</div><div class="bh l"></div><div class="bh r"></div></div>`;
+}
+function dragXf(e, d) {
+  const x = d.seam, [, l] = findClip(x.left), [, r] = findClip(x.right); if (!l || !r) return;
+  const cut = l.start + l.dur, t = tAt(e.clientX);
+  let L = Math.round(2 * Math.abs(t - cut) / (TPS() / 100)) * (TPS() / 100);
+  L = Math.max(TPS() / 100, Math.min(L, 2 * Math.min(l.dur, r.dur)));
+  d.len = L;
+  const el = document.querySelector(`.trband[data-sid="${x.id}"]`);
+  if (el) { el.style.left = t2x(cut - L / 2) + "px"; el.style.width = Math.max(6, t2x(L)) + "px"; const c = el.querySelector(".cut"); if (c) c.style.left = t2x(L / 2) + "px"; }
+  $("status").textContent = `소리 겹쳐 잇기 ${(L / TPS()).toFixed(2)}초`;
+}
+const XF_LENS = [[0.01, "0.01초"], [0.1, "0.1초"], [0.5, "0.5초"], [1, "1초"]];
+function xfPair(c, clientX) {                        // 오른쪽 클릭한 자리에서 가까운 쪽 경계의 맞닿은 짝
+  const [tr] = findClip(c.id), i = tr.clips.findIndex(x => x.id === c.id), t = tAt(clientX);
+  const prev = tr.clips[i - 1], next = tr.clips[i + 1];
+  const pa = prev && prev.start + prev.dur === c.start ? [prev, c] : null, pb = next && next.start === c.start + c.dur ? [c, next] : null;
+  if (pa && pb) return t - c.start < c.start + c.dur - t ? pa : pb;
+  return pa || pb;
+}
+function xfItems(c, clientX) {
+  const pr = xfPair(c, clientX); if (!pr) return [];
+  const [a, b] = pr, ex = S.v.seams.find(x => x.kind === "xfade" && x.left === a.id && x.right === b.id && x.p && x.p.len);
+  const items = XF_LENS.map(([sec, lab]) => [`소리 겹쳐 잇기 ${lab}${ex && Math.abs(ex.p.len - sec * TPS()) < 2 ? " ✓" : ""}`,
+    () => doOp("set_xfade", { left: a.id, right: b.id, length: Math.round(sec * TPS()) }).then(r => { if (r && r.ok) status(`두 소리를 ${lab} 겹쳐 이었습니다 (띠 양 끝을 끌어 길이 조절)`); })]);
+  if (ex) items.push(["겹쳐 잇기 풀기", () => doOp("set_xfade", { left: a.id, right: b.id, length: 0 })]);
+  return ["-", ...items];
+}
+function xfTarget(clientX, clientY) {
+  const auds = S.v.tracks.filter(t => t.kind === "audio" && t.clips.length > 1 && !t.lock);
+  if (!auds.length) return null;
+  let tr = null;
+  for (const el of document.querySelectorAll('.lane[data-kind="audio"]')) {
+    const r = el.getBoundingClientRect();
+    if (clientY >= r.top && clientY < r.bottom) tr = auds.find(t => t.id === el.dataset.tid) || null;
+  }
+  tr = tr || auds[0];
+  const t = tAt(clientX); let best = null;
+  tr.clips.forEach((c, i) => { const n = tr.clips[i + 1]; if (n && n.start === c.start + c.dur) { const d = Math.abs(c.start + c.dur - t); if (!best || d < best.d) best = { d, at: c.start + c.dur, left: c.id, right: n.id, tid: tr.id }; } });
+  return best;
+}
+function xfGhost(tg) {
+  document.querySelectorAll(".trband.ghost").forEach(x => x.remove());
+  if (!tg) return;
+  const lane = document.querySelector(`.lane[data-tid="${tg.tid}"]`); if (!lane) return;
+  const L = TPS() / 2, el = document.createElement("div");
+  el.className = "trband xf ghost"; el.style.left = t2x(tg.at - L / 2) + "px"; el.style.width = Math.max(6, t2x(L)) + "px";
+  el.innerHTML = `<div class="tl">겹쳐 잇기</div>`; lane.appendChild(el);
+}
+// 소리 작업 모드 (왼쪽 아래 '소리')
+function setMode(m) {
+  S.mode = m;
+  document.body.classList.toggle("mode-sound", m === "sound");
+  LANE_H.audio = m === "sound" ? 96 : 46; LANE_H.video = m === "sound" ? 44 : 64;
+  for (const b of document.querySelectorAll("#nav [data-mode]")) b.classList.toggle("on", b.dataset.mode === m);
+  renderTimeline(); renderInspector();
+  status(m === "sound" ? "소리 작업: 노란 선을 위아래로 끌어 음량, 양 끝 점을 좌우로 끌어 페이드, 맞닿은 곳을 오른쪽 클릭해 겹쳐 잇기" : "편집");
+}
+document.addEventListener("click", e => { const b = e.target.closest("#nav [data-mode]"); if (b && !b.disabled) setMode(b.dataset.mode); });
+function soundValuesHelp() {
+  return `<div class="keys"><span>노란 선 위아래</span><span>음량 (무음 ~ +12 dB)</span><span>선 양 끝 점</span><span>페이드 인 · 아웃</span>
+    <span>맞닿은 곳 오른쪽 클릭</span><span>소리 겹쳐 잇기</span><span>파형 위 끌기</span><span>그 트랙만의 구간</span></div>`;
+}
+function soundValues(tr, c) {
+  const [fi, fo] = fadeOf(c), db = gainOf(c);
+  const xf = (l, r) => { const x = S.v.seams.find(s => s.kind === "xfade" && s.left === l && s.right === r && s.p && s.p.len); return x ? secsText(x.p.len) : "없음"; };
+  const i = tr.clips.findIndex(x => x.id === c.id), prev = tr.clips[i - 1], next = tr.clips[i + 1];
+  const pv = prev && prev.start + prev.dur === c.start ? xf(prev.id, c.id) : "—", nx = next && next.start === c.start + c.dur ? xf(c.id, next.id) : "—";
+  return `<h4>음량 · 페이드</h4><div class="prop"><span class="k">음량</span><span class="v">${dbText(db)}</span>
+    <span class="k">페이드 인</span><span class="v">${fi ? secsText(fi) : "없음"}</span><span class="k">페이드 아웃</span><span class="v">${fo ? secsText(fo) : "없음"}</span>
+    <span class="k">앞 겹쳐 잇기</span><span class="v">${pv}</span><span class="k">뒤 겹쳐 잇기</span><span class="v">${nx}</span></div>
+    <div class="note">클립 안 노란 선을 위아래로 끌면 음량(두 번 누르면 0 dB), 선 양 끝 점을 좌우로 끌면 페이드입니다. 두 소리 클립이 맞닿은 곳을 오른쪽 클릭하거나, 왼쪽 '전환'의 '소리 겹쳐 잇기'를 끌어다 놓으면 겹쳐 잇습니다.</div>`;
 }
 // ── 기다리는 작업 알림: 노캣 말풍선(영어, 모든 작업, 3초마다 차례로) · 오른쪽 아래 진행 카드(큰 작업만) ─────────
 // 말풍선을 누르면 사라지고 카드가 열린다. 다시 보려면 노캣 로고를 누른다. 카드는 오른쪽 속성 칸 아래쪽이라 영상을 가리지 않는다.

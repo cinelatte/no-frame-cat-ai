@@ -524,6 +524,20 @@ def mix_chunk(root, segs, t0, length, media_by_id, key, srcfn=None):
         if s.fout and s.end - s.fout < b:
             x1 = (s.end - a) / TPS
             f.append(f"volume=volume='min(1,max(0,({x1:.6f}-t)/{s.fout / TPS:.6f}))':eval=frame")
+        for kk, vv in s.fx:                                    # 소리 탭: 클립 페이드 인·아웃, 음량
+            if kk == "fade":
+                pf = json.loads(vv)
+                if pf.get("fin") and a < s.cstart + pf["fin"]:
+                    x0 = (s.cstart - a) / TPS
+                    f.append(f"volume=volume='min(1,max(0,(t-({x0:.6f}))/{pf['fin'] / TPS:.6f}))':eval=frame")
+                if pf.get("fout") and s.cend - pf["fout"] < b:
+                    x1 = (s.cend - a) / TPS
+                    f.append(f"volume=volume='min(1,max(0,({x1:.6f}-t)/{pf['fout'] / TPS:.6f}))':eval=frame")
+        gain_db = next((json.loads(vv).get("db", 0.0) for kk, vv in s.fx if kk == "gain"), 0.0)
+        if gain_db <= -60:
+            f.append("volume=0")
+        elif gain_db:
+            f.append(f"volume={gain_db:.2f}dB")
         f.append(f"atrim=0:{(b - a) / TPS:.6f}")
         cmd = [ffmpeg, "-v", "error", "-nostdin", "-ss", f"{src / TPS:.6f}", "-t", f"{n_src / TPS:.6f}", "-i", path,
                "-vn", "-af", ",".join(f), "-ac", "2", "-ar", str(MIX_SR), "-f", "f32le", "-"]
@@ -535,6 +549,12 @@ def mix_chunk(root, segs, t0, length, media_by_id, key, srcfn=None):
         want = min(n_out - off, int(round((b - a) / TPS * MIX_SR)))
         if want > 0:
             x = x[:want]
+            if gain_db > 0:                                      # 키운 소리가 찢어지지 않게 0.9 위는 부드럽게 눌러 준다
+                ax = np.abs(x)
+                over = ax > 0.9
+                if over.any():
+                    x = x.copy()
+                    x[over] = np.sign(x[over]) * (0.9 + 0.08 * np.tanh((ax[over] - 0.9) / 0.08))   # 가장 커도 0.98
             buf[off:off + len(x)] += x
     pcm = (np.clip(buf, -1.0, 1.0) * 32767.0).round().astype("<i2")
     part = out + ".part.wav"
