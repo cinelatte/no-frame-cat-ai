@@ -23,7 +23,8 @@ from nfcore.time import TPS
 
 from .media import tools
 
-from nfcore.proc import KW as NOWIN    # 창 없이, 뒤 작업이면 낮은 우선순위로
+from nfcore.proc import KW as NOWIN
+from . import quality    # 창 없이, 뒤 작업이면 낮은 우선순위로
 CHUNK = 10 * TPS
 PROXY_H = 1080
 PROXY_VER = 1
@@ -195,8 +196,9 @@ def _run(cmd, out, ctx, fail):
 def view_size(size):
     """준비물을 만들 화면 크기 (1080까지)."""
     w, h = size
-    if h > PROXY_H:
-        w, h = round(w * PROXY_H / h / 2) * 2, PROXY_H
+    cap = quality.max_h(PROXY_H)                        # 내보내기 중이면 원본 크기 그대로
+    if h > cap:
+        w, h = round(w * cap / h / 2) * 2, cap
     return int(w), int(h)
 
 
@@ -313,7 +315,7 @@ def render_comp(root, key, spec, ctx=None):
             raise RuntimeError("이미지를 겹치지 못했습니다. " + r.stderr.decode("utf-8", "replace")[-300:])
         cmd = [ffmpeg, "-v", "error", "-y", "-loop", "1", "-framerate", rate, "-t", f"{sec:.6f}", "-i", frame,
                "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v", "-map", "1:a",
-               "-frames:v", str(n), "-t", f"{sec:.6f}", "-preset", "ultrafast", "-tune", "stillimage", "-crf", "16", *enc]
+               "-frames:v", str(n), "-t", f"{sec:.6f}", *quality.enc("ultrafast", 16), "-tune", "stillimage", *enc]
         try:
             return _run(cmd, out, ctx, "이미지를 겹치지 못했습니다.")
         finally:
@@ -334,7 +336,7 @@ def render_comp(root, key, spec, ctx=None):
     na = 1 + len(spec["over"])
     cmd = [ffmpeg, "-v", "error", "-y", *src, *ins,
            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-filter_complex", graph, "-map", "[v]", "-map", f"{na}:a",
-           "-frames:v", str(n), "-t", f"{sec:.6f}", "-preset", "veryfast", "-crf", "18", *enc]
+           "-frames:v", str(n), "-t", f"{sec:.6f}", *quality.enc("veryfast", 18), *enc]
     return _run(cmd, out, ctx, "이미지를 겹치지 못했습니다.")
 
 
@@ -418,7 +420,7 @@ def render_seam(root, key, spec, ctx=None):
     na = len(labels)
     cmd = [ffmpeg, "-v", "error", "-y", *inputs, "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
            "-filter_complex", graph, "-map", "[v]", "-map", f"{na}:a", "-frames:v", str(n_all), "-t", f"{sec:.6f}",
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-g", "6", "-keyint_min", "6", "-sc_threshold", "0",
+           "-c:v", "libx264", *quality.enc("veryfast", 18), "-g", "6", "-keyint_min", "6", "-sc_threshold", "0",
            "-pix_fmt", "yuv420p", "-r", rate, "-c:a", "aac", "-b:a", "32k", "-movflags", "+faststart"]
     return _run(cmd, out, ctx, "전환을 만들지 못했습니다.")
 

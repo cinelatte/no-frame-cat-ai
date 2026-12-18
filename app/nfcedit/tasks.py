@@ -59,6 +59,12 @@ class Tasks:
         for j in pend:
             kinds.setdefault(j.kind, []).append(j)
         out = []
+        ex = getattr(self.api, "_export", None)
+        if ex and ex.state:
+            f = ex.state.get("f") or 0
+            word = "Saving" if ex.state.get("kind") == "clip" else "Exporting"
+            out.append({"id": "export", "big": True, "bubble": f"{word} {int(f * 100)}%", "title": ex.state.get("title", "내보내는 중"),
+                        "detail": ex.state.get("msg", ""), "f": f, "stop": "export"})
         sd = self.api._sound
         pt = sd.parts
         if pt.get("state") == "busy":

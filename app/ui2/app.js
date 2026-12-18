@@ -1272,6 +1272,7 @@ window.nfc = {
     else if (e.type === "sound") onSound(e.sound);
     else if (e.type === "parts") onParts(e.parts);
     else if (e.type === "tasks") onTasks(e.tasks);
+    else if (e.type === "exported") toast(`${e.text}: ${e.path}`, { long: false, buttons: [{ label: "폴더 열기", fn: () => api.reveal_path(e.path) }] });
     else if (e.type === "canvas_click") canvasClick(e);
     else if (e.type === "comp") { S.compPending = e.pending || []; if (!S.playing) updateStage(); }
     else if (e.type === "jobs") { S.jobsBusy = !!e.busy; setLogo(); }       // 작업 글은 노캣 말풍선이 보여 준다
@@ -1295,7 +1296,7 @@ function selOne() { return S.sel.size === 1 ? findClip([...S.sel][0])[1] : null;
 const MENUS = {
   file: [["새 프로젝트", "Ctrl+N", () => newProject()], ["열기…", "Ctrl+O", () => openProject()], null,
     ["저장", "Ctrl+S", () => save(false)], ["다른 이름으로 저장…", "", () => save(true)], null,
-    ["영상 불러오기…", "Ctrl+I", () => importMedia()], ["내보내기…", "", null, LATER], null,
+    ["영상 불러오기…", "Ctrl+I", () => importMedia()], ["내보내기…", "Ctrl+E", () => exportAsk(), hasClips], null,
     ["기록 폴더 열기", "", () => api.reveal_log()]],
   edit: [["되돌리기", "Ctrl+Z", () => CMD.undo(), () => S.v && S.v.undo], ["다시 하기", "Ctrl+Y", () => CMD.redo(), () => S.v && S.v.redo], null,
     ["잘라내기", "Ctrl+X", null, LATER], ["복사", "Ctrl+C", null, LATER], ["붙이기", "Ctrl+V", null, LATER], null,
@@ -1401,6 +1402,7 @@ const CMD = {
   undo() { api.undo().then(apply); },
   redo() { api.redo().then(apply); },
   save() { save(false); },
+  export() { exportAsk(); },
   copy() { toast("복사·붙여넣기는 다음 단계에서 넣습니다"); }, cut() { CMD.copy(); }, paste() { CMD.copy(); },
   play_pause() {
     if (S.stage && !S.playing) { S.stage = null; $("stage").hidden = true; sendLayout(); }
@@ -1989,7 +1991,8 @@ $("pool").addEventListener("pointerdown", () => { S.focus = "pool"; }, true);
 $("timeline").addEventListener("pointerdown", () => { S.focus = "timeline"; }, true);
 $("bImport").onclick = importMedia;
 $("bImportTop").onclick = importMedia;
-$("bExport").onclick = () => toast("내보내기는 다음 단계에서 열립니다");
+$("bExport").onclick = () => exportAsk();
+$("navExport").onclick = () => exportAsk();
 $("vzoomSlot").appendChild($("vzoom"));
 fillIcons();
 $("tPlay").innerHTML = ICON("play");
@@ -2123,6 +2126,7 @@ function soundMenu(c, x, y) {
     : [["배경음악 없애기", () => setNobgm(ids, nobgmDefault())], ["소리 손질… (처리 설정 고르기)", () => openSound(c)]];
   if (r) items.push("-", [rangeMuted(r.t0, r.t1, null, "fill", r.tid) ? "이 구간 채우기 풀기" : "이 구간 비슷한 배경 소리로 채우기", () => fillRange(c)],
     [rangeMuted(r.t0, r.t1, null, "mute", r.tid) ? "이 구간 무음 풀기" : "이 구간 무음", () => CMD.silence()]);
+  items.push("-", ["이 소리 저장… (MP3 · WAV · 영상)", () => clipSaveAsk(c)]);
   items.push(...xfItems(c, x));
   if (sd && sd.state === "error") items.push("-", ["다시 해 보기", () => api.sound_retry(c.id).then(apply)]);
   if (sd && sd.state === "need" && (S.v.parts || {}).state !== "busy") items.push("-", ["배경음악 없애기 부품 받기", partsAsk]);
@@ -2570,6 +2574,53 @@ function soundValues(tr, c) {
     <span class="k">앞 겹쳐 잇기</span><span class="v">${pv}</span><span class="k">뒤 겹쳐 잇기</span><span class="v">${nx}</span></div>
     <div class="note">클립 안 노란 선을 위아래로 끌면 음량(두 번 누르면 0 dB), 선 양 끝 점을 좌우로 끌면 페이드입니다. 두 소리 클립이 맞닿은 곳을 오른쪽 클릭하거나, 왼쪽 '전환'의 '소리 겹쳐 잇기'를 끌어다 놓으면 겹쳐 잇습니다.</div>`;
 }
+// ── 내보내기 ─────────────────────────────────────────
+function radios(name, opts, val) {
+  return `<div class="xopts">${opts.map(([v, label, dis, tip]) => `<label class="xo${dis ? " dis" : ""}" title="${esc(tip || "")}"><input type="radio" name="${name}" value="${v}"${v === val ? " checked" : ""}${dis ? " disabled" : ""}> ${label}</label>`).join("")}</div>`;
+}
+async function exportAsk() {
+  if (!hasClips()) return toast("내보낼 클립이 없습니다");
+  if (S.tasks && S.tasks.some(t => t.id === "export")) return toast("이미 내보내는 중입니다");
+  const v = S.v, r = S.range && S.range.t1 > S.range.t0 ? S.range : null;
+  const html = `<h3>내보내기</h3>
+    <div class="xrow"><b>종류</b>${radios("xk", [["video", "영상 (MP4)"], ["wav", "소리만 (WAV)"], ["mp3", "소리만 (MP3)"]], S.xLast || "video")}</div>
+    <div class="xrow"><b>범위</b>${radios("xr", [["all", `전체 (${secsText(v.end)})`], ["range", r ? `고른 구간 (${tc(r.t0)} ~ ${tc(r.t1)})` : "고른 구간 (없음)", !r]], r ? "range" : "all")}</div>
+    <div class="xrow" id="xsize"><b>해상도</b>${radios("xs", [["orig", `원본 그대로 (${v.size.join("×")})`], ["4k", "4K (3840×2160)"]], "orig")}</div>
+    <div class="note" id="x4k" hidden>1080p 영상을 4K로 늘려도 화질이 좋아지지는 않습니다 (원본 수준 그대로). 유튜브처럼 4K로 올리면 더 높은 화질로 압축해 주는 곳에 올릴 때 쓰세요. 내보내는 시간이 3~4배 걸립니다.</div>
+    <p class="dim">처리한 조각(컷 연결·전환·이미지·색감)은 원본 화질로 다시 만들어 넣습니다. 내보내는 동안에도 편집할 수 있습니다.</p>`;
+  const go = ask(html, [["취소", false], ["내보내기…", true, "primary"]]);
+  const sync = () => {
+    const k = document.querySelector('input[name="xk"]:checked').value;
+    $("xsize").hidden = k !== "video";
+    $("x4k").hidden = k !== "video" || document.querySelector('input[name="xs"]:checked').value !== "4k";
+  };
+  for (const el of document.querySelectorAll('#mBody input[type="radio"]')) el.addEventListener("change", sync);
+  const vals = {};
+  $("mBody").addEventListener("change", () => { for (const n of ["xk", "xr", "xs"]) { const el = document.querySelector(`input[name="${n}"]:checked`); if (el) vals[n] = el.value; } });
+  for (const n of ["xk", "xr", "xs"]) { const el = document.querySelector(`input[name="${n}"]:checked`); if (el) vals[n] = el.value; }
+  sync();
+  if (!(await go)) return;
+  S.xLast = vals.xk;
+  const opts = { range: vals.xr === "range" && r ? [r.t0, r.t1] : null, size: vals.xs };
+  const res = vals.xk === "video" ? await api.export_start("video", opts) : await api.export_start("audio", Object.assign(opts, { fmt: vals.xk }));
+  if (!res.ok) return toast(res.error, { err: true });
+  if (res.cancel) return;
+  status(`내보내기를 시작했습니다: ${res.path}`);
+}
+async function clipSaveAsk(c) {
+  const m = mediaOf(c.media) || {}, isVid = m.kind === "video";
+  const html = `<h3>이 소리 저장</h3><p class="dim">${esc(c.name || "")}</p>
+    <div class="xrow"><b>범위</b>${radios("cs", [["file", "원본 파일 전체", false, "NO BGM CAT과 같이 소재 파일 전체의 손질 결과 (배경음악 없애기·구간 채우기·무음 구간)"], ["clip", "타임라인에 쓴 부분만", false, "이 클립 구간만, 음량·페이드까지"]], "file")}</div>
+    <div class="xrow"><b>형식</b>${radios("cf", [["mp3", "MP3 (320kbps)"], ["wav", "WAV"], ["video", isVid ? "영상 (소리만 바꿈)" : "영상 (영상이 없는 파일)", !isVid]], "mp3")}</div>
+    <p class="dim">원본 파일 전체를 영상으로 저장하면 화면은 다시 압축하지 않습니다. 이름은 NO BGM CAT과 같은 규칙(원본이름_NoBgmCat…)으로 미리 채워 둡니다.</p>`;
+  const go = ask(html, [["취소", false], ["저장…", true, "primary"]]);
+  const vals = { cs: "file", cf: "mp3" };
+  $("mBody").addEventListener("change", () => { for (const n of ["cs", "cf"]) { const el = document.querySelector(`input[name="${n}"]:checked`); if (el) vals[n] = el.value; } });
+  if (!(await go)) return;
+  const res = await api.save_clip(c.id, vals.cs, vals.cf);
+  if (!res.ok) return toast(res.error, { err: true });
+  if (!res.cancel) status(`저장을 시작했습니다: ${res.path}`);
+}
 // ── 기다리는 작업 알림: 노캣 말풍선(영어, 모든 작업, 3초마다 차례로) · 오른쪽 아래 진행 카드(큰 작업만) ─────────
 // 말풍선을 누르면 사라지고 카드가 열린다. 다시 보려면 노캣 로고를 누른다. 카드는 오른쪽 속성 칸 아래쪽이라 영상을 가리지 않는다.
 function initTasks() {
@@ -2632,6 +2683,13 @@ function renderCard() {
   }
   if (S.cardOff) { c.hidden = true; return; }
   const t = big[0], more = big.length > 1 ? ` · 다른 작업 ${big.length - 1}개` : "";
+  if (c.dataset.tid === t.id && c.dataset.live === "1" && !c.hidden) {     // 같은 작업이면 글과 막대만 (누르는 중에 버튼이 바뀌지 않게)
+    c.querySelector(".tct").textContent = t.title;
+    c.querySelector(".bar i").style.width = Math.round((t.f || 0) * 100) + "%";
+    c.querySelector(".tcd").textContent = (t.detail || "") + more;
+    return;
+  }
+  c.dataset.tid = t.id;
   c.innerHTML = `<div class="tch"><span class="tct">${esc(t.title)}</span><span>${t.stop ? `<button data-tc="${t.stop}" title="멈추기">${ICON("pause")}</button>` : ""}<button data-tc="close" title="닫기">✕</button></span></div>
     <div class="bar"><i style="width:${Math.round((t.f || 0) * 100)}%"></i></div><div class="tcd">${esc((t.detail || "") + more) || "&nbsp;"}</div>`;
   c.dataset.live = "1"; c.hidden = false;

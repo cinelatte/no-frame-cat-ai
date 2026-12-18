@@ -488,12 +488,15 @@ def fx_chain(root, fx):
 # ── 만들기 ────────────────────────────────────────────────
 
 def view_size(W, H, max_h=1080):
+    from . import quality
+    max_h = quality.max_h(max_h)                       # 내보내기 중이면 원본 크기 그대로
     if H > max_h:
         return int(round(W * max_h / H / 2) * 2), max_h
     return int(W) // 2 * 2, int(H) // 2 * 2
 
 
 def _encoder(out, w, h, n, audio_src=None):
+    from nfcedit import quality
     from nfcedit.media import tools
     from nfcedit.prep import NOWIN
     ffmpeg, _ = tools()
@@ -502,7 +505,7 @@ def _encoder(out, w, h, n, audio_src=None):
            "-i", "-"] + (["-i", audio_src, "-map", "0:v", "-map", "1:a:0?"] if audio_src else
                          ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v", "-map", "1:a"]) + [
            "-vf", "scale=flags=bicubic+accurate_rnd+full_chroma_int:sws_dither=none,format=yuv420p",
-           "-frames:v", str(n), "-t", f"{n / FPS:.6f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+           "-frames:v", str(n), "-t", f"{n / FPS:.6f}", "-c:v", "libx264", *quality.enc("veryfast", 18),
            "-g", "6", "-keyint_min", "6", "-sc_threshold", "0", "-pix_fmt", "yuv420p",
            "-c:a", "aac", "-b:a", "160k" if audio_src else "32k", "-movflags", "+faststart", out + ".part.mp4"]
     return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **NOWIN)

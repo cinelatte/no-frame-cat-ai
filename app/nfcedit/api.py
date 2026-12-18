@@ -27,6 +27,7 @@ from .player import NullViewer
 from .seams import SeamDesk
 from .sound import SoundDesk
 from .tasks import Tasks
+from .export import Export, nbc_name
 
 AUTOSAVE_SEC = 60
 
@@ -90,6 +91,7 @@ class Api:
         self._seams = SeamDesk(self)
         self._sound = SoundDesk(self)
         self._tasks = Tasks(self)
+        self._export = Export(self)
         threading.Thread(target=self._autosave_loop, daemon=True).start()
         threading.Thread(target=self._prepare_black, daemon=True).start()
         threading.Thread(target=self._setup_cache, daemon=True).start()
@@ -987,6 +989,66 @@ class Api:
         mn, mx = cache[key]
         return {"src": src, "mn": mn, "mx": mx, "a": a, "b": b, "n": n}
 
+    # ── 내보내기 ──────────────────────────────────────────
+    def _save_dialog(self, start, name, kind):
+        if not self._dialogs or not hasattr(self._dialogs, "save_file"):
+            raise ValueError("저장 창을 열 수 없습니다")
+        got = self._dialogs.save_file(start, name, kind)
+        if not got:
+            return None
+        ext = {"mp4": ".mp4", "wav": ".wav", "mp3": ".mp3", "mov": ".mov", "mkv": ".mkv", "webm": ".webm", "m4v": ".m4v"}.get(kind, "")
+        if ext and not got.lower().endswith(ext):
+            got += ext
+        return got
+
+    @safe
+    def export_start(self, kind, opts):
+        """영상(mp4) · 소리만(wav/mp3) 내보내기. opts: {fmt, range: [t0, t1] | None, size: orig | 4k}. 저장 창을 먼저 연다."""
+        if self._export.state:
+            raise ValueError("이미 내보내는 중입니다")
+        if not self._ed.timeline.end:
+            raise ValueError("내보낼 클립이 없습니다")
+        fmt = "mp4" if kind == "video" else (opts or {}).get("fmt", "wav")
+        start = self._settings.get("export_dir") or (os.path.dirname(self._ed.path) if self._ed.path else self._settings.get("last_dir", ""))
+        path = self._save_dialog(start, self._ed.project.name or "영상", fmt)
+        if not path:
+            return {"cancel": True}
+        self._settings["export_dir"] = os.path.dirname(path)
+        self._save_settings()
+        self._export.start(kind, dict(opts or {}, fmt=fmt, path=path))
+        return {"path": path}
+
+    @safe
+    def save_clip(self, clip_id, scope, fmt):
+        """NO BGM CAT 저장: 소리 클립의 손질 결과를 원본 파일 전체(scope=file) 또는 타임라인에 쓴 부분만(clip)으로. fmt: mp3 | wav | video"""
+        if self._export.state:
+            raise ValueError("이미 내보내는 중입니다")
+        p = self._ed.project
+        hit = p.timeline.find(clip_id)
+        if not hit or not hit[1] or not hit[1].media:
+            raise ValueError("소리 클립을 찾지 못했습니다")
+        c = hit[1]
+        m = p.media_by_id()[c.media]
+        name = nbc_name(m, c, scope, fmt)
+        kind = fmt if fmt != "video" else os.path.splitext(name)[1].lstrip(".").lower()
+        if fmt == "video" and m.kind != "video":
+            raise ValueError("영상이 없는 소리 파일입니다. MP3나 WAV로 저장해 주세요")
+        path = self._save_dialog(os.path.dirname(m.path), os.path.splitext(name)[0], kind)
+        if not path:
+            return {"cancel": True}
+        self._export.start("clip", {"clip_id": clip_id, "scope": scope, "fmt": fmt, "path": path})
+        return {"path": path}
+
+    @safe
+    def reveal_path(self, path):
+        """내보낸 파일이 있는 폴더를 열고 그 파일을 고른다."""
+        if os.name == "nt" and os.path.exists(path):
+            import subprocess
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+        elif os.name == "nt":
+            os.startfile(os.path.dirname(path))
+        return {}
+
     @safe
     def tasks(self):
         return {"tasks": self._tasks.view()}
@@ -996,6 +1058,8 @@ class Api:
         """진행 카드의 멈추기: 부품 받기 · 배경음악 없애기."""
         if tid == "parts":
             self._sound.cancel_parts()
+        elif tid == "export":
+            self._export.cancel()
         elif tid == "bgm":
             self._sound.cancel_bgm()
         return {}

@@ -1,4 +1,4 @@
-"""소리 탭 시험 (devserver2 8779, 파일 scene4·scene5, 주소 ?dev&noparts):
+"""소리 탭 시험 (devserver2 8779, 파일 scene4·scene5, NFC_SEAM_AUTO=0 — 컷 체크리스트가 저절로 열리지 않게, 주소 ?dev&noparts):
 섞기 — 음량(무음·+6dB)·페이드 인이 실제 소리에 들어감 · 화면 — 노란 음량선 위로 끌기 → +dB · 두 번 누르면 0dB ·
 페이드 점 끌기 → 페이드 인과 꺾인 선 · 맞닿은 곳 오른쪽 클릭 → 겹쳐 잇기 0.5초 → 띠 → 끝 끌어 길이 → Delete로 풀기 ·
 '전환'의 '소리 겹쳐 잇기' 끌어다 놓기 · 왼쪽 아래 '소리' → 소리 작업 모드(소리 트랙 크게 · 오른쪽 음량·페이드 값)."""
@@ -56,9 +56,10 @@ with sync_playwright() as p:
     page.goto(URL); page.wait_for_function("window.__nfcState && window.__nfcState.v")
     page.keyboard.press("Control+i")
     page.wait_for_function("__nfcState.v.tracks.some(t => t.kind === 'audio' && t.clips.length === 2)", timeout=60000)
+    page.wait_for_function("__nfcState.v.seam_ready !== false && !(__nfcState.tasks || []).some(t => t.id === 'cutscan')", timeout=60000)
     page.wait_for_timeout(1500)
-    if page.locator("#modal:not([hidden])").count():
-        page.locator("#modal button:has-text('나중에')").click(); page.wait_for_timeout(300)
+    if page.locator("#modal:not([hidden])").count():              # 컷 체크리스트가 저절로 열렸으면 나중에
+        page.locator("#modal button:has-text('나중에')").first.click(); page.wait_for_timeout(300)
     A = "__nfcState.v.tracks.find(t => t.kind === 'audio').clips"
     FX = f"(i => ({A})[i].fx.map(f => [f.kind, f.p]))"
     vol = page.locator(".clip.a .vol").first

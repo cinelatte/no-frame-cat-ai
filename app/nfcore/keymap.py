@@ -12,7 +12,7 @@ CAMTASIA = {
     "Ctrl+Delete": "ripple_delete",  # 그 시간을 모든 트랙에서 잘라 내고 당겨 붙이기
     "Shift+S": "silence",            # 고른 구간을 무음으로
     "Ctrl+Z": "undo", "Ctrl+Y": "redo", "Ctrl+Shift+Z": "redo",
-    "Ctrl+S": "save", "Ctrl+C": "copy", "Ctrl+X": "cut", "Ctrl+V": "paste",
+    "Ctrl+S": "save", "Ctrl+E": "export", "Ctrl+C": "copy", "Ctrl+X": "cut", "Ctrl+V": "paste",
     "Space": "play_pause",
     # 프레임 단위 (프리미어)
     "Left": "step_-1", "Right": "step_+1",

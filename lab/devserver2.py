@@ -35,6 +35,10 @@ class Dialogs:
     def pick_folder(self, start):
         return os.environ.get("NFC_DEV_FOLDER") or None
 
+    def save_file(self, start, name, kind):
+        d = os.environ.get("NFC_DEV_EXPORT")             # 시험: 이 폴더에 이름.확장자로
+        return os.path.join(d, f"{name}.{kind}") if d else None
+
     def save_project(self, start, name):
         return os.environ.get("NFC_DEV_SAVE") or None
 
