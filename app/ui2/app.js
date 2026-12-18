@@ -818,10 +818,17 @@ function drawWaves() {
     cv.width = width; cv.height = height;
     const g = cv.getContext("2d"); g.fillStyle = color;
     const src = +cv.dataset.src / TPS() * 100, len = +cv.dataset.dur / TPS() * 100, mid = height / 2;
+    const c = cv.dataset.cid ? findClip(cv.dataset.cid)[1] : null, sd = c && SND()[c.id], done = !!(sd && sd.state === "done");
+    const marks = c && (sndRanges(c, "mute").length || sndRanges(c, "fill").length);
     for (let x = 0; x < width; x++) {
       const i0 = Math.floor(src + x / width * len), i1 = Math.max(i0 + 1, Math.floor(src + (x + 1) / width * len));
       let v = 0; for (let i = i0; i < i1 && i < w.length; i++) if (w[i] > v) v = w[i];
+      if (marks) { const kd = sndKindAt(c, (i0 + i1) / 2 / 100 * TPS(), done); g.fillStyle = WAVE_COL[kd] || color; }   // 무음은 흐리게, 채운 곳은 주황
       const h = v / 255 * (height - 2); if (h > 0.5) g.fillRect(x, mid - h / 2, 1, h);
+    }
+    if (marks) for (const r of sndRanges(c, "mute")) {        // 무음 구간: 가운데 납작한 선
+      const l = (r[0] / TPS() * 100 - src) / len * width, rr = (r[1] / TPS() * 100 - src) / len * width;
+      if (rr > 0 && l < width) { g.fillStyle = "rgba(220,220,225,.8)"; g.fillRect(Math.max(0, l), Math.round(mid), Math.min(width, rr) - Math.max(0, l), 1); }
     }
   }
 }
@@ -848,12 +855,12 @@ function clipHtml(tr, c, isSel, isPartner, seamLeft) {
     const f = fxOf(c, "fill");
     if (f) for (const [a, b] of f.p.ranges) {
       const l = Math.max(0, a - c.src_in), r = Math.min(c.dur, b - c.src_in);
-      if (r > l) extra += `<div class="fr" style="left:${t2x(l)}px;width:${t2x(r - l)}px" title="비슷한 배경 소리로 채운 구간"></div>`;
+      if (r > l) extra += `<div class="fr${(SND()[c.id] || {}).state === "done" ? "" : " pend"}" style="left:${t2x(l)}px;width:${t2x(r - l)}px" title="비슷한 배경 소리로 채운 구간"></div>`;
     }
     const sd = SND()[c.id];
     if (sd) { extra += sndBadge(sd); if (sd.wave && S.waves[sd.wave]) wk = sd.wave; }
   }
-  if (k === "a" && S.waves[wk]) extra += `<canvas class="wave" data-media="${wk}" data-src="${c.src_in}" data-dur="${c.dur}"></canvas>`;
+  if (k === "a" && S.waves[wk]) extra += `<canvas class="wave" data-media="${wk}" data-cid="${c.id}" data-src="${c.src_in}" data-dur="${c.dur}"></canvas>`;
   const seam = seamLeft ? S.v.seams.find(s => s.right === c.id) : null;
   const seamEl = seam ? `<div class="seam" style="left:0" title="컷 연결 처리: ${esc(seam.kind)}"></div>` : "";
   const cls = ["clip", k, isImg ? "img" : "", isSel ? "sel" : "", isPartner ? "partner" : "", c.mute ? "muted" : "",
@@ -2089,6 +2096,8 @@ function sndStatText(sd) {
     : sd.msg || "손질하지 못했습니다";
 }
 function soundHtml(tr, c) {
+  sndEnsure(c);
+  if (S.bigSnd && S.bigSnd !== c.id) setTimeout(() => openBigSound(c), 0);     // 크게 연 화면도 고른 클립으로
   const nb = fxOf(c, "nobgm"), p = nb ? nb.p : nobgmDefault(), sd = SND()[c.id];
   const fills = (fxOf(c, "fill") || { p: { ranges: [] } }).p.ranges, mutes = (fxOf(c, "mute") || { p: { ranges: [] } }).p.ranges;
   const lst = [...fills.map(r => [r, "fill"]), ...mutes.map(r => [r, "mute"])].filter(([r]) => r[1] > c.src_in && r[0] < c.src_in + c.dur)
@@ -2100,85 +2109,225 @@ function soundHtml(tr, c) {
     <div class="seg" style="margin:6px 0"><button data-sndw="0" class="${nb && !p.strong ? "on" : ""}"${nb ? "" : " disabled"}>기본</button><button data-sndw="1" class="${nb && p.strong ? "on" : ""}"${nb ? "" : " disabled"}>더 강하게</button></div>
     ${ck("voice", "대사만 남기기 (효과음·주변 소리도 지움)")}${ck("denoise", "녹음 잡음 제거")}${ck("loud", "원래 음량으로 키우기")}
     ${partsLine()}
-    <div class="sndHead"><span>파형</span><span class="dim">끌어서 구간 고르기 · 휠로 확대 · 두 번 눌러 전체</span></div>
-    <canvas id="sndWave" data-cid="${c.id}" height="84"></canvas>
-    <div class="btnRow"><button data-sndf="fill" disabled class="wide" title="고른 구간을 같은 소리의 비슷한 배경 소리로 덮기">배경 소리로 채우기</button><button data-sndf="mute" disabled>무음</button><button data-sndf="play" disabled>▶ 구간 듣기</button></div>
+    <div class="sndHead"><span>파형</span><span class="swzr"><button data-swz="out" title="축소">−</button><span class="swzv">전체</span><button data-swz="in" title="확대">+</button>
+      <button data-swz="all" title="전체 보기">전체</button><button data-act="bigOpen" title="타임라인 자리에 크게 열기">크게 열기</button></span></div>
+    <canvas id="sndWave" class="sndWv" data-cid="${c.id}"></canvas><div class="sbar"><i></i></div>
+    <div class="dim sndTip">끌어서 구간 · 휠 확대 · Shift+휠 좌우 · 두 번 눌러 전체</div>
+    <div class="btnRow"><button data-sndf="fill" disabled class="wide" title="고른 구간을 같은 소리의 비슷한 배경 소리로 덮기">배경 소리로 채우기</button><button data-sndf="mute" disabled>무음</button><button data-sndf="play" disabled title="고른 구간 듣기">▶ 듣기</button></div>
     ${lst.length ? `<div class="fills">${lst.map(([r, k]) => `<div class="fl"><i class="${k}"></i><span class="mono">${tc(c.start + r[0] - c.src_in)} ~ ${tc(c.start + r[1] - c.src_in)}</span>
       <span class="dim">${k === "fill" ? "배경 소리" : "무음"}</span><button data-sndp="${r[0]},${r[1]}" title="듣기">▶</button><button data-sndx="${k}:${r[0]},${r[1]}" title="지우기">✕</button></div>`).join("")}</div>` : ""}
     <div class="btnCol"><button data-cmbp="1" class="${S.v.bypass ? "on" : ""}">${S.v.bypass ? "손질 전 소리 끄기" : "손질 전 소리와 비교 (잠시 끄고 듣기)"}</button>
       ${sd && sd.state === "error" ? `<button data-act="sndRetry">다시 해 보기</button>` : ""}</div></div>`;
 }
-// 확대 파형: 보는 구간 S.sw = {cid, v0, v1} (소재 시간), 고른 구간 S.sws = {a, b}
-function sndWaveDraw() {
-  const cv = $("sndWave"); if (!cv) return;
-  const [tr, c] = findClip(cv.dataset.cid); if (!c) return;
+// 확대 파형 (오른쪽 칸 #sndWave · 크게 여는 소리 편집 #bigWave, 같은 보기를 함께 씀)
+// 보는 구간 S.sw = {cid, v0, v1} (소재 시간), 고른 구간 S.sws = {a, b}. 확대하면 그 구간만 자세한 파형을 따로 받아 그린다 (가장 크게: 1칸 0.5ms).
+// 처리 결과를 그대로 보이게: 무음 구간은 원래 파형을 흐리게 + 가운데 납작한 선, 채운 구간은 결과가 나오면 주황 파형, 만드는 동안은 흐리게 + 빗금.
+function sndClip() { const id = S.sw && S.sw.cid; return id ? findClip(id)[1] : null; }
+function sndCanvases() { return [...document.querySelectorAll("canvas.sndWv")]; }
+function sndEnsure(c) {
   if (!S.sw || S.sw.cid !== c.id) { S.sw = { cid: c.id, v0: c.src_in, v1: c.src_in + c.dur }; S.sws = null; }
-  const sd = SND()[c.id], wk = sd && sd.wave && S.waves[sd.wave] ? sd.wave : c.media, w = S.waves[wk];
-  const W = cv.width = Math.max(100, Math.round(cv.clientWidth)), H = cv.height, g = cv.getContext("2d");
-  const css = getComputedStyle(document.documentElement);
+  const lo = c.src_in, hi = c.src_in + c.dur;
+  if (S.sw.v1 - S.sw.v0 > hi - lo) { S.sw.v0 = lo; S.sw.v1 = hi; }
+  if (S.sw.v0 < lo) { S.sw.v1 += lo - S.sw.v0; S.sw.v0 = lo; }
+  if (S.sw.v1 > hi) { S.sw.v0 -= S.sw.v1 - hi; S.sw.v1 = hi; S.sw.v0 = Math.max(lo, S.sw.v0); }
+}
+function sndMinSpan(W) { return Math.max(TPS() / 100, W * TPS() / 2000); }       // 1칸 = 0.5ms 까지
+function sndRanges(c, kind) { return ((fxOf(c, kind) || { p: { ranges: [] } }).p.ranges) || []; }
+// 시각 t(소재 시간)의 처리 상태: "mute" | "fill" (결과 있음) | "pend" (채우기 만드는 중) | ""
+function sndKindAt(c, t, done) {
+  for (const r of sndRanges(c, "mute")) if (t >= r[0] && t < r[1]) return "mute";
+  for (const r of sndRanges(c, "fill")) if (t >= r[0] && t < r[1]) return done ? "fill" : "pend";
+  return "";
+}
+const WAVE_COL = { "": null, mute: "rgba(176,226,204,.16)", fill: "#e8a838", pend: "rgba(176,226,204,.25)" };
+function sndDetail(cv, c, W, src) {
+  const d = (S.wdet || {})[cv.id];
+  const want = `${src}|${Math.round(S.sw.v0)}|${Math.round(S.sw.v1)}|${W}`;
+  if (d && d.want === want) return d.ok ? d : null;
+  if (!S.wdet) S.wdet = {};
+  if (d && d.busy === want) return null;
+  clearTimeout(S.wdetT && S.wdetT[cv.id]);
+  S.wdetT = S.wdetT || {};
+  S.wdetT[cv.id] = setTimeout(() => {
+    S.wdet[cv.id] = { want: d && d.want, ok: d && d.ok, mn: d && d.mn, mx: d && d.mx, busy: want };
+    api.wave_detail(c.id, Math.round(S.sw.v0), Math.round(S.sw.v1), W).then(r => {
+      if (!r || !r.ok) return;
+      const dec = b => { const s = atob(b), a = new Int8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = (s.charCodeAt(i) << 24) >> 24; return a; };
+      S.wdet[cv.id] = { want: `${r.src}|${r.a}|${r.b}|${r.n}`, ok: true, mn: dec(r.mn), mx: dec(r.mx) };
+      drawSndCanvas(cv);
+    });
+  }, 120);
+  return null;
+}
+function drawSndCanvas(cv) {
+  const c = findClip(cv.dataset.cid)[1]; if (!c) return;
+  sndEnsure(c);
+  const sd = SND()[c.id], done = !!(sd && sd.state === "done"), wk = sd && sd.wave && S.waves[sd.wave] ? sd.wave : c.media, w = S.waves[wk];
+  const big = cv.id === "bigWave", foot = big ? 16 : 0;
+  const W = cv.width = Math.max(100, Math.round(cv.clientWidth)), H = cv.height = Math.max(40, Math.round(cv.clientHeight)), g = cv.getContext("2d");
+  const WH = H - foot, mid = WH / 2, base = getComputedStyle(document.documentElement).getPropertyValue("--wave").trim() || "#4b8f70";
   g.clearRect(0, 0, W, H);
-  const x = t => (t - S.sw.v0) / (S.sw.v1 - S.sw.v0) * W;
-  const band = (a, b, col) => { const l = Math.max(0, x(a)), r = Math.min(W, x(b)); if (r > l) { g.fillStyle = col; g.fillRect(l, 0, r - l, H); } };
-  for (const r of (fxOf(c, "fill") || { p: { ranges: [] } }).p.ranges) band(r[0], r[1], "rgba(232,168,56,.22)");
-  for (const r of (fxOf(c, "mute") || { p: { ranges: [] } }).p.ranges) band(r[0], r[1], "rgba(140,140,150,.25)");
-  if (w) {
-    g.fillStyle = css.getPropertyValue("--wave").trim() || "#4b8f70";
-    const per = (S.sw.v1 - S.sw.v0) / TPS() * 100 / W, mid = H / 2;
-    for (let i = 0; i < W; i++) {
-      const s0 = S.sw.v0 / TPS() * 100 + i * per, i0 = Math.floor(s0), i1 = Math.max(i0 + 1, Math.floor(s0 + per));
-      let v = 0; for (let k = i0; k < i1 && k < w.length; k++) if (w[k] > v) v = w[k];
-      const h = v / 255 * (H - 4); if (h > 0.5) g.fillRect(i, mid - h / 2, 1, h);
-    }
+  const span = S.sw.v1 - S.sw.v0, x = t => (t - S.sw.v0) / span * W, tAtX = i => S.sw.v0 + (i + 0.5) / W * span;
+  const comp = v => Math.sign(v) * Math.pow(Math.abs(v), 0.6);
+  const det = sndDetail(cv, c, W, wk);
+  for (let i = 0; i < W; i++) {
+    const k = sndKindAt(c, tAtX(i), done);
+    g.fillStyle = WAVE_COL[k] || base;
+    let top, bot;
+    if (det) { top = comp(det.mx[i] / 127); bot = comp(det.mn[i] / 127); }
+    else if (w) {
+      const s0 = S.sw.v0 / TPS() * 100 + i * span / TPS() * 100 / W, i0 = Math.floor(s0), i1 = Math.max(i0 + 1, Math.floor(s0 + span / TPS() * 100 / W));
+      let v = 0; for (let q = i0; q < i1 && q < w.length; q++) if (w[q] > v) v = w[q];
+      top = v / 255; bot = -top;
+    } else continue;
+    const y0 = mid - top * (WH / 2 - 2), y1 = mid - bot * (WH / 2 - 2);
+    if (y1 - y0 >= 0.5) g.fillRect(i, y0, 1, Math.max(1, y1 - y0));
   }
-  const lo = x(c.src_in), hi = x(c.src_in + c.dur);              // 클립 밖(소재의 남는 부분)은 어둡게
-  g.fillStyle = "rgba(0,0,0,.45)"; if (lo > 0) g.fillRect(0, 0, lo, H); if (hi < W) g.fillRect(hi, 0, W - hi, H);
+  for (const r of sndRanges(c, "mute")) {                       // 무음: 납작한 선 + 옅은 덮개
+    const l = Math.max(0, x(r[0])), rr = Math.min(W, x(r[1])); if (rr <= l) continue;
+    g.fillStyle = "rgba(150,150,160,.14)"; g.fillRect(l, 0, rr - l, WH);
+    g.fillStyle = "rgba(220,220,225,.85)"; g.fillRect(l, Math.round(mid), rr - l, 1);
+  }
+  for (const r of sndRanges(c, "fill")) {
+    const l = Math.max(0, x(r[0])), rr = Math.min(W, x(r[1])); if (rr <= l) continue;
+    if (done) { g.fillStyle = "rgba(232,168,56,.10)"; g.fillRect(l, 0, rr - l, WH); continue; }
+    g.save(); g.beginPath(); g.rect(l, 0, rr - l, WH); g.clip();          // 만드는 중: 빗금
+    g.strokeStyle = "rgba(232,168,56,.55)"; g.lineWidth = 1;
+    for (let q = l - WH; q < rr; q += 7) { g.beginPath(); g.moveTo(q, WH); g.lineTo(q + WH, 0); g.stroke(); }
+    g.restore();
+  }
+  const lo = x(c.src_in), hi = x(c.src_in + c.dur);
+  g.fillStyle = "rgba(0,0,0,.45)"; if (lo > 0) g.fillRect(0, 0, lo, WH); if (hi < W) g.fillRect(hi, 0, W - hi, WH);
   if (S.sws && S.sws.b > S.sws.a) {
     const l = x(S.sws.a), r = x(S.sws.b);
-    g.fillStyle = "rgba(229,72,77,.18)"; g.fillRect(l, 0, r - l, H);
-    g.strokeStyle = "#e5484d"; g.lineWidth = 1; g.strokeRect(l + 0.5, 0.5, Math.max(1, r - l - 1), H - 1);
+    g.fillStyle = "rgba(229,72,77,.18)"; g.fillRect(l, 0, r - l, WH);
+    g.strokeStyle = "#e5484d"; g.lineWidth = 1; g.strokeRect(l + 0.5, 0.5, Math.max(1, r - l - 1), WH - 1);
   }
   const ph = x(S.pos - c.start + c.src_in);
-  if (ph >= 0 && ph <= W) { g.fillStyle = "#fff"; g.fillRect(Math.round(ph), 0, 1, H); }
-  for (const b of document.querySelectorAll("[data-sndf]")) b.disabled = !(S.sws && S.sws.b > S.sws.a);
+  if (ph >= 0 && ph <= W) { g.fillStyle = "#fff"; g.fillRect(Math.round(ph), 0, 1, WH); }
+  if (big) {                                                     // 아래 눈금 (타임라인 시각)
+    g.fillStyle = "rgba(0,0,0,.35)"; g.fillRect(0, WH, W, foot);
+    const secs = span / TPS(), cands = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 30, 60];
+    const step = cands.find(s => s / secs * W >= 90) || 60;
+    const t0 = (c.start + S.sw.v0 - c.src_in) / TPS(), first = Math.ceil(t0 / step) * step;
+    g.fillStyle = "#9a9ca3"; g.font = "10px sans-serif"; g.textBaseline = "middle";
+    for (let s = first; s <= t0 + secs + 1e-9; s += step) {
+      const px = (s - t0) / secs * W;
+      g.fillRect(Math.round(px), WH, 1, 4);
+      const dec = step < 0.01 ? 3 : step < 0.1 ? 2 : step < 1 ? 1 : 0;
+      g.fillText(tc(Math.round(s * TPS())).replace(/:\d\d$/, "") + (dec ? (s % 1).toFixed(dec).slice(1) : ""), px + 3, WH + foot / 2 + 1);
+    }
+  }
 }
-function sndAt(e) {
-  const cv = $("sndWave"), r = cv.getBoundingClientRect();
+function sndWaveDraw() {
+  const bw = $("bigWave");
+  if (bw && !findClip(bw.dataset.cid)[1]) closeBigSound();
+  for (const cv of sndCanvases()) drawSndCanvas(cv);
+  const c = sndClip(), sel = !!(S.sws && S.sws.b > S.sws.a);
+  for (const b of document.querySelectorAll("[data-sndf]")) b.disabled = !sel;
+  for (const bar of document.querySelectorAll(".sbar")) {      // 스크롤 막대
+    const i = bar.firstElementChild; if (!c || !i) continue;
+    const full = c.dur || 1, l = (S.sw.v0 - c.src_in) / full, w = (S.sw.v1 - S.sw.v0) / full;
+    i.style.left = (l * 100) + "%"; i.style.width = Math.max(2, w * 100) + "%";
+    bar.classList.toggle("all", w > 0.999);
+  }
+  const z = c && S.sw ? c.dur / (S.sw.v1 - S.sw.v0) : 1;
+  for (const el of document.querySelectorAll(".swzv")) el.textContent = z < 1.05 ? "전체" : `×${z < 10 ? z.toFixed(1) : Math.round(z)}`;
+  const rl = $("bsRange");
+  if (rl && c) rl.textContent = sel ? `${tc(c.start + S.sws.a - c.src_in)} ~ ${tc(c.start + S.sws.b - c.src_in)} · ${((S.sws.b - S.sws.a) / TPS()).toFixed(3)}초` : "구간을 끌어서 고르세요";
+}
+function sndAt(e, cv) {
+  const r = cv.getBoundingClientRect();
   return Math.round(S.sw.v0 + Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * (S.sw.v1 - S.sw.v0));
 }
 function sndClamp(c, t) { return Math.min(c.src_in + c.dur, Math.max(c.src_in, t)); }
+function sndZoom(c, k, at) {
+  const cv = sndCanvases()[0], W = cv ? cv.clientWidth : 300, min = sndMinSpan(Math.max(...sndCanvases().map(x => x.clientWidth), W));
+  at = at == null ? (S.sws && S.sws.b > S.sws.a ? (S.sws.a + S.sws.b) / 2 : (S.sw.v0 + S.sw.v1) / 2) : at;
+  let v0 = at - (at - S.sw.v0) * k, v1 = at + (S.sw.v1 - at) * k;
+  if (v1 - v0 < min) { const m = (v0 + v1) / 2; v0 = m - min / 2; v1 = m + min / 2; }
+  S.sw.v0 = v0; S.sw.v1 = v1; sndEnsure(c); sndWaveDraw();
+}
+function sndScroll(c, dt) { S.sw.v0 += dt; S.sw.v1 += dt; sndEnsure(c); sndWaveDraw(); }
 document.addEventListener("pointerdown", e => {
-  const cv = e.target.closest("#sndWave"); if (!cv || e.button !== 0) return;
-  const [, c] = findClip(cv.dataset.cid); if (!c) return;
+  if (e.button !== 0) return;
+  const bar = e.target.closest(".sbar");
+  if (bar) {
+    const c = sndClip(); if (!c) return;
+    bar.setPointerCapture(e.pointerId);
+    const r = bar.getBoundingClientRect(), th = bar.firstElementChild.getBoundingClientRect();
+    const span = S.sw.v1 - S.sw.v0;
+    if (e.clientX < th.left || e.clientX > th.right) {            // 막대 빈 곳: 그 자리로
+      const t = c.src_in + (e.clientX - r.left) / r.width * c.dur;
+      S.sw.v0 = t - span / 2; S.sw.v1 = t + span / 2; sndEnsure(c); sndWaveDraw();
+    }
+    S.sbd = { x0: e.clientX, v0: S.sw.v0, w: r.width, c };
+    return;
+  }
+  const cv = e.target.closest("canvas.sndWv"); if (!cv) return;
+  const c = findClip(cv.dataset.cid)[1]; if (!c) return;
   cv.setPointerCapture(e.pointerId);
-  const t = sndClamp(c, sndAt(e));
-  S.swd = { a: t, c }; S.sws = { a: t, b: t }; sndWaveDraw();
+  const t = sndClamp(c, sndAt(e, cv));
+  S.swd = { a: t, c, cv }; S.sws = { a: t, b: t }; sndWaveDraw();
 });
 document.addEventListener("pointermove", e => {
-  if (!S.swd || !$("sndWave")) return;
-  const t = sndClamp(S.swd.c, sndAt(e));
+  if (S.sbd) { const d = S.sbd, span = S.sw.v1 - S.sw.v0; S.sw.v0 = d.v0 + (e.clientX - d.x0) / d.w * d.c.dur; S.sw.v1 = S.sw.v0 + span; sndEnsure(d.c); sndWaveDraw(); return; }
+  if (!S.swd) return;
+  const t = sndClamp(S.swd.c, sndAt(e, S.swd.cv));
   S.sws = { a: Math.min(S.swd.a, t), b: Math.max(S.swd.a, t) }; sndWaveDraw();
 });
 document.addEventListener("pointerup", () => {
+  if (S.sbd) { S.sbd = null; return; }
   if (!S.swd) return;
   const c = S.swd.c; S.swd = null;
-  if (S.sws && S.sws.b - S.sws.a < 2 * TPS() / 100) { seek(c.start + S.sws.a - c.src_in, true); S.sws = null; }   // 그냥 누르면 그 자리로
+  if (S.sws && S.sws.b - S.sws.a < (S.sw.v1 - S.sw.v0) / 400) { seek(c.start + S.sws.a - c.src_in, true); S.sws = null; }   // 그냥 누르면 그 자리로
   sndWaveDraw();
 });
 document.addEventListener("wheel", e => {
-  const cv = e.target.closest("#sndWave"); if (!cv || !S.sw) return;
+  const cv = e.target.closest("canvas.sndWv, .sbar"); if (!cv || !S.sw) return;
   e.preventDefault();
-  const [, c] = findClip(cv.dataset.cid); if (!c) return;
-  const at = sndAt(e), k = e.deltaY > 0 ? 1.25 : 0.8, min = TPS() / 4;          // 가장 크게: 0.25초가 한 화면
-  let v0 = at - (at - S.sw.v0) * k, v1 = at + (S.sw.v1 - at) * k;
-  if (v1 - v0 < min) { const m = (v0 + v1) / 2; v0 = m - min / 2; v1 = m + min / 2; }
-  v0 = Math.max(c.src_in, v0); v1 = Math.min(c.src_in + c.dur, v1);
-  if (v1 - v0 < min) v1 = Math.min(c.src_in + c.dur, v0 + min);
-  S.sw.v0 = v0; S.sw.v1 = v1; sndWaveDraw();
+  const c = sndClip(); if (!c) return;
+  if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY) || cv.classList.contains("sbar"))      // Shift+휠·옆 휠: 좌우로
+    return sndScroll(c, (e.deltaX || e.deltaY) / 400 * (S.sw.v1 - S.sw.v0));
+  sndZoom(c, e.deltaY > 0 ? 1.25 : 0.8, sndAt(e, cv));
 }, { passive: false });
 document.addEventListener("dblclick", e => {
-  const cv = e.target.closest("#sndWave"); if (!cv) return;
-  const [, c] = findClip(cv.dataset.cid); if (c) { S.sw = { cid: c.id, v0: c.src_in, v1: c.src_in + c.dur }; sndWaveDraw(); }
+  if (!e.target.closest("canvas.sndWv")) return;
+  const c = sndClip(); if (c) { S.sw = { cid: c.id, v0: c.src_in, v1: c.src_in + c.dur }; sndWaveDraw(); }
 });
+document.addEventListener("click", e => {
+  const z = e.target.closest("[data-swz]"); if (!z) return;
+  const c = sndClip(); if (!c) return;
+  const k = z.dataset.swz;
+  if (k === "all") { S.sw.v0 = c.src_in; S.sw.v1 = c.src_in + c.dur; sndWaveDraw(); }
+  else if (k === "sel" && S.sws && S.sws.b > S.sws.a) { const m = (S.sws.b - S.sws.a) * 0.15; S.sw.v0 = S.sws.a - m; S.sw.v1 = S.sws.b + m; sndEnsure(c); sndWaveDraw(); }
+  else sndZoom(c, k === "in" ? 0.5 : 2);
+});
+// 크게 여는 소리 편집 화면 (타임라인 자리 — 영상은 가리지 않는다)
+function openBigSound(c) {
+  closeBigSound();
+  const tl = $("timeline"), el = document.createElement("div");
+  el.id = "bigSnd";
+  el.innerHTML = `<div class="bsHead"><b>소리 편집</b><span class="dim bsName">${esc(c.name || "")}</span>
+    <span class="bsZ"><button data-swz="out" title="축소">−</button><span class="swzv">전체</span><button data-swz="in" title="확대">+</button>
+    <button data-swz="sel" title="고른 구간에 맞춰 확대">구간 확대</button><button data-swz="all" title="전체 보기">전체</button></span>
+    <span id="bsRange" class="mono dim"></span><span class="sp"></span>
+    <button data-sndf="play" disabled>▶ 듣기</button><button data-sndf="fill" disabled>배경 소리로 채우기</button><button data-sndf="mute" disabled>무음</button>
+    <button data-act="bigClose" class="bsX" title="닫기 (Esc)">✕</button></div>
+    <canvas id="bigWave" class="sndWv" data-cid="${c.id}"></canvas><div class="sbar big"><i></i></div>
+    <div class="bsHelp dim">끌어서 구간 고르기 · 휠: 확대·축소 · Shift+휠 또는 아래 막대: 좌우로 · 두 번 눌러 전체 · Esc: 닫기</div>`;
+  tl.appendChild(el);
+  S.bigSnd = c.id; sndWaveDraw();
+}
+function closeBigSound() { const el = $("bigSnd"); if (el) el.remove(); S.bigSnd = null; }
+document.addEventListener("click", e => {
+  const a = e.target.closest("[data-act]"); if (!a) return;
+  if (a.dataset.act === "bigOpen") { const c = sndClip(); if (c) openBigSound(c); }
+  else if (a.dataset.act === "bigClose") closeBigSound();
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && $("bigSnd") && !S.modal) { e.preventDefault(); e.stopImmediatePropagation(); closeBigSound(); }
+}, true);
 function sndPlay(c, a, b) {
   seek(c.start + a - c.src_in, true);
   clearTimeout(S.sndTimer);
@@ -2188,7 +2337,7 @@ function sndPlay(c, a, b) {
   });
 }
 document.addEventListener("click", e => {
-  const cv = $("sndWave"); const c = cv && findClip(cv.dataset.cid)[1];
+  const c = sndClip();
   const tr = c && findClip(c.id)[0];
   const f = e.target.closest("[data-sndf]");
   if (f && c && S.sws) {
@@ -2215,7 +2364,7 @@ document.addEventListener("click", e => {
 });
 document.addEventListener("change", e => {
   const el = e.target.closest("[data-snd]"); if (!el) return;
-  const c = findClip($("sndWave").dataset.cid)[1]; if (!c) return;
+  const c = sndClip(); if (!c) return;
   const nb = fxOf(c, "nobgm"), k = el.dataset.snd;
   if (k === "on") return setNobgm([c.id], el.checked ? nobgmDefault() : null);
   if (nb) setNobgm([c.id], Object.assign({}, nb.p, { [k]: el.checked }));

@@ -648,3 +648,30 @@ input[type=checkbox] { accent-color: var(--accent); }
 #tcard .bar { height: 4px; background: #3a3c42; border-radius: 2px; overflow: hidden; margin: 6px 0 4px; }
 #tcard .bar i { display: block; height: 4px; background: #e5484d; transition: width .3s; }
 #tcard .tcd { color: #8b8e95; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 확대 파형 · 크게 여는 소리 편집 (24.4) */
+.clip .mr { background: rgba(150,150,160,.12); }
+.clip .fr { background: rgba(232,168,56,.10); }
+.clip .fr.pend { background: repeating-linear-gradient(135deg, rgba(232,168,56,.42) 0 4px, rgba(232,168,56,.08) 4px 8px); }
+#sndBox .sndHead { align-items: center; }
+#sndBox .swzr { display: inline-flex; align-items: center; gap: 3px; }
+#sndBox .swzr button, #bigSnd .bsZ button { height: 20px; min-width: 22px; padding: 0 6px; font-size: 11px; }
+.swzv { min-width: 34px; text-align: center; font-size: 11px; color: var(--mute); font-variant-numeric: tabular-nums; }
+#sndWave { height: 96px; }
+.sbar { position: relative; height: 8px; margin-top: 3px; background: rgba(255,255,255,.06); border-radius: 4px; cursor: pointer; touch-action: none; }
+.sbar i { position: absolute; top: 0; bottom: 0; background: rgba(255,255,255,.28); border-radius: 4px; min-width: 6px; }
+.sbar:hover i { background: rgba(255,255,255,.42); }
+.sbar.all i { background: rgba(255,255,255,.14); }
+#sndBox .sndTip { font-size: 10.5px; margin-top: 3px; }
+#sndBox .btnRow button { white-space: nowrap; }
+#timeline { position: relative; }
+#bigSnd { position: absolute; inset: 0; z-index: 40; display: flex; flex-direction: column; background: var(--tl, #1b1c1f); border-top: 1px solid var(--line2); padding: 6px 10px 6px; gap: 4px; }
+#bigSnd .bsHead { display: flex; align-items: center; gap: 8px; font-size: 12px; flex-wrap: nowrap; }
+#bigSnd .bsHead button { height: 24px; padding: 0 9px; font-size: 12px; white-space: nowrap; }
+#bigSnd .bsName { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#bigSnd .bsZ { display: inline-flex; align-items: center; gap: 3px; margin-left: 8px; }
+#bigSnd .sp { flex: 1; }
+#bigSnd .bsX { margin-left: 6px; }
+#bigWave { flex: 1; min-height: 60px; width: 100%; display: block; background: rgba(0,0,0,.35); border-radius: 5px; cursor: text; touch-action: none; }
+#bigSnd .sbar.big { height: 10px; }
+#bigSnd .bsHelp { font-size: 11px; }

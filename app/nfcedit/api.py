@@ -939,6 +939,55 @@ class Api:
         return {"parts": self._sound.parts_view()}
 
     @safe
+    def wave_detail(self, clip_id, a, b, n):
+        """확대한 파형: 소재 시간 a~b를 n칸으로 (칸마다 가장 낮은·높은 값, -127~127). 소리 손질 결과가 있으면 그 소리로.
+        → {"src": 어느 소리인지(열쇠), "mn", "mx": base64}"""
+        import base64
+        import subprocess
+        import numpy as np
+        from nfcore.proc import KW
+        from .sound import clip_spec
+        p = self._ed.project
+        hit = p.timeline.find(clip_id)
+        if not hit or not hit[1] or not hit[1].media:
+            raise ValueError("소리 클립을 찾지 못했습니다")
+        c = hit[1]
+        m = p.media_by_id().get(c.media)
+        if not m or not os.path.exists(m.path):
+            raise ValueError("소재 파일이 없습니다")
+        sp = clip_spec(c)
+        path, src = m.path, c.media
+        if sp and self._sound.ready(m, sp):
+            from nfsound import clean
+            path, src = self._sound.path(m, sp), "s:" + clean.result_key(m.sig, sp)
+        n = max(1, min(4000, int(n)))
+        a, b = max(0, int(a)), int(b)
+        dur = max(1e-3, (b - a) / TPS)
+        key = (path, a, b, n)
+        cache = self.__dict__.setdefault("_wd_cache", {})
+        if key not in cache:
+            rate = 48000 if dur <= 20 else 16000 if dur <= 120 else 4000
+            ff = mediamod.tools()[0]
+            r = subprocess.run([ff, "-v", "error", "-nostdin", "-ss", f"{a / TPS:.6f}", "-t", f"{dur:.6f}", "-i", path,
+                                "-map", "0:a:0", "-vn", "-ac", "1", "-ar", str(rate), "-f", "f32le", "-"], capture_output=True, **KW)
+            x = np.frombuffer(r.stdout[: len(r.stdout) // 4 * 4], np.float32)
+            want = int(round(dur * rate))
+            if len(x) < want:
+                x = np.concatenate([x, np.zeros(want - len(x), np.float32)])
+            edges = np.linspace(0, len(x), n + 1).astype(int)
+            mn, mx = np.zeros(n, np.float32), np.zeros(n, np.float32)
+            for i in range(n):
+                seg = x[edges[i]:max(edges[i] + 1, edges[i + 1])]
+                if len(seg):
+                    mn[i], mx[i] = seg.min(), seg.max()
+            q = lambda v: (np.clip(v, -1, 1) * 127).round().astype(np.int8).tobytes()
+            if len(cache) > 24:
+                cache.clear()
+            cache[key] = (base64.b64encode(q(mn)).decode(), base64.b64encode(q(mx)).decode())
+        mn, mx = cache[key]
+        return {"src": src, "mn": mn, "mx": mx, "a": a, "b": b, "n": n}
+
+    @safe
     def tasks(self):
         return {"tasks": self._tasks.view()}
 
