@@ -228,9 +228,17 @@ def _unpack(root, i):
             os.replace(out + ".part", out)
 
 
+def console_python():
+    """창 없는 pythonw.exe 대신 같은 폴더의 python.exe (일꾼·pip은 표준 입출력을 쓴다)."""
+    py = sys.executable
+    if os.name == "nt" and py.lower().endswith("pythonw.exe") and os.path.exists(py[:-5] + ".exe"):
+        return py[:-5] + ".exe"
+    return py
+
+
 def _pip(root, wheels, pipwhl, log):
     site = site_dir(root)
-    cmd = [sys.executable, "-c", PIP_FROM_WHEEL, pipwhl, "install", "--no-index", "--no-deps", "--upgrade",
+    cmd = [console_python(), "-c", PIP_FROM_WHEEL, pipwhl, "install", "--no-index", "--no-deps", "--upgrade",
            "--no-warn-script-location", "--disable-pip-version-check", "--no-input", "--target", site, *wheels]
     if os.environ.get("NFC_PARTS_TEST_PLATFORM"):          # 시험: 윈도우용 파일을 다른 곳에서 풀기
         cmd[cmd.index("--target"):cmd.index("--target")] = ["--platform", "win_amd64", "--python-version", "3.14",

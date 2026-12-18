@@ -56,9 +56,7 @@ class Worker:
                    NOBGMCAT_HOME=self.root, NOBGMCAT_MODELS=partsmod.models_dir(self.root))
         if self.ffmpeg and os.path.dirname(self.ffmpeg):           # 분리 코드가 NO FRAME CAT의 FFmpeg를 찾게
             env["PATH"] = os.path.dirname(self.ffmpeg) + os.pathsep + env.get("PATH", "")
-        py = sys.executable
-        if os.name == "nt" and py.lower().endswith("pythonw.exe"):
-            py = py[:-5] + ".exe" if os.path.exists(py[:-5] + ".exe") else py
+        py = partsmod.console_python()
         kw = {}
         if os.name == "nt":
             kw["creationflags"] = 0x08000000 | 0x00004000          # 창 없이, 보통 아래 우선순위
