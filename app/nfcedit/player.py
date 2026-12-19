@@ -69,7 +69,7 @@ class WinHost:
         def mv():
             wv = getattr(self.form, "webview", None)
             off = wv.Location if wv is not None else self.Point(0, 0)
-            show = bool(rect.get("show", True)) and rect["w"] > 2 and rect["h"] > 2
+            show = rect.get("show") is True and rect["w"] > 2 and rect["h"] > 2    # 분명히 '보이기'일 때만 (빈 값은 숨김)
             p.Size = self.Size(max(1, round(rect["w"] * d)), max(1, round(rect["h"] * d)))
             if show:
                 p.Location = self.Point(off.X + round(rect["x"] * d), off.Y + round(rect["y"] * d))

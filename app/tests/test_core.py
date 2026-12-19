@@ -543,6 +543,9 @@ class OpsTest(unittest.TestCase):
         self.assertFalse(pn.Visible)
         self.assertLess(pn.Location.X, -10000)
         self.assertEqual(pn.Size, (640, 360))
+        h.place("main", {"x": 10, "y": 20, "w": 640, "h": 360, "show": True})
+        h.place("main", {"x": 10, "y": 20, "w": 640, "h": 360})    # 보임 값이 빠지면(화면 쪽 빈 값) 숨김으로
+        self.assertFalse(pn.Visible)
 
     def test_sound_tab_ops(self):
         """소리 탭: 음량(무음~+12dB)·페이드(나누면 바깥쪽에만)·겹쳐 잇기(소재 여유만큼, 모자라면 안쪽에서)."""

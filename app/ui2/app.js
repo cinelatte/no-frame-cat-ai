@@ -1039,9 +1039,9 @@ function sendLayout() {
     if (!S.v) return;
     const r = $("vbox").getBoundingClientRect();
     const r2 = $("vbox2").getBoundingClientRect();
-    const free = !S.modal || S.modalDock;            // 타임라인 자리에 펼친 컷 체크리스트는 재생 화면을 가리지 않는다
+    const free = !S.modal || !!S.modalDock;          // 타임라인 자리에 펼친 컷 체크리스트는 재생 화면을 가리지 않는다 (참·거짓만 — 빈 값이면 보이기로 읽힘)
     const show2 = !!S.settings.compare && !!S.v.cmp && S.v.cmp.mode !== "ref" && hasClips() && free && !S.cover && r2.width > 4;
-    api.layout({ x: r.left + 1, y: r.top + 1, w: r.width - 2, h: r.height - 2, show: hasClips() && free && !S.stage && !S.cover }, window.devicePixelRatio || 1,
+    api.layout({ x: r.left + 1, y: r.top + 1, w: r.width - 2, h: r.height - 2, show: !!(hasClips() && free && !S.stage && !S.cover) }, window.devicePixelRatio || 1,
                { x: r2.left + 1, y: r2.top + 1, w: r2.width - 2, h: r2.height - 2, show: show2 });
   });
 }

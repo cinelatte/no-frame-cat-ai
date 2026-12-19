@@ -263,6 +263,8 @@ Project   프로젝트 하나
 - 재생 화면은 웹 화면 위의 따로 된 창이라, 질문 창이 열릴 때 숨겨야 한다. PC에서 영상을 넣는 순간 숨긴 패널이 다시 보여
   불러오기 질문 창을 가린 일이 있었다 → `WinHost.place`는 숨길 때 `Visible=False`에 더해 화면 밖(-32000)으로 옮기고(크기는 그대로),
   `MpvViewer`는 재생 목록을 넣은 뒤와 `vo-configured`가 켜질 때 `host.reapply()`로 마지막 숨김·보임을 다시 적용한다.
+- 28.3 진짜 원인: `sendLayout`의 `free = !S.modal || S.modalDock`가 질문 창이 열렸을 때 `undefined`가 되어 `show` 값이 빠진 채 갔고,
+  `place`가 빠진 값을 '보이기'로 읽었다. → JS는 `!!`로 참·거짓만, `place`는 `show is True`일 때만 보인다.
 
 ### 9.4 구현 (중간본 27)
 - **측정** `nfcedit/diagprobe.py`: 소재마다 한 번, `light` 줄 우선순위 2. 화면은 24fps·64×36 회색으로 풀어 프레임마다
