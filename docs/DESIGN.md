@@ -268,6 +268,17 @@ Project   프로젝트 하나
 - 28.3 진짜 원인: `sendLayout`의 `free = !S.modal || S.modalDock`가 질문 창이 열렸을 때 `undefined`가 되어 `show` 값이 빠진 채 갔고,
   `place`가 빠진 값을 '보이기'로 읽었다. → JS는 `!!`로 참·거짓만, `place`는 `show is True`일 때만 보인다.
 
+### 9.9 중간본 31
+- 컷 체크리스트 대상 = `SeamDesk.watch`: `import_media`(타임라인에 넣을 때)가 새 클립이 한쪽이라도 든 이음새를 넣는다(`watch_import`).
+  `pending()`은 watch 안의 자리만 → 판단(seamkind)·정지 찾기·타임라인 표시(badges)·버튼 숫자(seam_total = 확인 전 + 작업한 nfc)·주황 띠 모두 그 자리만.
+  편집으로 생긴 이음새는 아무것도 하지 않는다. 프로젝트 열기·새 프로젝트(`_after_open`)는 watch를 비운다.
+- 저절로 띄우기는 불러온 뒤 한 번(`announce`): `_maybe_table`이 알리면 끈다. 되돌리기로 다시 확인 전이 되어도 다시 띄우지 않는다(버튼으로 연다).
+- 화면: `seam_table` → `openChecklistSoon()` — 점검표 등 `S.modal`이 열려 있으면 닫힐 때까지 기다린다.
+  '이대로 작업' → `cl_applied(close=True)` → 0.3초 뒤 창 닫기 (창 자신이 부른 일의 답이 먼저 돌아가게).
+- 같은 자리 두 번 분석 막기: `analyzing`(seam 일을 넣은 자리) — `scan()`은 무거운 분석이 하나라도 있으면 더 넣지 않는다
+  (예전에는 다른 일의 끝이 `busy`를 풀어 클립 길이가 바뀐 같은 자리를 다른 열쇠로 또 넣었다).
+- 말풍선 숫자: 묶음의 일 수가 아니라 자리(tag) 수, 끝난 자리 = 그 자리 일이 모두 끝남(카드 끝). '이어짐' 대기(`go`)도 카드·전체에 넣는다.
+
 ### 9.8 중간본 30
 - 창 이벤트 규칙: pywebview는 창 이벤트(closing 등)가 끝날 때까지 화면 줄기를 붙잡는다. 이벤트 안에서 창 메서드(hide·destroy·restore)나
   evaluate_js(알림)를 부르면 두 창이 함께 멈춘다 (중간본 29의 ✕ 멈춤). 이벤트 처리는 값만 적고, 할 일은 `later()`(따로 줄기)로.

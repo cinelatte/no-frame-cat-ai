@@ -32,6 +32,7 @@ const keyOf = x => x.left + "|" + x.right;
 const base = x => ({ kind: x.kind, color: !!x.color, sharp: !!x.sharp,
   still: Object.fromEntries(Object.entries(x.still || {}).filter(([, v]) => v).map(([sd, v]) => [sd, v.choice || "keep"])) });
 const pick = x => { const b = base(x), e = C.edits[keyOf(x)] || {}; return { ...b, ...e, still: { ...b.still, ...(e.still || {}) } }; };
+const DEV_KEEP = /[?&]keep\b/.test(location.search);   // 시험: 닫지 않고 남김
 let saveT = 0;
 const saveEdits = () => { clearTimeout(saveT); saveT = setTimeout(() => api.cl_save(C.edits), 150); };   // 창을 닫아도 남게
 const differs = (x, p) => { const b = base(x); return p.kind !== b.kind || p.color !== b.color || p.sharp !== b.sharp
@@ -156,7 +157,12 @@ $("clGo").addEventListener("click", async () => {
   C.busyGo = true; render();
   const r = await api.seam_confirm(send);
   C.busyGo = false;
-  if (r && !r.error) { for (const s of send) delete C.edits[s.left + "|" + s.right]; saveEdits(); await api.cl_applied(); }
+  if (r && !r.error) {
+    for (const s of send) delete C.edits[s.left + "|" + s.right];
+    await api.cl_save(C.edits);
+    await api.cl_applied("", !DEV_KEEP);          // 이대로 작업 → 창을 닫는다 (다시 보려면 컷 체크리스트 버튼)
+    if (!DEV_KEEP) return;
+  }
   else if (r && r.error) $("clInfo").innerHTML = `<span class="w">${esc(r.error)}</span>`;
   load(true);
 });

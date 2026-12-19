@@ -73,9 +73,12 @@ with sync_playwright() as p:
     check("표 머리줄이 줄 위에 (겹치지 않게)", th[0] == "sticky" and th[1] >= 5)
     cl.locator("#clReset").click()
     cl.locator("#clGo").click()
-    cl.wait_for_function("__clState.rows.some(r => r.busy || r.done)", timeout=30000)
-    check("이대로 작업: 작업 시작 (체크리스트에 바로)", True)
+    page.wait_for_function("__nfcState.v.cl_open === false", timeout=5000)
+    check("이대로 작업 → 체크리스트 창이 닫힘", page.evaluate("__nfcState.v.cl_open") is False)
     page.wait_for_function("__nfcState.v.seam_pending === 0", timeout=600000)
+    page.locator("#bSeamTable").click(); page.wait_for_timeout(300)                # 다시 보려면 버튼
+    cl.goto(BASE + "checklist.html?dev"); cl.wait_for_function("window.__clState && __clState.rows.length")
+    check("버튼으로 다시 열면 체크리스트가 뜸", page.evaluate("__nfcState.v.cl_open") is True)
     cl.wait_for_function("__clState.rows.every(r => r.done && !r.busy)", timeout=600000)
     check("편집 창 다시 그림 (확인 전 0곳)", page.evaluate("__nfcState.v.seam_pending") == 0)
     cl.wait_for_timeout(300)
@@ -87,6 +90,13 @@ with sync_playwright() as p:
     page.keyboard.press("Control+z")
     cl.wait_for_function("__clState.rows.some(r => !r.done)", timeout=10000)
     check("편집 창에서 되돌리면 체크리스트에도 바로", True)
+    page.locator("#bSeamTable").click(); page.wait_for_timeout(300)                # 끄기
+    page.evaluate("__nfcState.modal = true; window.nfc.onEvent({type: 'seam_table'})")   # 점검표가 열린 동안 판단이 끝남
+    page.wait_for_timeout(900)
+    held = page.evaluate("__nfcState.v.cl_open")
+    page.evaluate("__nfcState.modal = false")                                     # 점검표 확인
+    page.wait_for_timeout(900)
+    check("점검표가 열려 있으면 기다렸다가, 확인을 누른 뒤에 체크리스트를 띄움", held is False and page.evaluate("__nfcState.v.cl_open") is True, str(held))
     check("화면 오류 없음", not errors, "; ".join(errors[:3]))
     b.close()
 print("실패:", fails if fails else "없음")

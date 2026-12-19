@@ -351,11 +351,14 @@ class Api:
             with self._lock:
                 proj = self._ed.project
                 tl = proj.timeline
+                old_ids = {c.id for t in proj.timeline.tracks for c in t.clips}
                 if to_timeline:
                     for m in new:
                         tl = ops.append_media(tl, m)
                 self._ed.history.commit(replace(proj, media=proj.media + tuple(new), timeline=tl),
                                        f"미디어 추가 {len(new)}개")
+                if to_timeline:                  # 컷 체크리스트는 불러오면서 생긴 이음새만 (원래 클립과 새 영상이 만나는 곳 포함)
+                    self._seams.watch_import(self._ed.project, old_ids)
             self._settings["last_dir"] = os.path.dirname(paths[0])
             self._save_settings()
             self.media_rev += 1
@@ -493,6 +496,9 @@ class Api:
         return self._changed({"missing": missing})
 
     def _after_open(self):
+        self._seams.watch.clear()            # 저장한 프로젝트를 열 때는 컷 체크리스트를 띄우지 않는다 (불러온 영상만)
+        self._seams.announce = False
+        self._seams.analyzing.clear()
         self.media_rev += 1
         self.pos = 0
         c = self._cmp
@@ -1370,11 +1376,20 @@ class Api:
         return {"t": t}
 
     @safe
-    def cl_applied(self, text=""):
-        """체크리스트에서 '이대로 작업'을 한 뒤 편집 창을 새로 그리게."""
+    def cl_applied(self, text="", close=False):
+        """체크리스트에서 '이대로 작업'을 한 뒤 편집 창을 새로 그리게. close: 체크리스트 창을 닫는다
+        (창 자신이 부른 일이 먼저 돌아가도록 잠깐 뒤에 — 닫히는 창으로 답을 보내다 기다리지 않게)."""
         self._notify({"type": "refresh"})
         if text:
             self._notify({"type": "status", "text": text})
+        if close and self._cl_open():
+            def shut():
+                if self._cl_open():
+                    self._clwin.hide()
+                    self._notify({"type": "cl", "open": False})
+            t = threading.Timer(0.3, shut)
+            t.daemon = True
+            t.start()
         return {}
 
     def seam_table(self, all=False):

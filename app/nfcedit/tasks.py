@@ -40,7 +40,7 @@ def _eta(sec):
 class Tasks:
     def __init__(self, api):
         self.api = api
-        self.b = {}              # 묶음 → {"n", "N"} (말풍선)
+        self.b = {}              # 묶음 → {"tags": 자리들, "done": 끝난 자리들} (말풍선 '끝난 곳 / 전체')
         self.t = {}              # 컷 연결 자리(tag) → {"t0", "n", "N", "f"} — 진행 카드
         self.seen = {}           # 카드 id → 처음 보인 때 (나중에 시작한 작업을 위에)
         self._lock = threading.Lock()
@@ -56,15 +56,13 @@ class Tasks:
                     c["N"] += 1
                 elif what in ("done", "error", "cancel") and c:
                     c["n"] = min(c["N"], c["n"] + 1)
-            for g, (count, keep) in GROUPS.items():
-                if job.kind not in count:
+            for g, (count, keep) in GROUPS.items():      # 말풍선: 일의 수가 아니라 컷 연결 자리 수 (카드 수와 맞게)
+                if job.kind not in count or what != "add":
                     continue
-                b = self.b.get(g)
-                if what == "add":
-                    b = self.b.setdefault(g, {"n": 0, "N": 0})
-                    b["N"] += 1
-                elif what in ("done", "error", "cancel") and b:
-                    b["n"] = min(b["N"], b["n"] + 1)
+                b = self.b.setdefault(g, {"tags": set(), "done": set()})
+                tag = job.tag or f"job{job.id}"
+                b["tags"].add(tag)
+                b["done"].discard(tag)
 
     def view(self):
         q = self.api._q
@@ -96,6 +94,10 @@ class Tasks:
                         "f": f, "stop": "bgm"})
         elif any(not v.get("bgm") for v in busy):
             out.append({"id": "fill", "big": False, "bubble": "Filling audio..."})
+        try:                                           # '이어짐'으로 넘겨 차례를 기다리는 자리 (무거운 분석은 하나씩 넣는다)
+            waits = ["-".join(p) for p in list(self.api._seams.go)]
+        except Exception:       # noqa: BLE001
+            waits = []
         with self._lock:
             for g, (count, keep) in GROUPS.items():       # 노캣 말풍선: 묶음 전체에서 끝난 곳 수
                 b = self.b.get(g)
@@ -104,7 +106,12 @@ class Tasks:
                 if not any(k in kinds for k in keep):
                     del self.b[g]
                     continue
-                n, N = b["n"], max(b["N"], b["n"])
+                live_tags = {j.tag or f"job{j.id}" for j in pend if j.kind in CUT_KINDS}
+                if g == "cutwork":
+                    b["tags"] |= set(waits)
+                    live_tags |= set(waits)
+                b["done"] |= {t for t in b["tags"] if t not in live_tags}     # 그 자리의 일이 다 끝남 (= 카드 끝)
+                n, N = len(b["done"]), len(b["tags"])
                 word = "Analyzing" if g == "cutscan" else "Processing"
                 out.append({"id": g, "big": False, "bubble": f"{word} cuts {n}/{N}"})
             live = {}                                      # 진행 카드: 컷 연결 자리마다 한 장
@@ -113,17 +120,18 @@ class Tasks:
                     live.setdefault(j.tag, []).append(j)
             for tag in [t for t in self.t if t not in live]:
                 del self.t[tag]
+            for tag in waits:
+                if tag not in live:
+                    live[tag] = []
             rows = self._seam_rows() if live else {}
             for tag, js in live.items():
-                c = self.t.get(tag)
-                if c is None:
-                    continue
+                c = self.t.get(tag) or {"t0": time.time(), "n": 0, "N": 1, "f": 0.0}
                 run = [j for j in js if j.status == "run"]
                 f = (c["n"] + sum(j.progress or 0 for j in run)) / max(1, c["N"])
                 f = c["f"] = max(c["f"], min(0.99, f))             # 1.0은 이 자리 일이 정말 다 끝날 때만, 뒤로 가지 않게
                 el = time.time() - c["t0"]
                 eta = el / f * (1 - f) if f > 0.02 else None
-                work = any(j.kind in CUT_WORK for j in js)
+                work = any(j.kind in CUT_WORK for j in js) or tag in waits
                 stage = next((STAGE[j.kind] for j in run if j.kind in STAGE), "" if run else "기다리는 중")
                 no, names = rows.get(tag, (None, ""))
                 title = (f"컷 연결 {no}번" if no else "컷 연결") + (" · 처리 중" if work else " · 판단 중")

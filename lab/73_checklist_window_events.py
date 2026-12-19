@@ -157,6 +157,13 @@ api.checklist(True)
 cl3 = WINS[3]
 cl3.events.loaded.fire()
 BAD.clear()
+api.cl_applied("", True)                          # 이대로 작업 → 창 닫기 (창 자신이 부른 일이 먼저 끝나게 잠깐 뒤에)
+check("이대로 작업 뒤 체크리스트 창이 닫힘", wait(lambda: "destroy" in cl3.calls) and not api._cl_open())
+check("이대로 작업 뒤 닫을 때도 창 이벤트 안에서 멈출 일 없음", not BAD)
+api.checklist(True)
+cl3 = WINS[4]
+cl3.events.loaded.fire()
+BAD.clear()
 ed.events.closing.fire()                          # 프로그램 끄기 (편집 창 closing, 저장할 편집 없음)
 check("프로그램을 끌 때 편집 창 closing 안에서 체크리스트 창을 바로 건드리지 않음", not BAD)
 check("프로그램을 끌 때 체크리스트 창도 닫힘", wait(lambda: "destroy" in cl3.calls))

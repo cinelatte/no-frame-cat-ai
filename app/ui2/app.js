@@ -1125,6 +1125,10 @@ function seamWarn(x, kind, color) {
 function openChecklist(opt = {}) {
   return api.checklist(true, opt.focus || null, !!opt.first).then(r => { if (r && r.ok) { S.v.cl_open = true; renderTop(); } else if (r) toast(r.error, { err: true }); });
 }
+function openChecklistSoon() {      // 불러온 영상 살펴보기(점검표) 같은 창이 열려 있으면 확인을 누른 뒤에 띄운다
+  if (S.modal || S.diagAskQ) { clearTimeout(S.clSoonT); S.clSoonT = setTimeout(openChecklistSoon, 400); return; }
+  openChecklist({ first: true });
+}
 function toggleChecklist() {
   return api.checklist(null).then(r => { if (r && r.ok) { S.v.cl_open = r.open; renderTop(); } else if (r) toast(r.error, { err: true }); });
 }
@@ -1190,7 +1194,7 @@ window.nfc = {
     else if (e.type === "toast") toast(e.text, { undo: true });
     else if (e.type === "notice") toast(e.text, { long: true });
     else if (e.type === "seam_still") stillToast(e);
-    else if (e.type === "seam_table") openChecklist({ first: true });        // 분석이 끝나면 체크리스트 창을 저절로 (첫 확인 전 줄을 골라)
+    else if (e.type === "seam_table") openChecklistSoon();        // 분석이 끝나면 체크리스트 창을 저절로 (첫 확인 전 줄을 골라)
     else if (e.type === "cl") { if (S.v) { S.v.cl_open = !!e.open; renderTop(); } }
     else if (e.type === "goto") { seek(e.t, true); follow(); if (e.text) status(e.text); }   // 타임라인도 그 자리로 (재생 바가 화면 안에)
     else if (e.type === "seam_fail") toast(e.text, { buttons: [{ label: "컷 연결 보기", fn: () => openNfc(e.left, e.right) }] });

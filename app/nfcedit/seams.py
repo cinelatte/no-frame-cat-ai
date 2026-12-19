@@ -52,6 +52,9 @@ class SeamDesk:
         self.go = {}             # 컷 체크리스트에서 '이어짐'으로 확인한 자리 (left, right) → {"color": bool}
         self.after = {}          # 적용한 뒤 할 정지 구간 처리 (left, right) → [(side, act)]
         self._table_told = None
+        self.watch = set()       # 컷 체크리스트에 올릴 자리: 사용자가 영상을 불러오면서 생긴 이음새만 (편집으로 생긴 이음새는 판단·표시 안 함)
+        self.announce = False    # 불러온 뒤 판단이 다 끝나면 체크리스트를 한 번 띄우라고 알릴지
+        self.analyzing = set()   # 무거운 분석(seam)을 넣어 둔 자리 — 같은 자리를 겹쳐 분석하지 않게
         self.tried = set()
         self.flow = {}           # 컷 체크리스트 한 번에서 이어지는 자동 작업: 자리 → 되돌리기 묶음 열쇠 (Ctrl+Z 한 번에 풀리게)
         self.choices = {}        # 컷 체크리스트에서 마지막으로 고른 것: 자리 → {kind, color, still{side: {choice, sec, cut}}}
@@ -108,6 +111,14 @@ class SeamDesk:
                 continue
             out.append((a, b))
         return out
+
+    def watch_import(self, p, old_ids):
+        """영상을 불러온 뒤: 새 클립이 한쪽이라도 들어간 이음새를 컷 체크리스트에 올린다."""
+        tl, by = p.timeline, p.media_by_id()
+        add = {(a.id, b.id) for a, b in self.boundaries(tl, by) if a.id not in old_ids or b.id not in old_ids}
+        if add:
+            self.watch |= add
+            self.announce = True
 
     def seam_of(self, tl, a, b):
         return next((s for s in tl.seams if s.left == a.id and s.right == b.id and s.kind == "nfc"), None)
@@ -203,14 +214,15 @@ class SeamDesk:
         if not (self.ok and self.auto):
             return []
         return [(a, b) for a, b in self.boundaries(tl, by)
-                if not self.seam_of(tl, a, b) and (a.id, b.id) not in self.go]
+                if (a.id, b.id) in self.watch and not self.seam_of(tl, a, b) and (a.id, b.id) not in self.go]
 
     def pending_view(self, tl, by):
         """위 막대·알림 띠: 확인 전 자리 수, 그중 애매한 곳, 컷 체크리스트를 열 수 있는 자리 수."""
         pend = self.pending(tl, by)
         amb = sum(1 for a, b in pend if (self.kind_of(by, a, b) or {}).get("amb"))
         ready = all(self.kind_of(by, a, b) for a, b in pend) if pend else True
-        total = len(self.boundaries(tl, by)) if self.ok and self.auto else 0
+        total = (len(pend) + sum(1 for a, b in self.boundaries(tl, by) if (s := self.seam_of(tl, a, b)) and s.kind == "nfc")
+                 if self.ok and self.auto else 0)        # 컷 체크리스트에 나오는 줄 수 (편집으로 생긴 이음새는 빼고)
         return {"seam_pending": len(pend), "seam_amb": amb, "seam_ready": ready, "seam_total": total}
 
     def _queue_kinds(self, tl, by):
@@ -297,14 +309,15 @@ class SeamDesk:
             stills = all(self._still_ready(tl, by, a, b) for a, b in rows)
             told = tuple(sorted((a.id, b.id) for a, b in rows))
             amb = sum(1 for a, b in rows if (self.kind_of(by, a, b) or {}).get("amb"))
-        if not rows or not kinds or told == self._table_told:
-            return
+        if not rows or not kinds or told == self._table_told or not self.announce:
+            return                          # 체크리스트를 저절로 띄우는 것은 영상을 불러온 뒤 한 번만
         if not stills:
             self._kinds_at = self._kinds_at or time.time()
             if time.time() - self._kinds_at < 180:
                 return
         self._kinds_at = None
         self._table_told = told
+        self.announce = False
         api._notify({"type": "seam_table", "n": len(rows), "amb": amb})
 
     def _still_row(self, tl, by, a, b):
@@ -451,7 +464,7 @@ class SeamDesk:
             else:
                 self._plain(pair, ranges, "", tkind=kind)
                 n["plain"] += 1
-        self._table_told = None          # 되돌려서 다시 확인 전이 되면 컷 체크리스트를 다시 알린다
+        self._table_told = None
         parts = [f"다시 고른 곳 {n['redo']}곳" if n["redo"] else "", f"이어짐 {n['cont']}곳 (방법 시험 중)" if n["cont"] else "",
                  f"그냥 붙이기 {n['plain']}곳" if n["plain"] else "", f"하드컷(색감 맞춤) {n['hard']}곳" if n["hard"] else "",
                  f"정지 줄이기 {n['still']}곳" if n["still"] else "", f"선명도 맞춤 {n['sharp']}곳" if n["sharp"] else ""]
@@ -591,8 +604,8 @@ class SeamDesk:
             self._queue_kinds(tl, by)
         except Exception:      # noqa: BLE001  가벼운 분석 때문에 다른 일이 막히지 않게
             self.api._log.exception("컷 연결 판단 넣기 실패")
-        if self.busy:
-            return
+        if self.busy or self.analyzing:
+            return                           # 무거운 분석은 한 번에 하나 (다른 일이 busy를 풀어도 같은 자리를 또 넣지 않게)
         for a, b in (self.boundaries(tl, by) if self.auto else []):
             if (a.id, b.id) not in self.go or self.seam_of(tl, a, b):
                 continue          # 컷 체크리스트에서 '이어짐'으로 확인한 자리만 무거운 시험을 한다
@@ -643,6 +656,7 @@ class SeamDesk:
         pair = (a.id, b.id)
         self.busy, self.busy_pair = key, pair
         self.note[pair] = "분석 중"
+        self.analyzing.add(pair)
 
         def run(ctx):
             t0 = time.time()
@@ -877,6 +891,8 @@ class SeamDesk:
             return
         r = job.result
         pair = r["pair"]
+        if job.kind == "seam":
+            self.analyzing.discard(pair)
         if job.kind == "seam" and r.get("auto"):
             self.go.pop(pair, None)
         if r.get("auto"):
@@ -906,6 +922,8 @@ class SeamDesk:
             return
         if job.kind not in ("seam", "seamapply", "seamprep", "seamsimple"):
             return
+        if job.kind == "seam":
+            self.analyzing.clear()
         self.busy = None
         key = (job.key or "").replace("seam-", "").replace("apply-", "").replace("prep-", "")
         self.fails[key] = self.fails.get(key, 0) + 1
@@ -1110,6 +1128,8 @@ class SeamDesk:
                 d.update(state="off", label="컷 연결 엔진 없음")
             elif pair in self.errors:
                 d.update(state="error", label="분석 못 함", error=self.errors[pair])
+            elif pair not in self.watch:
+                continue                     # 편집으로 생긴 이음새: 표시하지 않음 (사용자 작업에 관여하지 않음)
             else:
                 d.update(state="none", label="처리 안 함")
                 if self.ok and self.auto:
@@ -1356,6 +1376,8 @@ class SeamDesk:
     def _queue_stills(self, tl, by):
         for a, b in self.boundaries(tl, by):
             s = self.seam_of(tl, a, b)
+            if s is None and (a.id, b.id) not in self.watch:
+                continue                     # 편집으로 생긴 이음새는 찾지 않음
             if not self.still_ok(s, a, b):
                 continue
             ctx = self._still_ctx(tl, by, a, b)
