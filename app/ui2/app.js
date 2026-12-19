@@ -2851,6 +2851,11 @@ function refOptions(ref) {
   return o.map(([v, l]) => `<option value="${esc(v)}"${v === ref ? " selected" : ""}>${esc(l)}</option>`).join("");
 }
 function renderCmp() {
+  if (S.v.pid !== S.refsPid) {                          // 프로젝트를 새로 만들거나 열면 저장한 기준 목록도 그 프로젝트 것으로
+    const first = S.refsPid === undefined;
+    S.refsPid = S.v.pid; S.refs = []; S.cmpSig = ""; S.refImg.want = "";
+    if (!first && S.v.cmp && S.v.cmp.mode === "ref") loadRefs();
+  }
   const c = S.v.cmp, mode = c ? c.mode : "";
   const sig = JSON.stringify([c, S.refs.map(r => r.id)]);
   $("cmpEmpty").hidden = !!c;
@@ -2873,7 +2878,7 @@ function renderCmp() {
 function refSync(force) {
   const c = S.v && S.v.cmp; if (!c || c.mode !== "ref") return;
   const bc = baseClipAt(S.pos);
-  const want = `${c.ref}|${c.ref.startsWith("match:") || !c.ref.match(/^(prev|next)$/) ? "" : (bc ? bc.id : "")}|${S.v.rev}`;
+  const want = `${S.v.pid}|${c.ref}|${c.ref.startsWith("match:") || !c.ref.match(/^(prev|next)$/) ? "" : (bc ? bc.id : "")}|${S.v.rev}`;
   if (want === S.refImg.want && !force) return;
   S.refImg.want = want;
   clearTimeout(S.refT);

@@ -190,7 +190,7 @@ class Api:
             "pos": self.pos, "playing": self.playing,
             "seam_badges": self._seams.badges(tl, p.media_by_id()), "bypass": self._bypass,
             "sound": self._sound.view(tl, p.media_by_id()), "parts": self._sound.parts_view(),
-            "diag": self._diag.view(), "cmp": self._cmp_view(),
+            "diag": self._diag.view(), "cmp": self._cmp_view(), "pid": p.id,
             **self._seams.pending_view(tl, p.media_by_id()),
         }
 
@@ -491,6 +491,9 @@ class Api:
     def _after_open(self):
         self.media_rev += 1
         self.pos = 0
+        c = self._cmp
+        if c and c.get("mode") == "ref" and c.get("ref") not in ("prev", "next"):
+            self._cmp = {"mode": "ref", "ref": "prev"}       # 저장한 기준·색감 맞춤 기준은 앞 프로젝트 것이라 앞 컷 끝으로
         self._viewer.frame = self._ed.timeline.frame
         threading.Thread(target=self._make_thumbs, args=(list(self._ed.project.media),), daemon=True).start()
 

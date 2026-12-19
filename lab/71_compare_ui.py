@@ -1,9 +1,9 @@
-"""비교 화면 시험 (devserver2 8782, 파일 scene4·5·6, NFC_SEAM_AUTO=0, 주소 ?dev&noparts&nodiag):
-비교 켜기 → 전·후/기준 고르기 → 기준: 앞 컷 끝·뒤 컷 처음(재생 위치를 따라 바뀜)·저장한 기준(저장·지우기) →
+"""비교 화면 시험 (devserver2 8782, 파일 scene4·5·6, NFC_SEAM_AUTO=0, 주소 ?dev&noparts&nodiag,
+NFC_DEV_SAVE=/tmp/nfcdev_cmp/비교.nfcp): 비교 켜기 → 전·후/기준 고르기 → 기준: 앞 컷 끝·뒤 컷 처음(재생 위치를 따라 바뀜)·저장한 기준(저장·지우기) →
 색감 맞춤이 걸린 클립을 고르면 그 맞춤의 기준 컷으로 자동 → '맞추기 전과 비교'는 비교 화면 전·후 → 다른 클립을 골라도 그대로."""
 import os
 from playwright.sync_api import sync_playwright
-URL = "http://127.0.0.1:8782/ui2/index.html?dev&noparts&nodiag"; OUT = "/tmp/nfc_ui_cmp"; os.makedirs(OUT, exist_ok=True); fails = []
+URL = "http://127.0.0.1:8782/ui2/index.html?dev&noparts&nodiag"; OUT = "/tmp/nfc_ui_cmp"; SAVE = "/tmp/nfcdev_cmp/비교.nfcp"; os.makedirs(OUT, exist_ok=True); fails = []
 TPS = 705_600_000
 
 
@@ -56,6 +56,17 @@ with sync_playwright() as p:
     check("＋ 저장: 저장한 기준 1장, 그것을 보여 줌", page.locator("#cmpRef option").count() == 3 and page.locator("#cmpCap [data-refdel]").count() == 1)
     page.evaluate(f"__nfcState.pos = {int(12 * TPS)}; __nfcTest.api.seek({int(12 * TPS)}); __nfcTest.apply({{ok: true}})"); page.wait_for_timeout(500)
     check("저장한 기준은 재생 위치를 옮겨도 그대로", "저장한 기준" in page.locator("#cmpRefLbl").inner_text())
+    saved = page.evaluate("__nfcState.v.cmp.ref")
+    page.evaluate("__nfcTest.api.save(false).then(r => __nfcTest.apply(r))"); page.wait_for_timeout(800)
+    page.evaluate("__nfcTest.api.new_project().then(r => __nfcTest.apply(r))"); page.wait_for_timeout(800)
+    check("새 프로젝트: 앞 프로젝트의 저장한 기준은 목록에 없음 (앞 컷 끝으로)", page.evaluate("__nfcState.refs.length") == 0
+          and page.locator("#cmpRef option").count() == 2 and page.evaluate("__nfcState.v.cmp && __nfcState.v.cmp.ref") == "prev")
+    page.evaluate(f"__nfcTest.api.open_project({SAVE!r}).then(r => __nfcTest.apply(r))")
+    page.wait_for_function("__nfcState.refs.length === 1", timeout=10000)
+    check("그 프로젝트를 다시 열면 저장한 기준이 저절로 목록에", page.locator("#cmpRef option").count() == 3)
+    page.locator("#cmpRef").select_option(saved); page.wait_for_timeout(300)
+    page.wait_for_function("document.getElementById('cmpRefLbl').textContent.includes('저장한 기준')", timeout=10000)
+    check("저장한 기준을 고르면 그 그림", page.locator("#cmpCap [data-refdel]").count() == 1)
     page.locator("#cmpCap [data-refdel]").click(); page.wait_for_timeout(500)
     check("지우기: 앞 컷 끝으로 돌아옴", page.evaluate("__nfcState.refs.length") == 0 and page.locator("#cmpRef").input_value() == "prev")
     # 전·후
