@@ -512,6 +512,38 @@ class OpsTest(unittest.TestCase):
         pi = Fx("punch_in", "p1", p={"z": 1.2})
         self.assertEqual(resolve.fx_key("s", (cm, pi), bypass=True), resolve.fx_key("s", (pi,)))
 
+    def test_player_panel_hidden_offscreen(self):
+        """재생 화면 패널: 숨길 때는 화면 밖으로도 옮기고, 영상을 넣은 뒤 다시 맞추면 숨긴 채로 남는다 (질문 창을 가리지 않게)."""
+        from nfcedit.player import WinHost
+
+        class P:
+            def __init__(self, x=0, y=0):
+                self.X, self.Y = x, y
+
+        class Panel:
+            Visible, Location, Size = False, None, None
+
+            def BringToFront(self):
+                self.front = True
+
+        h = WinHost.__new__(WinHost)
+        h.Point, h.Size = P, lambda w, hh: (w, hh)
+        h.form = type("F", (), {"webview": type("W", (), {"Location": P(0, 0)})()})()
+        h.ui = lambda fn: fn()
+        h.panels, h.dpr, h.last = {"main": Panel()}, 1.0, {}
+        pn = h.panels["main"]
+        h.place("main", {"x": 10, "y": 20, "w": 640, "h": 360, "show": True})
+        self.assertTrue(pn.Visible)
+        self.assertEqual((pn.Location.X, pn.Location.Y), (10, 20))
+        h.place("main", {"x": 10, "y": 20, "w": 640, "h": 360, "show": False})
+        self.assertFalse(pn.Visible)
+        self.assertLess(pn.Location.X, -10000)
+        pn.Visible = True                      # 재생 엔진이 창을 다시 띄웠다고 치고
+        h.reapply("main")
+        self.assertFalse(pn.Visible)
+        self.assertLess(pn.Location.X, -10000)
+        self.assertEqual(pn.Size, (640, 360))
+
     def test_sound_tab_ops(self):
         """소리 탭: 음량(무음~+12dB)·페이드(나누면 바깥쪽에만)·겹쳐 잇기(소재 여유만큼, 모자라면 안쪽에서)."""
         ed = editor(2)

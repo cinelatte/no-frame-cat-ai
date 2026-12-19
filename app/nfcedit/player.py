@@ -31,6 +31,7 @@ class WinHost:
         self.WF, self.Action, self.Color, self.Point, self.Size = WF, Action, Color, Point, Size
         self.form = window.native
         self.panels, self.dpr = {}, 1.0
+        self.last = {}               # 패널마다 마지막으로 맞춘 자리 (재생 엔진이 창을 다시 띄우면 그대로 다시 맞춘다)
 
     def ui(self, fn):
         out, err = [None], [None]
@@ -62,17 +63,30 @@ class WinHost:
         p = self.panels.get(name)
         if p is None:
             return
+        self.last[name] = dict(rect)
         d = self.dpr
 
         def mv():
             wv = getattr(self.form, "webview", None)
             off = wv.Location if wv is not None else self.Point(0, 0)
-            p.Location = self.Point(off.X + round(rect["x"] * d), off.Y + round(rect["y"] * d))
+            show = bool(rect.get("show", True)) and rect["w"] > 2 and rect["h"] > 2
             p.Size = self.Size(max(1, round(rect["w"] * d)), max(1, round(rect["h"] * d)))
-            p.Visible = bool(rect.get("show", True)) and rect["w"] > 2 and rect["h"] > 2
-            if p.Visible:
+            if show:
+                p.Location = self.Point(off.X + round(rect["x"] * d), off.Y + round(rect["y"] * d))
+                p.Visible = True
                 p.BringToFront()
+            else:
+                # 숨길 때는 화면 밖으로도 옮긴다: 재생 엔진이 영상을 넣으며 창을 다시 띄워도
+                # 질문 창·메뉴 같은 화면 위의 것을 가리지 않게 (크기는 그대로 → 다시 보일 때 바로 그려짐)
+                p.Visible = False
+                p.Location = self.Point(-32000, -32000)
         self.ui(mv)
+
+    def reapply(self, name):
+        """마지막으로 맞춘 자리를 다시 적용 (재생 엔진이 영상을 넣은 뒤)."""
+        r = self.last.get(name)
+        if r is not None:
+            self.place(name, r)
 
 
 class _Base:
@@ -109,6 +123,9 @@ class MpvViewer(_Base):
         self.p.observe_property("time-pos", self._on_pos)
         self.p.observe_property("pause", lambda _n, v: self.notify({"type": "play", "playing": not v}))
         self.p.observe_property("eof-reached", self._on_eof)
+        if host:
+            # 재생 엔진이 영상 출력을 새로 준비하면(첫 영상, 화면 크기 바뀜) 숨김·보임을 다시 적용한다
+            self.p.observe_property("vo-configured", self._on_vo)
         self.canvas = (1920, 1080)
         # 재생 화면은 따로 그려지는 창이라 웹 화면이 마우스를 받지 못한다 → 재생 엔진에서 받아 넘긴다
         try:
@@ -116,6 +133,16 @@ class MpvViewer(_Base):
             self.p.register_key_binding("MBTN_RIGHT", lambda *a: self._on_mouse("right", *a))
         except Exception as e:     # noqa: BLE001
             self.log.warning("재생 화면 마우스를 받지 못합니다: %s", e)
+
+    def _on_vo(self, _name, on):
+        if not on:
+            return
+        try:
+            self.host.reapply(self.name)
+            r = self.host.last.get(self.name) or {}
+            self.log.info("재생 화면 다시 맞춤 (%s, 보임 %s)", self.name, bool(r.get("show")))
+        except Exception:      # noqa: BLE001
+            self.log.exception("재생 화면 다시 맞추기 실패")
 
     def _on_mouse(self, button, state="", *_):
         """재생 화면 클릭 → 캔버스 좌표로 바꿔 화면에 알린다 (이미지 고르기용)."""
@@ -187,6 +214,11 @@ class MpvViewer(_Base):
             self.log.info("재생 목록 넣음 %.2f초 걸림, 영상 %sx%s, 디코딩 %s, 섞은 소리 %s", time.perf_counter() - t0,
                           self.p.width, self.p.height, self.p.hwdec_current, "예" if audio else "아니오")
             self._audio = audio
+            if self.host:
+                try:
+                    self.host.reapply(self.name)       # 영상을 넣은 뒤에도 숨김·보임을 다시 (질문 창이 열려 있으면 숨긴 채로)
+                except Exception:      # noqa: BLE001
+                    self.log.exception("재생 화면 다시 맞추기 실패")
             self.notify({"type": "pos", "t": self.snap(keep or 0)})
             if playing:
                 self.p.pause = False
