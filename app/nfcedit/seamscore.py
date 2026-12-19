@@ -181,6 +181,10 @@ def describe(s):
 
 CHECK_RATIO = 2.2        # 컷(처리 구간) 변화가 그 영상 평소 움직임의 이 배를 넘으면 '눈에 띄는 이음매'
 SEAM_W = 8               # 검사: 컷 뒤 몇 걸음까지를 이음매로 보나
+NEAR = 6                 # 평소 움직임을 잴 이음매 앞뒤 걸음 수
+SPIKE_X = 2.5            # 한 걸음이 앞뒤 걸음 평균의 이 배를 넘고
+SPIKE_ABS = 0.8          # 그 차이가 이만큼 넘으면 '툭 튐' (검사 통과 못 함 → 모핑·디졸브도 시험)
+SPIKE_FLOOR = 0.3
 CHECK_ABS = 2.0          # 그래도 변화 자체가 이만큼 작으면 통과 (거의 멈춘 영상은 평소 움직임이 0에 가까워서)
 CUT_MIN, CUT_X = 10.0, 8.0   # 영상 안에 들어 있는 장면 전환(한 클립 안의 컷): 한 걸음 변화가 이만큼·평소의 이 배를 넘음
 
@@ -225,10 +229,23 @@ def check(frames, z0, z1, pad=16, cut=None):
     c = z0 if cut is None else max(z0, min(cut, z1))
     s0, s1 = max(0, z0 - 1), min(len(d), max(c, z0) + SEAM_W)
     seam = d[s0:s1] if s1 > s0 else d[s0:s0 + 1]
-    before = d[max(0, s0 - pad):s0]
-    after = d[s1:s1 + pad]
+    # 평소 움직임은 이음매 바로 앞뒤에서만 잰다 (중간본 33): 컷 뒤에 카메라가 크게 움직이기 시작하는 영상이면
+    # 멀리까지 잰 평소 움직임이 커져, 컷에서 얼굴·모양이 툭 바뀌어도 '평소만큼'으로 보고 통과시켰다
+    near = min(pad, NEAR)
+    before = d[max(0, s0 - near):s0]
+    after = d[s1:s1 + near]
     base = max(float(np.median(before)) if len(before) else 0.0, float(np.median(after)) if len(after) else 0.0, 0.4)
     peak = float(seam.max()) if len(seam) else 0.0
     ratio = peak / base
-    return {"ratio": round(ratio, 2), "peak": round(peak, 2), "base": round(base, 2),
-            "pass": bool(ratio <= CHECK_RATIO or peak <= CHECK_ABS)}
+    # 툭 튐 (중간본 33): 한 걸음만 앞뒤 걸음보다 확 큰 곳 — 위치를 맞춘 뒤에도 얼굴·모양이 한 장 사이에 바뀌는 컷.
+    # 컷 뒤에 카메라가 움직이기 시작하면 위의 '평소 움직임'이 커져 이런 컷을 놓쳤다. 서서히 빨라지는 움직임은 튐이 아님
+    spike, at = 0.0, None
+    for k in range(max(1, s0), min(len(d) - 1, s1)):
+        nb = float(d[k - 1] + d[k + 1]) / 2
+        if float(d[k]) - nb > SPIKE_ABS:
+            r = float(d[k]) / max(nb, SPIKE_FLOOR)
+            if r > spike:
+                spike, at = r, k
+    ok = bool((ratio <= CHECK_RATIO or peak <= CHECK_ABS) and spike <= SPIKE_X)
+    return {"ratio": round(ratio, 2), "peak": round(peak, 2), "base": round(base, 2), "spike": round(spike, 2),
+            "pass": ok}

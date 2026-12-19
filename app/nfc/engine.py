@@ -31,7 +31,7 @@ import copy
 import cv2
 import numpy as np
 
-from . import candidates, cutkind, morph, ramp, texture
+from . import candidates, cutkind, follow, morph, ramp, texture
 from . import colormatch
 from .io import Cancelled, FrameSource, VideoError, Writer, output_path, run
 from . import io as _io
@@ -168,6 +168,7 @@ class Job:
                 if ov["lmax"]:
                     cands.insert(0, {"kind": "overlap", "seam": k, "lmax": ov["lmax"],
                                      "lmax_sec": round(ov["lmax"] / float(self.fps), 2),
+                                     **({"follow": ov["follow"]} if ov.get("follow") else {}),
                                      "score": None, "grade": "멈춘 구간", "cut_a_sec": 0.0, "cut_b_sec": 0.0,
                                      **self._overlap_ab(k, ov["lmax"])})
             self.kinds[k] = kind
@@ -189,9 +190,21 @@ class Job:
         sa = cutkind.still_tail(A, mx + spill)
         sb = cutkind.still_head(B, mx + spill)
         still = {"a_sec": round(sa / f, 2), "b_sec": round(sb / f, 2)}
-        if min(sa, sb) < round(f * OVERLAP_MIN):
-            return {"lmax": 0, "still": still}
-        lmax = min(mx, min(sa, sb) + spill, room_a - 1, room_b - 1)
+        lmax = min(mx, min(sa, sb) + spill, room_a - 1, room_b - 1) if min(sa, sb) >= round(f * OVERLAP_MIN) else 0
+        # 카메라 따라가기 (중간본 33): 한쪽은 멈춰 있고 다른 쪽은 카메라만 움직이면(화면 전체가 함께), 멈춘 쪽을
+        # 그 움직임에 맞춰 같이 움직이며 겹친다 → 멈춘 구간 길이에 묶이지 않고 길게 (생김새 차이를 천천히 넘김)
+        for side, s_still, s_move in (("b", sb, sa), ("a", sa, sb)):
+            if s_still < mx or s_move >= mx:
+                continue
+            L = min(mx, room_a - 1, room_b - 1)
+            if L <= lmax:
+                continue
+            if side == "b":              # 앞 영상이 움직임: 끝 L장 동안 화면 전체가 함께 움직였는지
+                ok = follow.is_camera(A.get(A.last), A.get(max(0, A.last - L + 1))) is not None
+            else:                        # 뒤 영상이 움직임: 처음 L장
+                ok = follow.is_camera(B.get(0), B.get(min(B.last, L - 1))) is not None
+            if ok:
+                return {"lmax": max(0, L), "still": still, "follow": side}
         return {"lmax": max(0, lmax), "still": still}
 
     def _overlap_ab(self, k, L):
@@ -244,6 +257,7 @@ class Job:
             p.window, p.ease = (-cc, L - 1 - cc), True
             p.info.update(kind="overlap", morph_window=list(p.window), overlap_frames=L,
                           morph_method=method if (method != "rife" or morph.rife_ready()) else "opencv")
+            self._follow_soft(p, c, get_a, get_b)
             return p
         p = make_plan(get_a, get_b, c["a"], c["b"], A.last, B.last, do_color=o["color"], do_align=o["align"],
                       do_morph=o["morph"], fade=self.fade, half=max(1, L // 2), method=method)
@@ -279,6 +293,51 @@ class Job:
                     p.ramp = r
                     p.info["ramp"] = {k: r[k] for k in ("side", "sec", "r0", "va", "vb")}
         return p
+
+    @staticmethod
+    def _follow_soft(p, c, get_a, get_b):
+        """겹치기: 카메라 따라가기 변환과 질감 맞춤 (follow.py)."""
+        d0, d1 = p.window
+        side = c.get("follow")
+        if side in ("a", "b"):
+            Ms = {}
+            if side == "b":              # 뒤(멈춘) 영상이 앞 영상 카메라를 따라감 — 앞 영상이 끝나는 자리(d1)에서 그대로
+                ref = get_a(p.a + d1)
+                for d in range(d0, d1):
+                    M = follow.transform(ref, get_a(p.a + d))
+                    if M is not None:
+                        Ms[d] = M
+            else:                        # 앞(멈춘) 영상이 뒤 영상 카메라를 따라감 — 뒤 영상이 시작하는 자리(d0)에서 그대로
+                ref = get_b(p.b + d0)
+                for d in range(d0 + 1, d1 + 1):
+                    M = follow.transform(ref, get_b(p.b + d))
+                    if M is not None:
+                        Ms[d] = M
+            if Ms:
+                p.follow = {"side": side, "M": Ms}
+                p.info["follow"] = {"side": side, "frames": len(Ms)}
+        fa, fb = get_a(p.a + d0), get_b(p.b + d1)
+        sa, sb = follow.soft_sigma(fa, fb), follow.soft_sigma(fb, fa)
+        if sa or sb:
+            p.soft = {"side": "a" if sa else "b", "sigma": sa or sb}
+            p.info["soft"] = dict(p.soft)
+
+    @staticmethod
+    def _overlap_fx(p, d, fa, fb, mix):
+        """겹치기 한 장: 멈춘 쪽을 카메라에 맞춰 옮기고, 또렷한 쪽을 넘어가는 만큼 흐리게."""
+        if p.follow:
+            M = p.follow["M"].get(d)
+            if M is not None:
+                if p.follow["side"] == "b":
+                    fb = follow.warp(fb, M)
+                else:
+                    fa = follow.warp(fa, M)
+        if p.soft:
+            if p.soft["side"] == "a":
+                fa = follow.blur(fa, p.soft["sigma"] * mix)
+            else:
+                fb = follow.blur(fb, p.soft["sigma"] * (1 - mix))
+        return fa, fb
 
     def _apply_blend(self, p, blend):
         """보통 후보의 보간 구간을 모핑 또는 디졸브로 정한다 (디졸브 길이는 움직임으로 4 또는 6프레임)."""
@@ -319,13 +378,15 @@ class Job:
             mix = p.mix_at(n - p.a)
             if mix is not None:
                 d = n - p.a
-                return Job._blend(p, proc(k, n), proc(k + 1, p.b + d), mix)
+                fa, fb = Job._overlap_fx(p, d, proc(k, n), proc(k + 1, p.b + d), mix)
+                return Job._blend(p, fa, fb, mix)
         if k > 0:                               # 앞 이음매의 보간 구간 (뒤쪽)
             p = plans[k - 1]
             d = n - p.b
             mix = p.mix_at(d)
             if mix is not None and d > 0:
-                return Job._blend(p, proc(k - 1, p.a + d), proc(k, n), mix)
+                fa, fb = Job._overlap_fx(p, d, proc(k - 1, p.a + d), proc(k, n), mix)
+                return Job._blend(p, fa, fb, mix)
         return proc(k, n)
 
     @staticmethod

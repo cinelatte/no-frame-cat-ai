@@ -1452,3 +1452,49 @@ class LightTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SeamLookTest(unittest.TestCase):
+    """중간본 33: 컷에서 한 장 사이에 툭 바뀌는 것 잡기 · 겹치기 카메라 따라가기 · 질감 맞춤."""
+
+    def test_spike_caught_even_when_camera_moves_after_cut(self):
+        import numpy as np
+        from nfcedit import seamscore as sc
+        rng = np.random.default_rng(1)
+        base = rng.integers(40, 200, (270, 480)).astype(np.uint8)
+        frames, g = [], base.astype(np.float32)
+        for i in range(60):                 # 0.3쯤의 잔 움직임 → 30장에서 툭 바뀜 → 40장부터 카메라가 크게 움직임
+            g = g + rng.normal(0, 1.2, g.shape)
+            if i == 30:
+                g = g + rng.normal(0, 14, g.shape)
+            if i >= 40:
+                g = np.roll(g, 3 + (i - 40), axis=1)
+            frames.append(np.clip(g, 0, 255).astype(np.uint8))
+        chk = sc.check(frames, 30, 30, cut=30)
+        self.assertGreater(chk["spike"], sc.SPIKE_X)
+        self.assertFalse(chk["pass"])
+        smooth = [np.clip(np.roll(base.astype(np.float32), i * 2, axis=1), 0, 255).astype(np.uint8) for i in range(60)]
+        self.assertTrue(sc.check(smooth, 30, 30, cut=30)["pass"])      # 고른 움직임은 툭 튐이 아님
+
+    def test_follow_transform_and_soft(self):
+        import cv2
+        import numpy as np
+        from nfc import follow
+        rng = np.random.default_rng(2)
+        img = np.full((1080, 1920, 3), 90, np.uint8)
+        for _ in range(400):                                            # 모서리가 많은 장면 (카메라 움직임 찾기용)
+            x, y = int(rng.integers(0, 1900)), int(rng.integers(0, 1060))
+            c = tuple(int(v) for v in rng.integers(0, 255, 3))
+            cv2.rectangle(img, (x, y), (x + int(rng.integers(8, 60)), y + int(rng.integers(8, 60))), c, -1)
+        M0 = cv2.getRotationMatrix2D((960, 540), 0.4, 1.06)
+        moved = cv2.warpAffine(img, M0, (1920, 1080), borderMode=cv2.BORDER_REFLECT)
+        M = follow.transform(img, moved)
+        self.assertIsNotNone(M)
+        self.assertAlmostEqual(float(np.hypot(M[0, 0], M[1, 0])), 1.06, delta=0.01)
+        self.assertIsNotNone(follow.is_camera(img, moved))
+        soft = cv2.GaussianBlur(img, (0, 0), 1.5)
+        self.assertGreater(follow.soft_sigma(img, soft), 0.5)
+        self.assertEqual(follow.soft_sigma(img, img), 0.0)
+        edge = img.copy(); edge[0] = 0
+        w = follow.warp(edge, M0)
+        self.assertGreater(int(w[:2].min()), 0)                         # 맨 가장자리 어두운 줄이 선으로 안 보이게
