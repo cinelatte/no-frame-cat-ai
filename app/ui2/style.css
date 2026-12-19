@@ -750,7 +750,7 @@ body.mode-sound .lane[data-kind="audio"] { background: rgba(93,202,165,.04); }
   padding: 8px 12px; box-shadow: 0 -1px 0 var(--line2); box-sizing: border-box; }
 #modal.dock #mBody { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 #modal.dock .stWrap { flex: 1; min-height: 60px; overflow: auto; max-height: none; }
-#modal.dock #mBody > .dim { max-height: 3.4em; overflow: auto; flex: none; font-size: 11px; }
+#modal.dock #mBody > .dim { max-height: 6.6em; overflow: auto; flex: none; font-size: 13px; line-height: 1.6; color: var(--text); opacity: .82; margin-top: 6px; }
 #modal.dock #mBtns { flex: none; margin-top: 6px; }
 #modal.dock .stTitle { flex: none; }
 #modal.dock tr[data-row] { cursor: pointer; }
