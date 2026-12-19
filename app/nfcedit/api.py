@@ -275,12 +275,16 @@ class Api:
 
     @safe
     def undo(self):
+        before = self._seams.seam_pairs(self._ed.project.timeline)
         label = self._ed.undo()
+        self._seams.after_history(before, self._ed.project)      # 체크리스트로 한 작업을 되돌리면 그 자리는 다시 '확인 전'
         return self._changed({"did": f"되돌림: {label}" if label else ""})
 
     @safe
     def redo(self):
+        before = self._seams.seam_pairs(self._ed.project.timeline)
         label = self._ed.redo()
+        self._seams.after_history(before, self._ed.project)
         return self._changed({"did": f"다시 함: {label}" if label else ""})
 
     @safe
@@ -497,6 +501,7 @@ class Api:
 
     def _after_open(self):
         self._seams.watch.clear()            # 저장한 프로젝트를 열 때는 컷 체크리스트를 띄우지 않는다 (불러온 영상만)
+        self._seams.done_once.clear()
         self._seams.announce = False
         self._seams.analyzing.clear()
         self.media_rev += 1

@@ -268,6 +268,12 @@ Project   프로젝트 하나
 - 28.3 진짜 원인: `sendLayout`의 `free = !S.modal || S.modalDock`가 질문 창이 열렸을 때 `undefined`가 되어 `show` 값이 빠진 채 갔고,
   `place`가 빠진 값을 '보이기'로 읽었다. → JS는 `!!`로 참·거짓만, `place`는 `show is True`일 때만 보인다.
 
+### 9.10 중간본 32
+- `confirm()`에서 보낸 자리는 `watch`에서 빼고 `done_once`에 둔다 → 뒤 편집으로 처리가 풀려도 확인 전이 되지 않는다.
+  `undo()`·`redo()`는 앞뒤의 nfc 자리를 비교(`after_history`): done_once 자리의 처리가 이번에 풀리면 다시 watch, 생기면 뺀다.
+  판단 중이라 보내지 못한 줄은 watch에 그대로 (판단이 끝나면 체크리스트에 남음). 프로젝트 열기는 done_once도 비운다.
+- 비교 화면 소리 버튼: `.ears button.on` = 빨간 바탕·흰 굵은 글·점, 나머지는 바탕 없이 흐리게.
+
 ### 9.9 중간본 31
 - 컷 체크리스트 대상 = `SeamDesk.watch`: `import_media`(타임라인에 넣을 때)가 새 클립이 한쪽이라도 든 이음새를 넣는다(`watch_import`).
   `pending()`은 watch 안의 자리만 → 판단(seamkind)·정지 찾기·타임라인 표시(badges)·버튼 숫자(seam_total = 확인 전 + 작업한 nfc)·주황 띠 모두 그 자리만.

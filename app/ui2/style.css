@@ -777,3 +777,9 @@ body.mode-sound .lane[data-kind="audio"] { background: rgba(93,202,165,.04); }
 
 /* 컷 체크리스트 창이 열려 있을 때 버튼 표시 (중간본 29) */
 #bSeamTable .cldot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #e5484d; margin-left: 6px; vertical-align: 1px; }
+
+/* 중간본 32: 비교 화면 '왼쪽 소리 / 오른쪽 소리' — 듣고 있는 쪽이 한눈에 (빨간 바탕·흰 굵은 글·점), 안 듣는 쪽은 흐리게 */
+#cmpCap .ears button { background: transparent; border: 1px solid var(--line2, #3a3b40); color: var(--dim, #8b8d94); opacity: .8; }
+#cmpCap .ears button.on { background: var(--accent, #e5484d); border-color: var(--accent, #e5484d); color: #fff; font-weight: 700; opacity: 1; }
+#cmpCap .ears button.on::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #fff; margin-right: 5px; vertical-align: 1px; }
+#cmpCap .ears button:not(.on):hover { color: var(--text, #fff); opacity: 1; }

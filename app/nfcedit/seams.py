@@ -54,6 +54,8 @@ class SeamDesk:
         self._table_told = None
         self.watch = set()       # 컷 체크리스트에 올릴 자리: 사용자가 영상을 불러오면서 생긴 이음새만 (편집으로 생긴 이음새는 판단·표시 안 함)
         self.announce = False    # 불러온 뒤 판단이 다 끝나면 체크리스트를 한 번 띄우라고 알릴지
+        self.done_once = set()   # 컷 체크리스트에서 '이대로 작업'으로 보낸 자리 — watch에서 빼 둔다 (그 뒤 편집에는 관여하지 않음).
+                                 # 되돌리기로 그 작업이 풀리면 다시 watch에 (확인 전), 다시 하기면 다시 뺀다
         self.analyzing = set()   # 무거운 분석(seam)을 넣어 둔 자리 — 같은 자리를 겹쳐 분석하지 않게
         self.tried = set()
         self.flow = {}           # 컷 체크리스트 한 번에서 이어지는 자동 작업: 자리 → 되돌리기 묶음 열쇠 (Ctrl+Z 한 번에 풀리게)
@@ -119,6 +121,19 @@ class SeamDesk:
         if add:
             self.watch |= add
             self.announce = True
+
+    @staticmethod
+    def seam_pairs(tl):
+        return {(s.left, s.right) for s in tl.seams if s.kind == "nfc"}
+
+    def after_history(self, before, p):
+        """되돌리기·다시 하기 뒤: 체크리스트로 작업한 자리의 처리가 이번에 풀렸으면 다시 확인 전, 다시 생겼으면 뺀다."""
+        now = self.seam_pairs(p.timeline)
+        for pair in list(self.done_once):
+            if pair in before and pair not in now:
+                self.watch.add(pair)
+            elif pair in now and pair not in before:
+                self.watch.discard(pair)
 
     def seam_of(self, tl, a, b):
         return next((s for s in tl.seams if s.left == a.id and s.right == b.id and s.kind == "nfc"), None)
@@ -402,6 +417,9 @@ class SeamDesk:
         mk = f"seamtable-{self._flow_n}"
         for row in rows:
             pair = (row["left"], row["right"])
+            if pair in self.watch:           # 보낸 자리: 이제 체크리스트 대상이 아님 (뒤 편집으로 처리가 풀려도 다시 확인 전이 되지 않게)
+                self.watch.discard(pair)
+                self.done_once.add(pair)
             kind, color, sharp = row.get("kind"), bool(row.get("color")), bool(row.get("sharp"))
             with api._lock:
                 tl, by = api._ed.project.timeline, api._ed.project.media_by_id()

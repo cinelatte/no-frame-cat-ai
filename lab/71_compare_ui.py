@@ -85,6 +85,12 @@ with sync_playwright() as p:
     page.locator("#cmpCap [data-cmode='ba']").click(); page.wait_for_timeout(400)
     check("전·후: 처리 전 · 소리 고르기 · 그림 숨김", page.evaluate("__nfcState.v.cmp.mode") == "ba" and page.locator("#cmpCap [data-ear]").count() == 2 and page.locator("#cmpRefBox").is_hidden())
     check("소리 버튼 이름: 왼쪽 소리 / 오른쪽 소리", "왼쪽 소리" in page.locator("#cmpCap").inner_text() and "오른쪽 소리" in page.locator("#cmpCap").inner_text())
+    sty = page.evaluate("""(() => { const bs = [...document.querySelectorAll('#cmpCap .ears button')];
+        const on = bs.find(b => b.classList.contains('on')), off = bs.find(b => !b.classList.contains('on'));
+        if (!on || !off) return null; const a = getComputedStyle(on), z = getComputedStyle(off);
+        return [a.backgroundColor, z.backgroundColor, a.fontWeight, a.color, z.color]; })()""")
+    check("소리 버튼: 듣는 쪽이 한눈에 (빨간 바탕·굵은 글, 다른 쪽은 바탕 없음)", bool(sty) and sty[0] != sty[1] and sty[1] in ("rgba(0, 0, 0, 0)", "transparent") and int(sty[2]) >= 700 and sty[3] != sty[4], str(sty))
+    page.screenshot(path=f"{OUT}/ears.png", clip={"x": 300, "y": 80, "width": 1300, "height": 60})
     check("전·후: 왼쪽 소리 = 처리 전, 오른쪽 소리 = 지금 편집", page.locator("#cmpCap .ears button").nth(0).get_attribute("data-ear") == "cmp" and page.locator("#cmpCap .ears button").nth(1).get_attribute("data-ear") == "main")
     page.screenshot(path=f"{OUT}/3_ba.png")
     page.locator("#cmpCap [data-cmode='ba']").click(); page.wait_for_timeout(400)
