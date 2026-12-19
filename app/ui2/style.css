@@ -744,17 +744,6 @@ body.mode-sound .lane[data-kind="audio"] { background: rgba(93,202,165,.04); }
 #cmpImg { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
 #cmpRefLbl { position: absolute; left: 6px; bottom: 6px; font-size: 10.5px; color: #ddd; background: rgba(0,0,0,.55); padding: 1px 6px; border-radius: 4px; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #cmpRefLbl:empty { display: none; }
-/* 컷 체크리스트: 타임라인 자리에 펼침 (위 재생 화면·비교 화면을 가리지 않음) */
-#modal.dock { background: transparent; pointer-events: none; display: block; }
-#modal.dock .card { pointer-events: auto; position: fixed; max-width: none; display: flex; flex-direction: column; border-radius: 0;
-  padding: 8px 12px; box-shadow: 0 -1px 0 var(--line2); box-sizing: border-box; }
-#modal.dock #mBody { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-#modal.dock .stWrap { flex: 1; min-height: 60px; overflow: auto; max-height: none; }
-#modal.dock #mBody > .dim { max-height: 6.6em; overflow: auto; flex: none; font-size: 13px; line-height: 1.6; color: var(--text); opacity: .82; margin-top: 6px; }
-#modal.dock #mBtns { flex: none; margin-top: 6px; }
-#modal.dock .stTitle { flex: none; }
-#modal.dock tr[data-row] { cursor: pointer; }
-#modal.dock tr.cur td { background: rgba(229,72,77,.10); }
 
 /* 비교 화면 자리·크기 (중간본 28.5): 왼쪽 = 고치기 전·기준, 오른쪽 = 결과. 두 화면 이름 줄 높이를 같게 → 두 화면 크기가 같음 */
 #viewers.cmp.swap #vwL { grid-column: 2; grid-row: 1; }
@@ -763,3 +752,28 @@ body.mode-sound .lane[data-kind="audio"] { background: rgba(93,202,165,.04); }
 #cmpCap button, #cmpCap select { height: 20px; line-height: 18px; box-sizing: border-box; }
 #cmpRefMsg { text-align: center; font-size: 14px; line-height: 1.7; color: var(--text); opacity: .85; padding: 0 20px; }
 #cmpRefMsg[hidden] { display: none; }
+
+/* 작업 카드 칸 (중간본 29): 작업마다 카드, 최대 3장 보이고 넘치면 스크롤, 머리줄로 내려두기 */
+#tcards { pointer-events: auto; width: 236px; display: flex; flex-direction: column; gap: 4px; }
+#tcards[hidden] { display: none; }
+#tcards .tchead { align-self: flex-end; height: 22px; padding: 0 9px; border-radius: 6px; border: 1px solid #4a4c52; background: #2a2c31;
+  color: #d9dadd; font-size: 11.5px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,.35); }
+#tcards .tchead:hover { color: #fff; border-color: #5a5c62; }
+#tcards .tcar { color: #9a9ca2; font-size: 10px; }
+#tcards .tclist { display: flex; flex-direction: column; gap: 6px; max-height: calc(3 * 62px + 2 * 6px); overflow-y: auto; overscroll-behavior: contain; }
+#tcards.fold .tclist { display: none; }
+#tcards .tcc { flex: none; box-sizing: border-box; height: 62px; background: #2a2c31; border: 1px solid #4a4c52; border-radius: 8px;
+  padding: 8px 10px; font-size: 12px; color: #d9dadd; box-shadow: 0 4px 14px rgba(0,0,0,.4); }
+#tcards .tcc.done { border-color: #3d6b4f; }
+#tcards .tcc.done .bar i { background: #3fb56b; }
+#tcards .tch { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+#tcards .tct { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tcards .tch button { width: 20px; height: 20px; padding: 0; border: 0; background: transparent; color: #b8bac0; font-size: 11px; display: inline-flex; align-items: center; justify-content: center; }
+#tcards .tch button:hover { color: #fff; background: rgba(255,255,255,.08); border-radius: 4px; }
+#tcards .tch button svg { width: 12px; height: 12px; }
+#tcards .bar { height: 4px; background: #3a3c42; border-radius: 2px; overflow: hidden; margin: 6px 0 4px; }
+#tcards .bar i { display: block; height: 4px; background: #e5484d; transition: width .3s; }
+#tcards .tcd { color: #8b8e95; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 컷 체크리스트 창이 열려 있을 때 버튼 표시 (중간본 29) */
+#bSeamTable .cldot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #e5484d; margin-left: 6px; vertical-align: 1px; }

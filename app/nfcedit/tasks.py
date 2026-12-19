@@ -11,10 +11,14 @@ from __future__ import annotations
 import threading
 import time
 
-GROUPS = {   # 묶음: (수를 세는 일, 묶음을 이어 주는 일)
+GROUPS = {   # 묶음: (수를 세는 일, 묶음을 이어 주는 일) — 이어 주는 뒷일도 막대에 넣어 센다 (막대가 다 차면 바로 끝나게)
     "cutscan": ({"seamkind"}, {"seamkind", "seamstill"}),
-    "cutwork": ({"seamsimple", "seam"}, {"seamsimple", "seam", "seamapply", "seamprep", "seamsharp"}),
+    "cutwork": ({"seamsimple", "seam"}, {"seamsimple", "seam", "seamapply", "seamprep", "seamsharp", "colormatch"}),
 }
+FOLLOW_SHARE = 0.3          # 자리마다 뒷일이 차지하는 몫 (어림 — 막대가 뒷일 동안에도 차오르게)
+STAGE = {"seamkind": "컷 연결 판단하는 중", "seamstill": "정지 구간 찾는 중", "seam": "이음매 만드는 중",
+         "seamsimple": "바로 붙이는 중", "seamapply": "적용하는 중", "seamprep": "처리 화면 준비하는 중",
+         "seamsharp": "선명도 맞추는 중", "colormatch": "색감 맞추는 중"}
 SMALL = [   # 말풍선에만: (일 종류, 영어 문구)
     ({"proxy"}, "Making proxies"),
     ({"seamzone", "fxr"}, "Rendering cuts"),
@@ -35,7 +39,8 @@ def _eta(sec):
 class Tasks:
     def __init__(self, api):
         self.api = api
-        self.b = {}              # 묶음 → {"t0", "n", "N"}
+        self.b = {}              # 묶음 → {"t0", "n", "N", "F", "fd", "f"}
+        self.seen = {}           # 카드 id → 처음 보인 때 (나중에 시작한 작업을 위에)
         self._lock = threading.Lock()
         self._sent, self._last = 0.0, None
 
@@ -47,10 +52,15 @@ class Tasks:
                 b = self.b.get(g)
                 if what == "add" and job.kind in count:
                     if b is None:
-                        b = self.b[g] = {"t0": time.time(), "n": 0, "N": 0}
+                        b = self.b[g] = {"t0": time.time(), "n": 0, "N": 0, "F": 0, "fd": 0, "f": 0.0}
                     b["N"] += 1
                 elif what in ("done", "error", "cancel") and job.kind in count and b:
                     b["n"] = min(b["N"], b["n"] + 1)
+                elif b and job.kind not in count:            # 뒷일
+                    if what == "add":
+                        b["F"] += 1
+                    elif what in ("done", "error", "cancel"):
+                        b["fd"] = min(b["F"], b["fd"] + 1)
 
     def view(self):
         q = self.api._q
@@ -92,14 +102,30 @@ class Tasks:
                     del self.b[g]
                     continue
                 n, N = b["n"], max(b["N"], b["n"])
+                run = [j for k in keep for j in kinds.get(k, []) if j.status == "run"]
+                rm = sum(j.progress or 0 for j in run if j.kind in count)        # 하고 있는 일의 진행도
+                rf = sum(j.progress or 0 for j in run if j.kind not in count)
+                total = N + FOLLOW_SHARE * max(b["F"], n)
+                done = n + rm + FOLLOW_SHARE * (b["fd"] + rf)
+                f = min(0.99, done / total) if total else 0.0            # 1.0은 묶음이 정말 끝날 때만
+                f = b["f"] = max(b["f"], f)                                # 뒷일이 늘어도 막대가 뒤로 가지 않게
                 el = time.time() - b["t0"]
-                eta = el / n * (N - n) if n else None
+                eta = el / f * (1 - f) if f > 0.02 else None
+                stage = next((STAGE[j.kind] for j in run if j.kind in STAGE), "")
+                detail = " · ".join(x for x in (stage, _eta(eta)) if x)
                 if g == "cutscan":
                     out.append({"id": g, "big": True, "bubble": f"Analyzing cuts {n}/{N}", "title": f"컷 연결 분석 중 · {n} / {N}곳",
-                                "detail": _eta(eta), "f": n / N if N else 0})
+                                "detail": detail, "f": f})
                 else:
                     out.append({"id": g, "big": True, "bubble": f"Processing cuts {n}/{N}", "title": f"컷 연결 처리 중 · {min(n + 1, N)} / {N}곳",
-                                "detail": _eta(eta), "f": n / N if N else 0})
+                                "detail": detail, "f": f})
+        now = time.time()
+        for x in out:                                     # 나중에 시작한 큰 작업이 위에
+            self.seen.setdefault(x["id"], now)
+        for k in [k for k in self.seen if k not in {x["id"] for x in out}]:
+            del self.seen[k]
+        big = sorted([x for x in out if x.get("big")], key=lambda x: -self.seen[x["id"]])
+        out = big + [x for x in out if not x.get("big")]
         for ks, text in SMALL:
             js = [j for k in ks for j in kinds.get(k, [])]
             if js:

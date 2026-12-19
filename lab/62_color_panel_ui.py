@@ -20,9 +20,10 @@ with sync_playwright() as p:
     b = p.chromium.launch(); page = b.new_page(viewport={"width": 1440, "height": 900}); errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(URL); page.wait_for_function("window.__nfcState && window.__nfcState.v")
+    cl = b.new_page(viewport={"width": 1100, "height": 560})             # 컷 체크리스트 창 (실제로는 따로 뜨는 보통 창)
+    cl.goto(page.url.split("index.html")[0] + "checklist.html?dev"); cl.wait_for_function("window.__clState")
     page.keyboard.press("Control+i")
-    page.wait_for_selector("table.seamTable", timeout=900000); page.wait_for_timeout(400)
-    page.locator("#modal button:has-text('나중에')").click(); page.wait_for_timeout(500)
+    page.wait_for_function("__nfcState.v.cl_open === true", timeout=900000); cl.wait_for_function("__clState.rows.length && __clState.rows.every(r => r.ready)", timeout=30000); page.wait_for_timeout(400)
     clips = page.locator(".lane[data-kind=video] .clip")
     print("clip names", page.locator(".clip").all_inner_texts()[:6], flush=True)
     check("영상 클립 둘", clips.count() >= 2, str(clips.count()))

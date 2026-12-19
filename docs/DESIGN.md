@@ -268,6 +268,17 @@ Project   프로젝트 하나
 - 28.3 진짜 원인: `sendLayout`의 `free = !S.modal || S.modalDock`가 질문 창이 열렸을 때 `undefined`가 되어 `show` 값이 빠진 채 갔고,
   `place`가 빠진 값을 '보이기'로 읽었다. → JS는 `!!`로 참·거짓만, `place`는 `show is True`일 때만 보인다.
 
+### 9.7 중간본 29
+- 비교 화면: 켤 때 늘 꺼짐(`Api.__init__`에서 `compare=False`, 저장 안 함). `view_zoom` 값을 `_vz`로 두고 비교 재생 엔진에도 같게(만들 때도),
+  기준 그림은 `placeRef()`가 `viewGeom()`과 같은 자리·크기로.
+- 진행 막대(`tasks.py`): 묶음마다 세는 일 N·끝 n, 뒷일 F·끝 fd, 하고 있는 일의 progress. f = (n + rm + 0.3·(fd + rf)) / (N + 0.3·max(F, n)),
+  묶음이 살아 있는 동안 0.99까지, 뒤로 가지 않게. 카드 아래 글 = 하고 있는 일의 단계 + 남은 시간. 큰 작업 카드는 처음 보인 때 늦은 것부터.
+- 컷 체크리스트 창: `ui2/checklist.html·js·css`, 같은 Api(js_api)를 쓰는 보통 창 (`main.py ChecklistWin`: 닫기는 숨기기, 위치·크기 `cl_geom`).
+  `Api.checklist(open, focus, first)` · `cl_goto(at)` → 편집 창에 `goto` · `cl_applied()` → `refresh`. 알림은 두 창 모두에 보낸다.
+  창은 보이는 동안 1.5초마다와 `seams`·`refresh`·`tasks` 알림 때 `seam_table(true)`를 다시 읽고, 고친 칸(`edits`)은 자리(앞|뒤)별로 남긴다.
+  시험 서버는 `checklist.html?dev`를 따로 연다 (`/api/_cl_close` = 창 ✕).
+- 작업 카드 칸 `#tcards`: 머리줄(내려두기) + `.tclist`(최대 3장 높이, 넘치면 스크롤) + 카드 `.tcc`. 끝난 카드는 Done! 2초, 닫은 카드는 끝나도 안 보임.
+
 ### 9.4 구현 (중간본 27)
 - **측정** `nfcedit/diagprobe.py`: 소재마다 한 번, `light` 줄 우선순위 2. 화면은 24fps·64×36 회색으로 풀어 프레임마다
   밝기 평균·흩어짐·앞 프레임과의 차이·앞뒤 프레임끼리의 차이(`skip`). 24fps로 정리하는 영상은 정리한 사본이 생긴 뒤에 잰다(시간이 맞게).

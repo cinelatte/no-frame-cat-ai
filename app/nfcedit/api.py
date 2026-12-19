@@ -65,6 +65,8 @@ class Api:
         self._engine = {"state": "준비 중", "detail": ""}
         self._layout_seen = None
         self._settings = self._load_settings()
+        self._settings["compare"] = False        # 비교 화면은 프로그램을 켤 때 늘 꺼진 채로 (쓰는 동안 켜고 끄는 것만)
+        self._vz = (0.0, 0.0, 0.0)               # 가운데 화면 배율·위치 — 비교 화면에도 똑같이
         self._cache = self._settings.get("cache_root") or os.path.join(data_dir, "cache")
         self._set_cad_dir()
         self._q = Queue(on_event=self._job_event)
@@ -99,6 +101,7 @@ class Api:
         self._diag = DiagDesk(self)
         self._cmp = None                     # 비교 화면: {"mode": diag|ba|ref, …} — diag: 진단 제안 하나 적용 · ba: 처리 전 · ref: 기준 한 장
         self._refs = RefDesk(self)
+        self._clwin = None                   # 컷 체크리스트 창 (main.py · 시험 서버가 넣어 준다): show() · hide() · is_open()
         self._cmpv = None                    # 비교 화면 재생 엔진 (켤 때 만든다)
         self._cmp_maker = None               # main.py가 넣어 준다: 두 번째 재생 엔진을 만드는 함수
         self._cmp_last = None
@@ -190,7 +193,7 @@ class Api:
             "pos": self.pos, "playing": self.playing,
             "seam_badges": self._seams.badges(tl, p.media_by_id()), "bypass": self._bypass,
             "sound": self._sound.view(tl, p.media_by_id()), "parts": self._sound.parts_view(),
-            "diag": self._diag.view(), "cmp": self._cmp_view(), "pid": p.id,
+            "diag": self._diag.view(), "cmp": self._cmp_view(), "pid": p.id, "cl_open": self._cl_open(),
             **self._seams.pending_view(tl, p.media_by_id()),
         }
 
@@ -862,6 +865,9 @@ class Api:
         if self._cmpv is None and self._cmp_maker:
             try:
                 self._cmpv = self._cmp_maker()
+                z = getattr(self._cmpv, "set_zoom", None)
+                if z:
+                    z(*self._vz)                 # 지금 편집 화면과 같은 배율·위치로
             except Exception:      # noqa: BLE001
                 self._log.exception("비교 화면 재생 엔진을 만들지 못했습니다")
                 self._cmp_maker = None
@@ -1264,9 +1270,11 @@ class Api:
     @safe
     def view_zoom(self, zoom, pan_x=0.0, pan_y=0.0):
         """가운데 화면 크기 (맞춤·50%·75%·100%…). zoom: 맞춤 대비 log2 배율."""
-        z = getattr(self._viewer, "set_zoom", None)
-        if z:
-            z(zoom, pan_x, pan_y)
+        self._vz = (float(zoom), float(pan_x), float(pan_y))
+        for v in (self._viewer, self._cmpv):
+            z = getattr(v, "set_zoom", None) if v else None
+            if z:
+                z(*self._vz)
         return {}
 
     def _frame_src(self, t):
@@ -1310,6 +1318,48 @@ class Api:
     @safe
     def seam_detail(self, left, right, run=False):
         return {"seam": self._seams.detail(left, right, run=bool(run))}
+
+    # ── 컷 체크리스트 창 (따로 뜨는 보통 창) ──────────────────
+    def _cl_open(self):
+        w = self._clwin
+        try:
+            return bool(w and w.is_open())
+        except Exception:      # noqa: BLE001
+            return False
+
+    @safe
+    def checklist(self, open=None, focus=None, first=False):
+        """컷 체크리스트 창 켜기·끄기. open None: 바꾸기. focus: [앞 클립, 뒤 클립] 그 줄을 골라 열기. first: 첫 확인 전 줄을 골라 열기."""
+        w = self._clwin
+        if w is None:
+            raise ValueError("컷 체크리스트 창을 열 수 없습니다")
+        was = self._cl_open()
+        want = (not was) if open is None else bool(open)
+        if want:
+            w.show()
+        else:
+            w.hide()
+        self._notify({"type": "cl", "open": want, "focus": focus, "first": bool(first and not was)})
+        return {"open": want}
+
+    def _cl_closed(self):
+        """창의 닫기(✕)를 눌렀을 때 — 창은 숨기기만 하고 고친 칸은 그대로 남는다."""
+        self._notify({"type": "cl", "open": False})
+
+    @safe
+    def cl_goto(self, at, label=""):
+        """체크리스트에서 줄을 누름 → 편집 창이 그 컷 연결 1.5초 앞으로."""
+        t = max(0, int(at) - int(1.5 * TPS))
+        self._notify({"type": "goto", "t": t, "text": label})
+        return {"t": t}
+
+    @safe
+    def cl_applied(self, text=""):
+        """체크리스트에서 '이대로 작업'을 한 뒤 편집 창을 새로 그리게."""
+        self._notify({"type": "refresh"})
+        if text:
+            self._notify({"type": "status", "text": text})
+        return {}
 
     def seam_table(self, all=False):
         """작업 전 컷 체크리스트 (컷 연결 처리가 아직 없는 자리들). all: 이미 작업한 자리도 (컷 체크리스트 다시 열기)."""

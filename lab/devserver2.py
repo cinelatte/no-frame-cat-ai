@@ -47,6 +47,24 @@ data = sys.argv[2] if len(sys.argv) > 2 else tempfile.mkdtemp(prefix="nfcdev_")
 api = Api(data, notify=push, dialogs=Dialogs())
 
 
+class DevChecklist:
+    """시험: 컷 체크리스트 창은 브라우저에서 ui2/checklist.html?dev 를 따로 연다. 여기서는 열림 상태만 센다."""
+    def __init__(self):
+        self.open = False
+
+    def is_open(self):
+        return self.open
+
+    def show(self):
+        self.open = True
+
+    def hide(self):
+        self.open = False
+
+
+api._clwin = DevChecklist()
+
+
 class H(SimpleHTTPRequestHandler):
     def __init__(self, *a, **k):
         super().__init__(*a, directory=str(ROOT), **k)
@@ -57,6 +75,8 @@ class H(SimpleHTTPRequestHandler):
     def do_POST(self):
         name = self.path.split("/api/")[-1]
         args = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"[]")
+        if name == "_cl_close":                          # 시험: 창의 닫기(✕)를 누른 것처럼
+            api._clwin.hide(); api._cl_closed(); name = "state"
         if name.startswith("_") or not hasattr(api, name):
             self.send_error(404)
             return

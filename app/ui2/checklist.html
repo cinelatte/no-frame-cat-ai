@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ko" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>컷 체크리스트 — NO FRAME CAT</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="checklist.css">
+</head>
+<body class="clwin">
+  <div id="clTop">
+    <span class="clTitle">컷 연결 <b id="clTotal">0</b>곳</span>
+    <span class="chip pend" id="clPend" hidden></span>
+    <span class="chip busy" id="clBusy" hidden></span>
+    <span class="chip done" id="clDone" hidden></span>
+    <label class="clOnly"><input type="checkbox" id="clOnlyPend"> 확인 전만 보기</label>
+  </div>
+  <div id="clWrap"><table class="seamTable" id="clTable"><thead><tr><th>#</th><th>컷 연결</th><th>판단</th><th>색 맞춤</th><th>선명도 맞춤</th><th>정지 구간</th></tr></thead><tbody id="clBody"></tbody></table>
+    <div id="clEmpty" hidden>확인할 컷 연결이 없습니다. 영상을 두 개 넘게 불러오면 컷이 맞닿은 자리마다 여기에 나옵니다.</div>
+  </div>
+  <div id="clInfo"></div>
+  <div id="clAsk" hidden></div>
+  <div id="clBar"><span id="clChg" class="dim"></span><span class="sp"></span>
+    <button id="clReset" title="바꾼 칸을 모두 처음 상태로">되돌리기</button>
+    <button id="clGo" class="primary" title="고른 대로 작업합니다 (이미 작업한 줄은 바꾼 줄만 다시)">이대로 작업</button></div>
+<script src="checklist.js"></script>
+</body>
+</html>

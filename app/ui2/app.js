@@ -113,7 +113,9 @@ function renderTop() {
   document.documentElement.dataset.theme = "dark";      // 화면은 짙은 흑연색 하나 (밝은 화면은 없앰)
   const pend = v.seam_pending || 0, amb = v.seam_amb || 0;
   $("bSeamTable").hidden = !(v.seam_total || 0);
-  $("bSeamTable").innerHTML = ICON("seam") + (pend ? `컷 체크리스트 <b class="cnt">${pend}</b>` : "컷 체크리스트");
+  $("bSeamTable").innerHTML = ICON("seam") + (pend ? `컷 체크리스트 <b class="cnt">${pend}</b>` : "컷 체크리스트") + (v.cl_open ? '<i class="cldot" title="창이 열려 있습니다"></i>' : "");
+  $("bSeamTable").classList.toggle("on", !!v.cl_open);
+  $("bSeamTable").title = v.cl_open ? "컷 체크리스트 창 닫기" : "컷 체크리스트 창 열기";
   $("bSeamTable").classList.toggle("warnbtn", !!pend);
   $("seamBanner").hidden = !pend;
   $("sbText").innerHTML = v.seam_ready
@@ -391,7 +393,7 @@ function nfcClick(b) {
   if (act === "reanalyze") return api.seam_reanalyze(k.left, k.right).then(done);
   if (act === "try") return api.seam_detail(k.left, k.right, true).then(() => loadNfc());
   if (act === "more") return api.seam_more(k.left, k.right).then(done);
-  if (act === "table") return seamTable({ focus: [k.left, k.right] });
+  if (act === "table") return openChecklist({ focus: [k.left, k.right] });
   if (act === "still") return stillAct(k.left, k.right, b.dataset.side, b.dataset.act);
   if (act === "label") return api.seam_label(k.left, k.right, b.dataset.a).then(r => {
     if (!r.ok) return toast(r.error, { err: true });
@@ -591,6 +593,7 @@ function applyZoom() {
   if (!S.v) return;
   const g = viewGeom();
   api.view_zoom(Math.log2(g.sc / (g.fit / 0.94)), -g.panx, -g.pany);
+  placeRef();
   $("vpan").hidden = !(g.ox || g.oy);
   $("vpanX").disabled = !g.ox; $("vpanY").disabled = !g.oy;
   if (S.stage) renderStageNow();
@@ -1039,7 +1042,7 @@ function sendLayout() {
     if (!S.v) return;
     const r = $("vbox").getBoundingClientRect();
     const r2 = $("vbox2").getBoundingClientRect();
-    const free = !S.modal || !!S.modalDock;          // 타임라인 자리에 펼친 컷 체크리스트는 재생 화면을 가리지 않는다 (참·거짓만 — 빈 값이면 보이기로 읽힘)
+    const free = !S.modal;                           // 질문 창이 열려 있으면 재생 화면을 숨긴다 (참·거짓만 — 빈 값이면 보이기로 읽힘)
     const show2 = !!S.settings.compare && !!S.v.cmp && S.v.cmp.mode !== "ref" && hasClips() && free && !S.cover && r2.width > 4;
     api.layout({ x: r.left + 1, y: r.top + 1, w: r.width - 2, h: r.height - 2, show: !!(hasClips() && free && !S.stage && !S.cover) }, window.devicePixelRatio || 1,
                { x: r2.left + 1, y: r2.top + 1, w: r2.width - 2, h: r2.height - 2, show: show2 });
@@ -1083,7 +1086,7 @@ function toast(text, o = {}) {
     b.onclick = () => { el.remove(); x.fn(); };
     el.appendChild(b);
   }
-  const tc = $("tcard");                                  // 진행 카드는 늘 맨 아래, 알림은 그 위로 쌓인다
+  const tc = $("tcards");                                 // 진행 카드 칸은 늘 맨 아래, 알림은 그 위로 쌓인다
   if (tc && tc.parentNode === $("toasts")) $("toasts").insertBefore(el, tc); else $("toasts").appendChild(el);
   if (!o.sticky) setTimeout(() => el.remove(), o.buttons ? 12000 : o.long ? 10000 : o.undo ? 7000 : o.err ? 9000 : 4000);
 }
@@ -1118,139 +1121,13 @@ function seamWarn(x, kind, color) {
   if (kind === "trans" && color) return "흰·검은 전환 화면까지 색이 바뀔 수 있습니다.";
   return "";
 }
-async function seamTable(opt = {}) {
-  if (S.tableOpen) return;
-  const r = await api.seam_table(true);
-  const rows = r.rows || [];
-  if (!rows.length) { status("확인할 컷 연결이 없습니다"); return; }
-  const init = opt.init || {};
-  const keyOf = x => x.left + "|" + x.right;
-  const val = (x, k, d) => (init[keyOf(x)] && init[keyOf(x)][k] !== undefined) ? init[keyOf(x)][k] : d;
-  const stillCell = (x, i) => {
-    const out = [];
-    for (const [side, name] of [["a", "앞 끝"], ["b", "뒤 시작"]]) {
-      const st = x.still[side];
-      if (!st) continue;
-      const c = val(x, "still_" + side, st.choice || "keep");
-      out.push(`<label class="stl">${name} 정지 ${st.sec}초 <select data-i="${i}" data-still="${side}"${x.busy ? " disabled" : ""}>
-        <option value="keep"${c === "keep" ? " selected" : ""}>그대로</option><option value="cut"${c === "cut" ? " selected" : ""}>줄이기${st.cut ? ` (${st.cut}초)` : ""}</option></select></label>`);
-    }
-    return out.join("") || `<span class="dim">없음</span>`;
-  };
-  const sharpCell = (x, i, on) => {
-    const si = x.sharp_info, g = si ? (si.gain || 0) : null;
-    const none = g !== null && g < 0.05 && !on;
-    const txt = g === null ? "잰 값 없음" : g < 0.05 ? "차이 거의 없음" : `${si.by === "얼굴" ? "얼굴" : "초점 맞은 곳"} 잔결 약 ${(1 + g).toFixed(1)}배 차이`;
-    return `<label><input type="checkbox" data-i="${i}" data-k="sharp"${on ? " checked" : ""}${x.busy || none ? " disabled" : ""}> 맞춤</label>
-      <div class="dim">${esc(txt)}</div>`;
-  };
-  const npend = rows.filter(x => !x.done).length;
-  const html = `<div class="stTitle">컷 체크리스트 <span class="dim">— ${npend ? `확인 전 ${npend}곳. ` : ""}바꿀 곳만 고치고 [이대로 작업]을 누르세요. 고른 대로만 작업하고, 이미 작업한 줄은 바꾼 줄만 다시 작업합니다.</span></div>
-  <div class="stWrap"><table class="seamTable"><thead><tr><th>#</th><th>컷 연결</th><th>지금 상태</th><th>판단</th><th>색 맞춤</th><th>선명도 맞춤</th><th>정지 구간</th></tr></thead><tbody>
-  ${rows.map((x, i) => { const kind = val(x, "kind", x.kind), color = val(x, "color", x.color), sharp = val(x, "sharp", !!x.sharp), w = x.ready ? seamWarn(x, kind, color) : "";
-    return `<tr data-row="${i}" class="${x.amb ? "amb" : ""}${x.ready ? "" : " wait"}${x.done ? " done" : " pend"}">
-    <td>${i + 1}</td>
-    <td><div>${esc(x.names[0])}</div><div class="dim">→ ${esc(x.names[1])}</div>
-      ${x.why ? `<div class="why${x.amb ? " ambTxt" : ""}">${x.amb ? "❓ " : ""}${esc(x.why)}</div>` : ""}</td>
-    <td>${x.busy ? `<span class="dim">작업 중…</span>` : x.done ? esc(x.state) : `<span class="pendTxt">확인 전</span>`}</td>
-    <td>${x.ready ? `<select data-i="${i}" data-k="kind"${x.busy ? " disabled" : ""}>${["cont", "shot", "trans"].map(k => `<option value="${k}"${k === kind ? " selected" : ""}>${KIND_NAME[k]}${k === x.prog ? " (앱 판단)" : ""}</option>`).join("")}</select>`
-                  : `<span class="dim">분석 중…</span>`}
-      <div class="rowWarn" data-w="${i}"${w ? "" : " hidden"}>${esc(w)}</div></td>
-    <td>${x.ready ? `<label><input type="checkbox" data-i="${i}" data-k="color"${color ? " checked" : ""}${x.busy ? " disabled" : ""}> 맞춤</label>
-      ${x.dcol != null ? `<div class="dim">색 차이 ${x.dcol}</div>` : ""}` : ""}</td>
-    <td>${x.ready ? sharpCell(x, i, sharp) : ""}</td>
-    <td>${x.ready ? stillCell(x, i) : ""}</td></tr>`; }).join("")}
-  </tbody></table></div>
-  <div class="dim">이어짐: 이어지는 자리를 찾아 바로 붙입니다 (색 맞춤을 켜면 색도 이어지게). 다른 숏·전환 효과: 자르지 않고 그냥 붙입니다 (색 맞춤을 켜면 색감만 맞춤).
-  선명도 맞춤: 뒤 영상의 잔결을 앞 영상만큼 살립니다 (차이가 있으면 기본으로 켜짐 · 이어짐은 처리 구간이 끝난 뒤 1초 동안 서서히).
-  이어짐의 정지 구간: '줄이기'면 멈춘 부분을 겹쳐 줄이고, '그대로'면 정지 화면을 남기고 이어지는 자리에서 바로 붙입니다.
-  컷 체크리스트로 한 작업은 Ctrl+Z 한 번에 되돌아갑니다 (그사이 다른 편집을 하지 않았다면).</div>`;
-  const q = (i, sel) => $("mBody").querySelector(`[data-i="${i}"]${sel}`);
-  const read = (x, i) => {
-    const kind = q(i, '[data-k="kind"]') ? q(i, '[data-k="kind"]').value : x.kind;
-    const color = q(i, '[data-k="color"]') ? q(i, '[data-k="color"]').checked : x.color;
-    const sharp = q(i, '[data-k="sharp"]') ? q(i, '[data-k="sharp"]').checked : !!x.sharp;
-    const still = {};
-    for (const el of $("mBody").querySelectorAll(`select[data-i="${i}"][data-still]`)) still[el.dataset.still] = el.value;
-    return { kind, color, sharp, still };
-  };
-  const changed = (x, p) => p.kind !== x.kind || p.color !== x.color || p.sharp !== !!x.sharp
-    || Object.entries(p.still).some(([sd, v]) => v !== ((x.still[sd] || {}).choice || "keep"));
-  const refresh = () => rows.forEach((x, i) => {
-    if (!x.ready) return;
-    const p = read(x, i), w = seamWarn(x, p.kind, p.color), el = $("mBody").querySelector(`[data-w="${i}"]`);
-    el.textContent = w; el.hidden = !w;
-    $("mBody").querySelector(`tr[data-row="${i}"]`).classList.toggle("chg", x.done && changed(x, p));
-  });
-  $("modal").classList.add("wide", "dock");
-  S.tableOpen = true; S.modalDock = true;
-  const pr = ask(html, [["나중에", null], ["이대로 작업", "go", "primary"]]);
-  dockPlace();
-  $("mBody").onchange = refresh; refresh();
-  // 줄을 누르면 그 컷 연결 자리로 (위 두 화면에서 바로 보기)
-  $("mBody").onclick = e => {
-    if (e.target.closest("input,select,label,button,option")) return;
-    const tr = e.target.closest("tr[data-row]"); if (!tr) return;
-    const x = rows[+tr.dataset.row], [, rc] = findClip(x.right);
-    if (!rc) return;
-    for (const el of $("mBody").querySelectorAll("tr.cur")) el.classList.remove("cur");
-    tr.classList.add("cur");
-    seek(Math.max(0, rc.start - Math.round(TPS() * 1.5)), true);      // 컷 1.5초 앞부터
-    status(`${+tr.dataset.row + 1}번 컷 연결 자리입니다 — Space로 재생`);
-  };
-  // 창 닫기 (X · Esc): 고친 칸이 있으면 한 번 묻는다
-  const snap = () => JSON.stringify(rows.map((x, i) => x.ready ? read(x, i) : null));
-  const init0 = snap(), card = $("modal").querySelector(".card");
-  const xb = document.createElement("button");
-  xb.className = "mClose"; xb.title = "닫기 (Esc) — 고친 내용은 적용하지 않습니다"; xb.textContent = "×";
-  card.appendChild(xb);
-  S.tableClose = () => {
-    const c0 = card.querySelector(".mConfirm");
-    if (c0) { c0.remove(); return; }                       // 묻는 중에 Esc: 계속 고치기
-    if (snap() === init0) { $("mBtns").firstChild.click(); return; }
-    const c = document.createElement("div");
-    c.className = "mConfirm";
-    c.innerHTML = `<span>고친 내용을 버리고 닫을까요?</span><button data-k="stay">계속 고치기</button><button data-k="drop" class="primary">버리고 닫기</button>`;
-    c.onclick = e => { const k = e.target.dataset.k; if (k === "drop") $("mBtns").firstChild.click(); else if (k === "stay") c.remove(); };
-    card.appendChild(c);
-  };
-  xb.onclick = () => S.tableClose();
-  if (opt.focus) {
-    const i = rows.findIndex(x => x.left === opt.focus[0] && x.right === opt.focus[1]);
-    const tr = i >= 0 && $("mBody").querySelector(`tr[data-row="${i}"]`);
-    if (tr) { tr.classList.add("focus"); tr.scrollIntoView({ block: "center" }); }
-  }
-  const go = await pr;
-  const picks = rows.map((x, i) => x.ready ? read(x, i) : null);
-  S.tableClose = null; xb.remove(); const cf = card.querySelector(".mConfirm"); if (cf) cf.remove();
-  $("mBody").onchange = null; $("mBody").onclick = null;
-  $("modal").classList.remove("wide", "dock");
-  card.style.cssText = "";
-  S.tableOpen = false; S.modalDock = false; sendLayout();
-  if (go !== "go") return;
-  const send = [], warns = [], keep = {};
-  rows.forEach((x, i) => {
-    const p = picks[i]; if (!p || x.busy) return;
-    keep[keyOf(x)] = Object.assign({ kind: p.kind, color: p.color, sharp: p.sharp }, ...Object.entries(p.still).map(([sd, v]) => ({ ["still_" + sd]: v })));
-    if (x.done && !changed(x, p)) return;
-    send.push(Object.assign({ left: x.left, right: x.right, redo: x.done }, p));
-    const w = seamWarn(x, p.kind, p.color); if (w) warns.push(`${i + 1}번: ${w}`);
-  });
-  if (!send.length) { status("바뀐 것이 없습니다"); return; }
-  if (warns.length) {
-    const a = await ask(`<b>앱 판단과 다르게 고른 곳이 ${warns.length}곳 있습니다.</b><div class="dim" style="margin-top:6px">${warns.map(esc).join("<br>")}</div><div style="margin-top:8px">이대로 작업할까요?</div>`,
-      [["다시 보기", "back"], ["이대로 작업", "go", "primary"]]);
-    if (a !== "go") return seamTable({ init: keep });
-  }
-  apply(await api.seam_confirm(send));
+// 컷 체크리스트는 따로 뜨는 보통 창 (중간본 29): 버튼으로 켜고 끔, 분석이 끝나면 저절로 (첫 확인 전 줄을 골라)
+function openChecklist(opt = {}) {
+  return api.checklist(true, opt.focus || null, !!opt.first).then(r => { if (r && r.ok) { S.v.cl_open = true; renderTop(); } else if (r) toast(r.error, { err: true }); });
 }
-function dockPlace() {
-  if (!S.modalDock) return;
-  const r = $("timeline").getBoundingClientRect(), card = $("modal").querySelector(".card");
-  Object.assign(card.style, { left: r.left + "px", top: r.top + "px", width: r.width + "px", height: Math.max(220, r.height) + "px" });
-  sendLayout();
+function toggleChecklist() {
+  return api.checklist(null).then(r => { if (r && r.ok) { S.v.cl_open = r.open; renderTop(); } else if (r) toast(r.error, { err: true }); });
 }
-window.addEventListener("resize", () => { if (S.modalDock) dockPlace(); });
 async function confirmDiscard() {
   if (!S.v.dirty) return true;
   const a = await ask("<b>저장하지 않은 편집이 있습니다</b><br>지금 저장할까요?", [["취소", "cancel"], ["저장 안 함", "no"], ["저장", "yes", "primary"]]);
@@ -1313,10 +1190,9 @@ window.nfc = {
     else if (e.type === "toast") toast(e.text, { undo: true });
     else if (e.type === "notice") toast(e.text, { long: true });
     else if (e.type === "seam_still") stillToast(e);
-    else if (e.type === "seam_table") {
-      // 분석이 끝나면 컷 체크리스트를 가운데에 바로 연다 (다른 창이 떠 있으면 알림 띠만 — 띠는 확인할 때까지 남는다)
-      if (!S.modal && !S.tableOpen) seamTable();
-    }
+    else if (e.type === "seam_table") openChecklist({ first: true });        // 분석이 끝나면 체크리스트 창을 저절로 (첫 확인 전 줄을 골라)
+    else if (e.type === "cl") { if (S.v) { S.v.cl_open = !!e.open; renderTop(); } }
+    else if (e.type === "goto") { seek(e.t, true); if (e.text) status(e.text); }
     else if (e.type === "seam_fail") toast(e.text, { buttons: [{ label: "컷 연결 보기", fn: () => openNfc(e.left, e.right) }] });
     else if (e.type === "seams") { api.state().then(r => { apply(r, { quiet: true }); if (S.nfcSel) loadNfc(); }); }
     else if (e.type === "engine") { S.engine = { state: e.state, detail: e.detail }; if (!S.sel.size && !S.range) renderInspector(); }
@@ -1348,7 +1224,7 @@ const MENUS = {
     ["속성 패널 보기", "", () => { S.sel.clear(); S.selSeam = null; renderTimeline(); renderInspector(); }], null,
     ["타임라인 넓게", "Ctrl+=", () => CMD.zoom_in()], ["타임라인 좁게", "Ctrl+-", () => CMD.zoom_out()], ["전체 보기", "Shift+Z", () => CMD.zoom_fit(), hasClips], null,
     ["자석", "", () => $("bSnap").click(), null, () => !!S.snap]],
-  seam: [["컷 체크리스트 열기", "", () => seamTable(), () => S.v && S.v.seam_total]],
+  seam: [["컷 체크리스트 열기", "", () => openChecklist(), () => S.v && S.v.seam_total]],
   help: [["단축키 보기", "", () => { S.sel.clear(); S.selSeam = null; renderTimeline(); renderInspector(); }], ["기록 폴더 열기", "", () => api.reveal_log()], null,
     ["NO FRAME CAT 정보", "", () => toast("NO FRAME CAT — AI 영화 편집 (편집 미리보기 중간본)")]],
 };
@@ -1493,12 +1369,7 @@ function keyName(e) {
   return (e.ctrlKey || e.metaKey ? "Ctrl+" : "") + (e.shiftKey ? "Shift+" : "") + (e.altKey ? "Alt+" : "") + k;
 }
 document.addEventListener("keydown", e => {
-  if (S.modal) {
-    if (e.key === "Escape") { if (S.tableClose) S.tableClose(); else $("mBtns").firstChild.click(); return; }
-    // 펼친 컷 체크리스트에서는 재생·프레임 이동만 (칸에서 고르는 중이 아니면)
-    const nm = keyName(e);
-    if (!(S.modalDock && ["Space", "Left", "Right", "Shift+Left", "Shift+Right"].includes(nm) && !e.target.closest("input,select,button,textarea"))) return;
-  }
+  if (S.modal) { if (e.key === "Escape") $("mBtns").firstChild.click(); return; }
   if (e.target.tagName === "INPUT") return;
   const name = keyName(e);
   const cmd = name === "Ctrl+Shift+S" ? "split_all" : (S.keys[name] || EXTRA_KEYS[name]);
@@ -1574,7 +1445,7 @@ $("scroller").addEventListener("pointerdown", e => {
     return;
   }
   const nb = e.target.closest(".nfcb");
-  if (nb) { if (nb.dataset.pend) seamTable({ focus: [nb.dataset.nl, nb.dataset.nr] }); else openNfc(nb.dataset.nl, nb.dataset.nr); return; }
+  if (nb) { if (nb.dataset.pend) openChecklist({ focus: [nb.dataset.nl, nb.dataset.nr] }); else openNfc(nb.dataset.nl, nb.dataset.nr); return; }
   if (S.selSeam) { S.selSeam = null; }
   if (S.nfcSel) { S.nfcSel = null; S.nfcD = null; }
   const vh = e.target.closest(".clip .vol, .clip .fdot");
@@ -2045,8 +1916,8 @@ $("bCompare").onclick = () => {
   S.settings.compare = !S.settings.compare; renderTop(); renderCmp(); sendLayout(); api.set_setting("compare", S.settings.compare);
   if (!S.settings.compare && S.v.cmp) api.diag_compare(null).then(r => apply(r, { quiet: true }));
 };
-$("bSeamTable").onclick = () => seamTable();
-$("sbOpen").onclick = () => seamTable();
+$("bSeamTable").onclick = () => toggleChecklist();
+$("sbOpen").onclick = () => openChecklist();
 $("bSnap").onclick = () => { S.snap = !S.snap; $("bSnap").classList.toggle("on", S.snap); $("bSnap").setAttribute("aria-pressed", String(S.snap)); };
 $("tPlay").onclick = () => CMD.play_pause();
 $("tBack").onclick = () => CMD["step_-1"](); $("tFwd").onclick = () => CMD["step_+1"]();
@@ -2667,12 +2538,15 @@ async function clipSaveAsk(c) {
 function initTasks() {
   if ($("bubble")) return;
   const b = document.createElement("div"); b.id = "bubble"; b.hidden = true; b.title = "누르면 사라집니다 (다시 보려면 노캣 로고를 누르세요)";
-  const c = document.createElement("div"); c.id = "tcard"; c.hidden = true;
-  document.body.append(b); $("toasts").appendChild(c);     // 카드는 알림과 같은 세로줄 맨 아래
-  b.addEventListener("click", () => { S.bubOff = true; S.cardOff = false; b.hidden = true; renderTasks(); });
+  // 카드 칸: 작업마다 카드 한 장, 나중에 시작한 작업이 위, 최대 3장까지 보이고 넘치면 칸 안에서 스크롤, 머리줄로 내려두기
+  const c = document.createElement("div"); c.id = "tcards"; c.hidden = true;
+  c.innerHTML = `<button class="tchead" data-tc="fold"></button><div class="tclist"></div>`;
+  document.body.append(b); $("toasts").appendChild(c);     // 카드 칸은 알림과 같은 세로줄 맨 아래
+  b.addEventListener("click", () => { S.bubOff = true; b.hidden = true; renderTasks(); });
   c.addEventListener("click", e => {
     const x = e.target.closest("[data-tc]"); if (!x) return;
-    if (x.dataset.tc === "close") { S.cardOff = true; S.cardSeen = new Set((S.tasks || []).filter(t => t.big).map(t => t.id)); renderTasks(); }
+    if (x.dataset.tc === "fold") { S.tcFold = !S.tcFold; renderCard(); }
+    else if (x.dataset.tc === "close") { S.cardHide.add(x.closest(".tcc").dataset.tid); renderCard(); }
     else api.cancel_task(x.dataset.tc);
   });
   $("logo").addEventListener("click", e => {            // 숨긴 말풍선 다시 보기 (작업이 있을 때만, 노캣 멈춤은 그대로)
@@ -2696,8 +2570,6 @@ function onTasks(list) {
     S.doneUntil = Date.now() + 2000;
     S.doneTimer = setTimeout(() => { S.doneUntil = 0; renderTasks(); }, 2000);
   } else if (S.tasks.length) S.doneUntil = 0;
-  const big = S.tasks.filter(t => t.big).map(t => t.id);
-  if (S.cardOff && big.some(id => !(S.cardSeen || new Set()).has(id))) S.cardOff = false;     // 닫은 뒤 새 큰 작업이 오면 다시
   renderTasks();
 }
 function bubbleSeq() {
@@ -2714,26 +2586,55 @@ function renderBubble() {
   b.classList.toggle("done", !!done);
   b.hidden = false; placeBubble();
 }
+S.tcDone = new Map(); S.cardHide = new Set(); S.tcFold = false; S.tcLast = [];
+function cardHtml(t, done) {
+  const f = done ? 100 : Math.round((t.f || 0) * 100);
+  return `<div class="tch"><span class="tct">${esc(done ? "Done!" : t.title)}</span><span>${!done && t.stop ? `<button data-tc="${t.stop}" title="멈추기">${ICON("pause")}</button>` : ""}<button data-tc="close" title="이 카드 닫기">✕</button></span></div>
+    <div class="bar"><i style="width:${f}%"></i></div><div class="tcd">${done ? esc(t.title) : (esc(t.detail || "") || "&nbsp;")}</div>`;
+}
 function renderCard() {
-  const c = $("tcard"); if (!c) return;
-  const big = (S.tasks || []).filter(t => t.big);
-  if (!big.length) {
-    if (c.dataset.live === "1" && S.doneUntil) { c.querySelector(".tct").textContent = "끝났습니다"; const bar = c.querySelector(".bar i"); if (bar) bar.style.width = "100%"; c.dataset.live = "0"; }
-    else if (!S.doneUntil) { c.hidden = true; c.dataset.live = "0"; }
+  const box = $("tcards"); if (!box) return;
+  const live = (S.tasks || []).filter(t => t.big);
+  const ids = new Set(live.map(t => t.id));
+  for (const t of S.tcLast) if (!ids.has(t.id) && !S.tcDone.has(t.id)) {        // 끝난 작업: 2초 동안 Done!
+    S.tcDone.set(t.id, { t, until: Date.now() + 2000 });
+    setTimeout(() => { S.tcDone.delete(t.id); renderCard(); }, 2000);
+  }
+  for (const id of ids) S.tcDone.delete(id);
+  S.tcLast = live;
+  for (const id of [...S.cardHide]) if (!ids.has(id) && !S.tcDone.has(id)) S.cardHide.delete(id);   // 닫은 카드는 끝나도 다시 보이지 않게
+  const done = [...S.tcDone.values()].filter(d => Date.now() < d.until).map(d => d.t);
+  const shown = [...live.map(t => [t, false]), ...done.map(t => [t, true])].filter(([t]) => !S.cardHide.has(t.id));
+  if (!shown.length) {
+    box.hidden = true;
+    if (!live.length && !done.length) S.tcFold = false;                       // 다 끝나면 다음에는 펼친 채로
     return;
   }
-  if (S.cardOff) { c.hidden = true; return; }
-  const t = big[0], more = big.length > 1 ? ` · 다른 작업 ${big.length - 1}개` : "";
-  if (c.dataset.tid === t.id && c.dataset.live === "1" && !c.hidden) {     // 같은 작업이면 글과 막대만 (누르는 중에 버튼이 바뀌지 않게)
-    c.querySelector(".tct").textContent = t.title;
-    c.querySelector(".bar i").style.width = Math.round((t.f || 0) * 100) + "%";
-    c.querySelector(".tcd").textContent = (t.detail || "") + more;
-    return;
-  }
-  c.dataset.tid = t.id;
-  c.innerHTML = `<div class="tch"><span class="tct">${esc(t.title)}</span><span>${t.stop ? `<button data-tc="${t.stop}" title="멈추기">${ICON("pause")}</button>` : ""}<button data-tc="close" title="닫기">✕</button></span></div>
-    <div class="bar"><i style="width:${Math.round((t.f || 0) * 100)}%"></i></div><div class="tcd">${esc((t.detail || "") + more) || "&nbsp;"}</div>`;
-  c.dataset.live = "1"; c.hidden = false;
+  box.hidden = false;
+  const avg = live.length ? Math.round(live.reduce((a, t) => a + (t.f || 0), 0) / live.length * 100) : 100;
+  const head = box.querySelector(".tchead");
+  head.innerHTML = S.tcFold ? `작업 ${live.length}개 · ${avg}% <span class="tcar">▴</span>` : `작업 ${live.length}개 진행 중 <span class="tcar">▾</span>`;
+  head.title = S.tcFold ? "눌러서 카드 펼치기" : "눌러서 카드 내려두기";
+  box.classList.toggle("fold", !!S.tcFold);
+  const list = box.querySelector(".tclist");
+  const keep = new Map([...list.children].map(el => [el.dataset.tid, el]));
+  shown.forEach(([t, isDone], k) => {
+    let el = keep.get(t.id);
+    const sig = isDone ? "done" : `${t.stop || ""}`;
+    if (!el || el.dataset.sig !== sig) {                                         // 처음이거나 끝남으로 바뀜 → 새로 그림
+      const nel = document.createElement("div"); nel.className = "tcc"; nel.dataset.tid = t.id; nel.dataset.sig = sig;
+      nel.innerHTML = cardHtml(t, isDone);
+      if (el) el.replaceWith(nel); el = nel;
+    } else {                                                                     // 같은 작업: 글과 막대만 (누르는 중에 버튼이 바뀌지 않게)
+      el.querySelector(".tct").textContent = t.title;
+      el.querySelector(".bar i").style.width = Math.round((t.f || 0) * 100) + "%";
+      el.querySelector(".tcd").textContent = t.detail || "\u00a0";
+    }
+    el.classList.toggle("done", isDone);
+    keep.delete(t.id);
+    if (list.children[k] !== el) list.insertBefore(el, list.children[k] || null);
+  });
+  for (const el of keep.values()) el.remove();
 }
 function renderTasks() { renderBubble(); renderCard(); }
 
@@ -2789,7 +2690,7 @@ function renderDiag() {
 }
 $("diagList").addEventListener("click", e => {
   const st = e.target.closest("[data-seamtable]");
-  if (st) return seamTable();
+  if (st) return openChecklist();
   if (e.target.closest("[data-dset]")) {
     const cfg = S.diag.settings || {};
     return diagAsk({ ids: [], big: S.v.media.some(m => m.kind === "video" && m.size && m.size[1] > 1080), checks: cfg.checks, ask: cfg.ask, heavy: cfg.heavy, manual: true });
@@ -2892,7 +2793,7 @@ function refSync(force) {
     const r = await api.cmp_ref_image(c.ref, S.pos);
     if (!r || !r.ok || S.refImg.want !== want) return;
     S.refImg.label = r.label;
-    $("cmpImg").src = r.src || ""; $("cmpImg").hidden = !r.src;
+    $("cmpImg").src = r.src || ""; $("cmpImg").hidden = !r.src; placeRef();
     $("cmpRefLbl").textContent = r.src ? (r.label || "") : "";
     const lb = r.label || "";
     $("cmpRefMsg").hidden = !!r.src;
@@ -2902,6 +2803,14 @@ function refSync(force) {
         ? "이 컷은 마지막 컷이라 <b>뒤 컷이 없습니다</b><br>위 목록에서 '앞 컷 끝'을 고르거나 재생 위치를 앞 컷으로 옮기세요"
         : esc(lb || "보여 줄 기준 장면이 없습니다");
   }, S.playing ? 150 : 30);
+}
+// 기준 그림도 지금 편집 화면과 같은 크기·자리로 (맞춤 여백·배율·위치 그대로)
+function placeRef() {
+  const im = $("cmpImg");
+  if (!S.v || !im) return;
+  const g = viewGeom();
+  Object.assign(im.style, { position: "absolute", left: `${g.left + 1}px`, top: `${g.top + 1}px`, width: `${g.vw / g.dpr}px`,
+    height: `${g.vh / g.dpr}px`, maxWidth: "none", maxHeight: "none", objectFit: "contain" });
 }
 async function loadRefs() { const r = await api.cmp_refs(); if (r && r.ok) { S.refs = r.refs; S.cmpSig = ""; renderCmp(); } }
 $("cmpCap").addEventListener("click", async e => {

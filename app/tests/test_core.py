@@ -547,6 +547,75 @@ class OpsTest(unittest.TestCase):
         h.place("main", {"x": 10, "y": 20, "w": 640, "h": 360})    # 보임 값이 빠지면(화면 쪽 빈 값) 숨김으로
         self.assertFalse(pn.Visible)
 
+    def test_compare_off_at_start(self):
+        """비교 화면은 프로그램을 켤 때 늘 꺼진 채로 (저장해 둔 값이 켜짐이어도)."""
+        import json
+        import tempfile
+        from nfcedit.api import Api
+        d = tempfile.mkdtemp()
+        a = Api(d)
+        a.set_setting("compare", True)
+        a._save_settings()
+        b = Api(d)
+        self.assertFalse(b._settings["compare"])
+
+    def test_task_bar_counts_follow_up(self):
+        """진행 막대: 뒷일(적용·선명도 맞춤 …)까지 센다 — 이음매를 다 만들어도 뒷일이 남으면 다 차지 않는다."""
+        from nfcedit.tasks import Tasks
+        from nfcore.jobs import Job
+
+        class Q:
+            def __init__(self):
+                self.jobs = []
+
+            def pending(self):
+                return [j for j in self.jobs if j.status in ("wait", "run")]
+
+        class A:
+            def __init__(self):
+                self._q = Q()
+                self._export = None
+                self._sound = type("S", (), {"parts": {}, "st": {}})()
+
+            def _notify(self, e):
+                pass
+
+        api = A()
+        t = Tasks(api)
+
+        def add(kind, i):
+            j = Job(id=i, kind=kind, fn=None)
+            api._q.jobs.append(j)
+            t.on_job(j, "add")
+            return j
+
+        def end(j):
+            j.status = "done"
+            t.on_job(j, "done")
+
+        def bar():
+            v = [x for x in t.view() if x["id"] == "cutwork"]
+            return v[0]["f"] if v else None
+
+        a, b = add("seam", 1), add("seam", 2)
+        end(a)
+        f1 = bar()
+        end(b)
+        f2 = bar()
+        self.assertIsNone(f2)                    # 이음매 둘 다 끝, 뒷일 아직 안 들어옴 → 묶음 끝
+        a, b = add("seam", 3), add("seam", 4)
+        end(a)
+        s1 = add("seamsharp", 5)
+        end(b)
+        f3 = bar()
+        self.assertLess(f3, 0.99 + 1e-9)          # 이음매는 다 끝났어도 뒷일이 남아 다 차지 않음
+        self.assertGreater(f3, 0.5)
+        s1.status = "run"
+        self.assertIn("선명도 맞추는 중", [x for x in t.view() if x["id"] == "cutwork"][0]["detail"])
+        end(s1)
+        self.assertIsNone(bar())                 # 뒷일까지 끝 → 카드 끝 (화면은 Done!)
+        self.assertGreater(f1, 0.0)
+
     def test_sound_tab_ops(self):
         """소리 탭: 음량(무음~+12dB)·페이드(나누면 바깥쪽에만)·겹쳐 잇기(소재 여유만큼, 모자라면 안쪽에서)."""
         ed = editor(2)

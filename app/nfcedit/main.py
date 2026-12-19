@@ -13,6 +13,7 @@ from pathlib import Path
 
 APP = Path(__file__).resolve().parent.parent
 UI = APP / "ui2" / "index.html"
+UI_CL = APP / "ui2" / "checklist.html"     # 컷 체크리스트 창
 ICON = APP / "assets" / "icon" / "NoFrameCat.ico"
 VIDEO_TYPES = "영상 소리 이미지 (*.mp4;*.mov;*.mkv;*.webm;*.m4v;*.avi;*.wav;*.mp3;*.m4a;*.aac;*.flac;*.png;*.jpg;*.jpeg;*.webp;*.bmp)"
 
@@ -36,12 +37,82 @@ def main():
     holder = {}
 
     def push(e):
-        w = holder.get("w")
-        if w is not None:
+        js = "window.nfc && window.nfc.onEvent(%s)" % json.dumps(e, ensure_ascii=False)
+        for w in (holder.get("w"), holder.get("cl")):          # 편집 창과 컷 체크리스트 창 모두
+            if w is not None:
+                try:
+                    w.evaluate_js(js)
+                except Exception:       # noqa: BLE001
+                    pass
+
+    class ChecklistWin:
+        """컷 체크리스트 창: 보통 창(편집 창 위에 늘 떠 있지 않음). 닫기(✕)는 숨기기 — 고친 칸은 그대로 남는다.
+        위치·크기를 기억해 다음에도 같은 자리에 연다."""
+        def __init__(self):
+            self.open, self.quitting = False, False
+
+        def is_open(self):
+            return self.open
+
+        def _geom(self):
+            w = holder.get("cl")
             try:
-                w.evaluate_js("window.nfc && window.nfc.onEvent(%s)" % json.dumps(e, ensure_ascii=False))
+                g = {"x": int(w.x), "y": int(w.y), "w": int(w.width), "h": int(w.height)}
+                if g["w"] > 200 and g["h"] > 150:
+                    api._settings["cl_geom"] = g
+                    api._save_settings()
             except Exception:       # noqa: BLE001
                 pass
+
+        def show(self):
+            w = holder.get("cl")
+            if w is None:
+                g = api._settings.get("cl_geom") or {}
+                kw = {"x": g["x"], "y": g["y"]} if "x" in g and "y" in g else {}
+                w = webview.create_window("컷 체크리스트 — NO FRAME CAT", url=str(UI_CL), js_api=api,
+                                          width=g.get("w", 1100), height=g.get("h", 560), min_size=(640, 340),
+                                          background_color="#141518", text_select=False, zoomable=False, **kw)
+                holder["cl"] = w
+
+                def closing():
+                    if self.quitting:
+                        return True
+                    self._geom()
+                    self.open = False
+                    try:
+                        w.hide()
+                    except Exception:   # noqa: BLE001
+                        pass
+                    api._cl_closed()
+                    return False                     # 닫지 않고 숨긴다
+                w.events.closing += closing
+            else:
+                try:
+                    w.show()
+                    w.restore()
+                except Exception:       # noqa: BLE001
+                    pass
+            self.open = True
+
+        def hide(self):
+            w = holder.get("cl")
+            if w is not None:
+                self._geom()
+                try:
+                    w.hide()
+                except Exception:       # noqa: BLE001
+                    pass
+            self.open = False
+
+        def destroy(self):
+            self.quitting = True
+            w = holder.get("cl")
+            if w is not None:
+                self._geom()
+                try:
+                    w.destroy()
+                except Exception:       # noqa: BLE001
+                    pass
 
     class Dialogs:
         def open_files(self, start, multiple=True):
@@ -83,6 +154,8 @@ def main():
                                    min_size=(1100, 700), background_color="#141518", text_select=False, zoomable=False,
                                    **extra)
     holder["w"] = window
+    clwin = ChecklistWin()
+    api._clwin = clwin
 
     def on_closing():
         if api._ed.history.dirty:
@@ -91,6 +164,7 @@ def main():
                                 "(자동 저장본을 남겨 두어, 다음에 열 때 이어서 할 수 있습니다)")
             if not ok:
                 return False
+        clwin.destroy()
         api._close()
         return True
 

@@ -23,16 +23,18 @@ with sync_playwright() as p:
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(URL)
     page.wait_for_function("window.__nfcState && window.__nfcState.v")
+    cl = b.new_page(viewport={"width": 1100, "height": 560})             # 컷 체크리스트 창 (실제로는 따로 뜨는 보통 창)
+    cl.goto(page.url.split("index.html")[0] + "checklist.html?dev"); cl.wait_for_function("window.__clState")
     page.keyboard.press("Control+i")
     # 컷 체크리스트 흐름: 정지 구간은 따로 알리지 않고 컷 체크리스트에 나온다
-    page.wait_for_selector("table.seamTable", timeout=900000)     # 분석이 끝나면 컷 체크리스트가 저절로 열림
+    page.wait_for_function("__nfcState.v.cl_open === true", timeout=900000); cl.wait_for_function("__clState.rows.length && __clState.rows.every(r => r.ready)", timeout=30000)     # 분석이 끝나면 컷 체크리스트가 저절로 열림
     check("정지 알림 대신 컷 체크리스트", page.locator(".toast[data-still]").count() == 0)
-    sa = page.locator("select[data-i='0'][data-still='a']"); sb = page.locator("select[data-i='0'][data-still='b']")
+    sa = cl.locator("select[data-i='0'][data-still='a']"); sb = cl.locator("select[data-i='0'][data-still='b']")
     check("컷 체크리스트에 앞 끝·뒤 시작 정지 (기본 그대로)", sa.count() == 1 and sb.count() == 1 and sa.input_value() == "keep" and sb.input_value() == "keep")
     page.screenshot(path=f"{OUT}/1_table.png")
     sb.select_option("cut")
     end0 = page.evaluate("window.__nfcState.v.end")
-    page.locator("#modal button:has-text('이대로 작업')").click()
+    cl.locator("#clGo").click()
     page.wait_for_function(f"window.__nfcState.v.end < {end0}", timeout=300000)
     check("컷 체크리스트에서 뒤 시작 줄이기 → 타임라인 짧아짐", True)
     page.wait_for_selector(".nfcb.done", timeout=300000); page.wait_for_timeout(800)

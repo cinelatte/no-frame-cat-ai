@@ -41,7 +41,7 @@ with sync_playwright() as p:
     page.locator("#mBtns button:has-text('내보내기…')").click()
     page.wait_for_function("document.getElementById('bubble') && !document.getElementById('bubble').hidden && /Exporting/.test(document.getElementById('bubble').textContent)", timeout=20000)
     check("말풍선: Exporting n%", True, page.locator("#bubble").inner_text())
-    check("카드: 영상 내보내는 중", "영상 내보내는 중" in page.locator("#tcard").inner_text(), page.locator("#tcard").inner_text().replace("\n", " "))
+    check("카드: 영상 내보내는 중", "영상 내보내는 중" in page.locator("#tcards").inner_text(), page.locator("#tcards").inner_text().replace("\n", " "))
     page.screenshot(path=f"{OUT}/1_exporting.png")
     page.wait_for_function(IDLE, timeout=600000)
     page.wait_for_selector(".toast:has-text('마쳤습니다')", timeout=10000)
@@ -57,9 +57,9 @@ with sync_playwright() as p:
     # 멈추기
     page.locator("#bExport").click(); page.wait_for_selector("#modal:not([hidden])")
     page.locator("#mBtns button:has-text('내보내기…')").click()
-    page.wait_for_selector("#tcard:not([hidden]) [data-tc='export']", timeout=20000)
+    page.wait_for_selector("#tcards:not([hidden]) [data-tc='export']", timeout=20000)
     page.wait_for_timeout(1500)
-    page.locator("#tcard [data-tc='export']").click()
+    page.locator("#tcards [data-tc='export']").click()
     page.wait_for_function(IDLE, timeout=60000); page.wait_for_timeout(800)
     check("멈추기: 파일이 남지 않음", not os.path.exists(f) and not any(x.endswith(".part.mp4") for x in os.listdir(D)), str(os.listdir(D)))
     # 고른 구간 → 소리만 MP3

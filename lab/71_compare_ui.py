@@ -46,6 +46,9 @@ with sync_playwright() as p:
     page.wait_for_function("document.getElementById('cmpRefLbl').textContent.includes('scene4')", timeout=10000)
     check("컷 2에서: 앞 컷 끝 = scene4 그림", page.evaluate("document.getElementById('cmpImg').src.startsWith('data:image/jpeg')") and not page.locator("#cmpImg").is_hidden())
     check("기준 그림은 왼쪽 화면, 지금 편집은 오른쪽 (재생 화면과 겹치지 않음)", page.evaluate("(() => { const a = document.getElementById('cmpImg').getBoundingClientRect(), v = document.getElementById('vbox').getBoundingClientRect(); return a.right <= v.left + 1; })()"))
+    check("기준 그림도 지금 편집 화면과 같은 크기 (맞춤 여백 6%)", page.evaluate("""(() => { const b = document.getElementById('vbox').getBoundingClientRect(), im = document.getElementById('cmpImg').getBoundingClientRect();
+        const fit = 0.94 * Math.min((b.width - 2) / 1920, (b.height - 2) / 1080); return Math.abs(im.width - 1920 * fit) < 1.5 && Math.abs(im.height - 1080 * fit) < 1.5; })()"""),
+          page.evaluate("JSON.stringify([document.getElementById('vbox').getBoundingClientRect(), document.getElementById('cmpImg').getBoundingClientRect()])"))
     check("두 화면 크기·높이가 같음", page.evaluate("(() => { const a = document.getElementById('vbox').getBoundingClientRect(), b = document.getElementById('vbox2').getBoundingClientRect(); return Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1 && Math.abs(a.top - b.top) < 1; })()"),
           page.evaluate("JSON.stringify([document.getElementById('vbox').getBoundingClientRect(), document.getElementById('vbox2').getBoundingClientRect()])"))
     page.screenshot(path=f"{OUT}/2_ref_prev.png")
