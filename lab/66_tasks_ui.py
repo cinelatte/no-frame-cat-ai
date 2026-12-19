@@ -2,7 +2,7 @@
 # 시험 전: rm -rf ~/NoFrameCat_parts (받기 창의 기본 폴더 — 이미 있으면 바로 끝나 말풍선이 안 보임)
 부품 받기 → 노캣 말풍선 'Downloading n%'(로고 아래) · 오른쪽 아래 카드 '부품 받는 중'(영상과 안 겹침) →
 말풍선 누르면 사라지고 카드 열림 → 로고 누르면 다시 → 여러 작업이면 '3 tasks running' 뒤 3초마다 차례로 →
-카드 닫기 → 새 큰 작업이면 다시 → 다 끝나면 'Done!' 2초 → 영상 불러오면 '컷 연결 분석 중 · n / N곳'."""
+카드 닫기 → 새 큰 작업이면 다시 → 다 끝나면 'Done!' 2초 → 영상 불러오면 컷 연결 자리마다 카드 '컷 연결 1번 · 판단 중'."""
 import os
 import time
 from playwright.sync_api import sync_playwright
@@ -91,6 +91,15 @@ with sync_playwright() as p:
     page.evaluate("t => __nfcTest.onTasks(t)", T[:1]); page.wait_for_timeout(150)
     check("다 끝난 뒤 다음 작업은 펼친 채로", page.locator("#tcards .tclist").is_visible())
     page.evaluate("__nfcTest.onTasks([])"); page.wait_for_timeout(2300)
+    T5 = [{"id": "cut:a-b", "big": True, "title": "컷 연결 2번 · 처리 중", "detail": "scene4 → scene5 · 선명도 맞추는 중", "f": 0.6},
+          {"id": "cut:b-c", "big": True, "title": "컷 연결 3번 · 처리 중", "detail": "기다리는 중", "f": 0.0},
+          {"id": "cutwork", "big": False, "bubble": "Processing cuts 1/3"}]
+    page.evaluate("t => __nfcTest.onTasks(t)", T5); page.wait_for_timeout(150)
+    check("컷 연결은 자리마다 카드 한 장", page.locator("#tcards .tcc").count() == 2 and "작업 2개 진행 중" in page.locator("#tcards .tchead").inner_text())
+    check("노캣 말풍선은 묶음 하나 (끝난 곳 수)", page.locator("#bubble").inner_text() == "Processing cuts 1/3", page.locator("#bubble").inner_text())
+    page.evaluate("t => __nfcTest.onTasks(t)", [T5[1], {"id": "cutwork", "big": False, "bubble": "Processing cuts 2/3"}]); page.wait_for_timeout(150)
+    check("한 자리가 끝나면 그 카드만 Done!", page.locator("#tcards .tcc.done").count() == 1 and page.locator("#bubble").inner_text() == "Processing cuts 2/3")
+    page.evaluate("__nfcTest.onTasks([])"); page.wait_for_timeout(2300)
     # 진짜 작업: 영상 불러오기 → 컷 연결 분석
     page.keyboard.press("Control+i")
     got = ""
@@ -98,11 +107,11 @@ with sync_playwright() as p:
     while time.time() - t0 < 120:
         txt = page.locator("#tcards").inner_text() if page.locator("#tcards").is_visible() else ""
         bt = page.locator("#bubble").inner_text() if page.locator("#bubble").is_visible() else ""
-        if "컷 연결 분석 중" in txt:
+        if "컷 연결 1번" in txt:
             got = txt + " | " + bt
             break
         page.wait_for_timeout(200)
-    check("영상을 불러오면 카드: 컷 연결 분석 중 · n / N곳", "/ 1곳" in got, got.replace("\n", " "))
+    check("영상을 불러오면 카드: 컷 연결 1번 (자리마다) · 말풍선 끝난 곳 수", "컷 연결 1번" in got and ("scene4" in got or "→" in got), got.replace("\n", " "))
     page.screenshot(path=f"{OUT}/3_cutscan.png")
     check("화면 오류 없음", not errors, "; ".join(errors)[:300])
     b.close()

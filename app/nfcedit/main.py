@@ -38,81 +38,121 @@ def main():
 
     def push(e):
         js = "window.nfc && window.nfc.onEvent(%s)" % json.dumps(e, ensure_ascii=False)
-        for w in (holder.get("w"), holder.get("cl")):          # 편집 창과 컷 체크리스트 창 모두
+        ws = [holder.get("w")]
+        if clwin.ready:                                          # 컷 체크리스트 창: 다 뜬 뒤에만, 닫히는 중이면 보내지 않음
+            ws.append(holder.get("cl"))
+        for w in ws:
             if w is not None:
                 try:
                     w.evaluate_js(js)
                 except Exception:       # noqa: BLE001
                     pass
 
+    def later(fn, *a):
+        """창 이벤트(닫기·옮기기…) 안에서는 창을 건드리거나 알림을 보내지 않는다 — 화면 줄기를 붙잡아 두 창이 멈춘다.
+        따로 줄기를 띄워 이벤트가 끝난 뒤에 한다."""
+        threading.Thread(target=fn, args=a, daemon=True).start()
+
     class ChecklistWin:
-        """컷 체크리스트 창: 보통 창(편집 창 위에 늘 떠 있지 않음). 닫기(✕)는 숨기기 — 고친 칸은 그대로 남는다.
-        위치·크기를 기억해 다음에도 같은 자리에 연다."""
+        """컷 체크리스트 창: 보통 창(편집 창 위에 늘 떠 있지 않음). ✕는 창을 아주 닫는다 — 버튼이나 분석 끝에 새로 띄운다.
+        고친 칸은 Api가 기억해 두었다가 다시 열 때 채운다. 위치·크기는 옮기거나 바꿀 때마다 기억한다.
+        '－'로 내려 둔 창은 버튼을 누르면 다시 앞으로."""
         def __init__(self):
-            self.open, self.quitting = False, False
+            self.alive, self.ready, self.mini, self.quitting = False, False, False, False
 
         def is_open(self):
-            return self.open
+            return self.alive
 
-        def _geom(self):
-            w = holder.get("cl")
-            try:
-                g = {"x": int(w.x), "y": int(w.y), "w": int(w.width), "h": int(w.height)}
-                if g["w"] > 200 and g["h"] > 150:
-                    api._settings["cl_geom"] = g
-                    api._save_settings()
-            except Exception:       # noqa: BLE001
-                pass
+        def _moved(self, x, y):
+            if self.mini or x <= -30000 or y <= -30000:          # 내려 둔 창의 자리(-32000)는 기억하지 않음
+                return
+            g = dict(api._settings.get("cl_geom") or {})
+            g.update(x=int(x), y=int(y))
+            api._settings["cl_geom"] = g
+
+        def _resized(self, w, h):
+            if self.mini or w < 200 or h < 150:
+                return
+            g = dict(api._settings.get("cl_geom") or {})
+            g.update(w=int(w), h=int(h))
+            api._settings["cl_geom"] = g
 
         def show(self):
             w = holder.get("cl")
-            if w is None:
-                g = api._settings.get("cl_geom") or {}
-                kw = {"x": g["x"], "y": g["y"]} if "x" in g and "y" in g else {}
-                w = webview.create_window("컷 체크리스트 — NO FRAME CAT", url=str(UI_CL), js_api=api,
-                                          width=g.get("w", 1100), height=g.get("h", 560), min_size=(640, 340),
-                                          background_color="#141518", text_select=False, zoomable=False, **kw)
-                holder["cl"] = w
-
-                def closing():
-                    if self.quitting:
-                        return True
-                    self._geom()
-                    self.open = False
+            if w is not None and self.alive:
+                if self.mini:                                    # 내려 둔 창 → 다시 앞으로
                     try:
-                        w.hide()
+                        w.restore()
                     except Exception:   # noqa: BLE001
                         pass
-                    api._cl_closed()
-                    return False                     # 닫지 않고 숨긴다
-                w.events.closing += closing
-            else:
-                try:
-                    w.show()
-                    w.restore()
-                except Exception:       # noqa: BLE001
-                    pass
-            self.open = True
+                    self.mini = False
+                return False                                     # 이미 떠 있던 창
+            g = api._settings.get("cl_geom") or {}
+            kw = {"x": g["x"], "y": g["y"]} if "x" in g and "y" in g else {}
+            w = webview.create_window("컷 체크리스트 — NO FRAME CAT", url=str(UI_CL), js_api=api,
+                                      width=g.get("w", 1100), height=g.get("h", 560), min_size=(640, 340),
+                                      background_color="#141518", text_select=False, zoomable=False, **kw)
+            holder["cl"] = w
+            self.alive, self.ready, self.mini = True, False, False
 
-        def hide(self):
-            w = holder.get("cl")
-            if w is not None:
-                self._geom()
-                try:
-                    w.hide()
-                except Exception:       # noqa: BLE001
-                    pass
-            self.open = False
+            def loaded():
+                if holder.get("cl") is w and self.alive:
+                    self.ready = True
 
-        def destroy(self):
-            self.quitting = True
+            def closing():                                       # 아무 일도 하지 않고 바로 닫히게 (알림은 닫힌 뒤에)
+                self.ready = False
+                return True
+
+            def closed():
+                if holder.get("cl") is w:
+                    holder["cl"] = None
+                    self.alive, self.ready, self.mini = False, False, False
+                    if not self.quitting:
+                        later(self._after_close)
+
+            def minimized():
+                self.mini = True
+
+            def restored():
+                self.mini = False
+
+            ev = w.events
+            ev.loaded += loaded
+            ev.closing += closing
+            ev.closed += closed
+            for name, fn in (("moved", self._moved), ("resized", self._resized),        # 옛 pywebview에 없으면 건너뜀
+                             ("minimized", minimized), ("restored", restored), ("maximized", restored)):
+                e = getattr(ev, name, None)
+                if e is not None:
+                    e += fn
+            return True                                          # 새로 띄움
+
+        def _after_close(self):
+            try:
+                api._save_settings()
+            except Exception:           # noqa: BLE001
+                pass
+            api._cl_closed()
+
+        def hide(self):                                          # 버튼으로 끄기 = 창 닫기
             w = holder.get("cl")
-            if w is not None:
-                self._geom()
+            if w is not None and self.alive:
                 try:
                     w.destroy()
                 except Exception:       # noqa: BLE001
                     pass
+
+        def destroy(self):                                       # 프로그램을 끌 때
+            self.quitting = True
+            w = holder.get("cl")
+            if w is not None and self.alive:
+                try:
+                    api._save_settings()
+                except Exception:       # noqa: BLE001
+                    pass
+                later(w.destroy)
+
+    clwin = ChecklistWin()
 
     class Dialogs:
         def open_files(self, start, multiple=True):
@@ -154,7 +194,6 @@ def main():
                                    min_size=(1100, 700), background_color="#141518", text_select=False, zoomable=False,
                                    **extra)
     holder["w"] = window
-    clwin = ChecklistWin()
     api._clwin = clwin
 
     def on_closing():

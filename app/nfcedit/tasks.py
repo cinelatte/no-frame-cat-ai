@@ -1,21 +1,22 @@
-"""기다려야 하는 작업 알림 — 노캣 말풍선(영어, 모든 작업)과 오른쪽 아래 진행 카드(큰 작업만).
+"""기다려야 하는 작업 알림 — 노캣 말풍선(영어, 모든 작업)과 오른쪽 아래 진행 카드(큰 작업).
 
-작업 대기열의 일들을 묶음(group)으로 센다. 묶음이 시작되면 그때부터 넣은 일의 수(N)와 끝난 수(n)를 세고,
-걸린 시간으로 남은 시간을 어림한다. 묶음에 든 일이 하나도 안 남으면 그 묶음은 끝난다.
-  컷 연결 분석: seamkind(자리마다 하나) — '3 / 10곳'
-  컷 연결 처리: seamsimple·seam(자리마다 하나) — 뒤따르는 적용·화면 만들기 일은 수를 세지 않고 묶음만 이어 준다
+노캣 말풍선: 컷 연결 분석·처리를 묶음으로 세어 '끝난 곳 / 전체' (Analyzing cuts 2/5).
+진행 카드: 컷 연결은 자리마다 한 장 — 그 자리에 붙은 일(job.tag = '앞클립-뒤클립')을 모두 세어
+막대를 채우고, 그 자리의 일이 하나도 안 남으면 카드가 끝난다(화면에서 Done!).
 부품 받기·배경음악 없애기는 각자 진행률을 가진 곳(SoundDesk)에서 받는다.
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
 
-GROUPS = {   # 묶음: (수를 세는 일, 묶음을 이어 주는 일) — 이어 주는 뒷일도 막대에 넣어 센다 (막대가 다 차면 바로 끝나게)
+GROUPS = {   # 말풍선 묶음: (수를 세는 일, 묶음을 이어 주는 일)
     "cutscan": ({"seamkind"}, {"seamkind", "seamstill"}),
-    "cutwork": ({"seamsimple", "seam"}, {"seamsimple", "seam", "seamapply", "seamprep", "seamsharp", "colormatch"}),
+    "cutwork": ({"seamsimple", "seam"}, {"seamsimple", "seam", "seamapply", "seamprep", "seamsharp"}),
 }
-FOLLOW_SHARE = 0.3          # 자리마다 뒷일이 차지하는 몫 (어림 — 막대가 뒷일 동안에도 차오르게)
+CUT_KINDS = {"seamkind", "seamstill", "seamsimple", "seam", "seamapply", "seamprep", "seamsharp"}
+CUT_WORK = {"seamsimple", "seam", "seamapply", "seamprep", "seamsharp"}
 STAGE = {"seamkind": "컷 연결 판단하는 중", "seamstill": "정지 구간 찾는 중", "seam": "이음매 만드는 중",
          "seamsimple": "바로 붙이는 중", "seamapply": "적용하는 중", "seamprep": "처리 화면 준비하는 중",
          "seamsharp": "선명도 맞추는 중", "colormatch": "색감 맞추는 중"}
@@ -39,28 +40,31 @@ def _eta(sec):
 class Tasks:
     def __init__(self, api):
         self.api = api
-        self.b = {}              # 묶음 → {"t0", "n", "N", "F", "fd", "f"}
+        self.b = {}              # 묶음 → {"n", "N"} (말풍선)
+        self.t = {}              # 컷 연결 자리(tag) → {"t0", "n", "N", "f"} — 진행 카드
         self.seen = {}           # 카드 id → 처음 보인 때 (나중에 시작한 작업을 위에)
         self._lock = threading.Lock()
         self._sent, self._last = 0.0, None
 
     def on_job(self, job, what):
         with self._lock:
+            if job.tag and job.kind in CUT_KINDS:
+                c = self.t.get(job.tag)
+                if what == "add":
+                    if c is None:
+                        c = self.t[job.tag] = {"t0": time.time(), "n": 0, "N": 0, "f": 0.0}
+                    c["N"] += 1
+                elif what in ("done", "error", "cancel") and c:
+                    c["n"] = min(c["N"], c["n"] + 1)
             for g, (count, keep) in GROUPS.items():
-                if job.kind not in keep:
+                if job.kind not in count:
                     continue
                 b = self.b.get(g)
-                if what == "add" and job.kind in count:
-                    if b is None:
-                        b = self.b[g] = {"t0": time.time(), "n": 0, "N": 0, "F": 0, "fd": 0, "f": 0.0}
+                if what == "add":
+                    b = self.b.setdefault(g, {"n": 0, "N": 0})
                     b["N"] += 1
-                elif what in ("done", "error", "cancel") and job.kind in count and b:
+                elif what in ("done", "error", "cancel") and b:
                     b["n"] = min(b["N"], b["n"] + 1)
-                elif b and job.kind not in count:            # 뒷일
-                    if what == "add":
-                        b["F"] += 1
-                    elif what in ("done", "error", "cancel"):
-                        b["fd"] = min(b["F"], b["fd"] + 1)
 
     def view(self):
         q = self.api._q
@@ -93,32 +97,38 @@ class Tasks:
         elif any(not v.get("bgm") for v in busy):
             out.append({"id": "fill", "big": False, "bubble": "Filling audio..."})
         with self._lock:
-            for g, (count, keep) in GROUPS.items():
+            for g, (count, keep) in GROUPS.items():       # 노캣 말풍선: 묶음 전체에서 끝난 곳 수
                 b = self.b.get(g)
-                live = any(k in kinds for k in keep)
                 if not b:
                     continue
-                if not live:
+                if not any(k in kinds for k in keep):
                     del self.b[g]
                     continue
                 n, N = b["n"], max(b["N"], b["n"])
-                run = [j for k in keep for j in kinds.get(k, []) if j.status == "run"]
-                rm = sum(j.progress or 0 for j in run if j.kind in count)        # 하고 있는 일의 진행도
-                rf = sum(j.progress or 0 for j in run if j.kind not in count)
-                total = N + FOLLOW_SHARE * max(b["F"], n)
-                done = n + rm + FOLLOW_SHARE * (b["fd"] + rf)
-                f = min(0.99, done / total) if total else 0.0            # 1.0은 묶음이 정말 끝날 때만
-                f = b["f"] = max(b["f"], f)                                # 뒷일이 늘어도 막대가 뒤로 가지 않게
-                el = time.time() - b["t0"]
+                word = "Analyzing" if g == "cutscan" else "Processing"
+                out.append({"id": g, "big": False, "bubble": f"{word} cuts {n}/{N}"})
+            live = {}                                      # 진행 카드: 컷 연결 자리마다 한 장
+            for j in pend:
+                if j.tag and j.kind in CUT_KINDS:
+                    live.setdefault(j.tag, []).append(j)
+            for tag in [t for t in self.t if t not in live]:
+                del self.t[tag]
+            rows = self._seam_rows() if live else {}
+            for tag, js in live.items():
+                c = self.t.get(tag)
+                if c is None:
+                    continue
+                run = [j for j in js if j.status == "run"]
+                f = (c["n"] + sum(j.progress or 0 for j in run)) / max(1, c["N"])
+                f = c["f"] = max(c["f"], min(0.99, f))             # 1.0은 이 자리 일이 정말 다 끝날 때만, 뒤로 가지 않게
+                el = time.time() - c["t0"]
                 eta = el / f * (1 - f) if f > 0.02 else None
-                stage = next((STAGE[j.kind] for j in run if j.kind in STAGE), "")
-                detail = " · ".join(x for x in (stage, _eta(eta)) if x)
-                if g == "cutscan":
-                    out.append({"id": g, "big": True, "bubble": f"Analyzing cuts {n}/{N}", "title": f"컷 연결 분석 중 · {n} / {N}곳",
-                                "detail": detail, "f": f})
-                else:
-                    out.append({"id": g, "big": True, "bubble": f"Processing cuts {n}/{N}", "title": f"컷 연결 처리 중 · {min(n + 1, N)} / {N}곳",
-                                "detail": detail, "f": f})
+                work = any(j.kind in CUT_WORK for j in js)
+                stage = next((STAGE[j.kind] for j in run if j.kind in STAGE), "" if run else "기다리는 중")
+                no, names = rows.get(tag, (None, ""))
+                title = (f"컷 연결 {no}번" if no else "컷 연결") + (" · 처리 중" if work else " · 판단 중")
+                detail = " · ".join(x for x in (names, stage, _eta(eta) if run else "") if x)
+                out.append({"id": "cut:" + tag, "big": True, "title": title, "detail": detail, "f": f})
         now = time.time()
         for x in out:                                     # 나중에 시작한 큰 작업이 위에
             self.seen.setdefault(x["id"], now)
@@ -130,6 +140,19 @@ class Tasks:
             js = [j for k in ks for j in kinds.get(k, [])]
             if js:
                 out.append({"id": text, "big": False, "bubble": text + (f" ({len(js)} left)" if len(js) > 1 and "proxies" in text else "...")})
+        return out
+
+    def _seam_rows(self):
+        """자리(tag) → (컷 체크리스트의 줄 번호, '앞 → 뒤' 이름). 잠금 없이 읽고, 못 읽으면 빈 칸."""
+        out = {}
+        try:
+            api = self.api
+            tl, by = api._ed.project.timeline, api._ed.project.media_by_id()
+            nm = lambda m: os.path.splitext(os.path.basename(by[m].path))[0]      # noqa: E731
+            for i, (a, b) in enumerate(api._seams.boundaries(tl, by), 1):
+                out[a.id + "-" + b.id] = (i, f"{nm(a.media)} → {nm(b.media)}")
+        except Exception:       # noqa: BLE001
+            pass
         return out
 
     def push(self, force=False):

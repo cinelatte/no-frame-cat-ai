@@ -268,6 +268,17 @@ Project   프로젝트 하나
 - 28.3 진짜 원인: `sendLayout`의 `free = !S.modal || S.modalDock`가 질문 창이 열렸을 때 `undefined`가 되어 `show` 값이 빠진 채 갔고,
   `place`가 빠진 값을 '보이기'로 읽었다. → JS는 `!!`로 참·거짓만, `place`는 `show is True`일 때만 보인다.
 
+### 9.8 중간본 30
+- 창 이벤트 규칙: pywebview는 창 이벤트(closing 등)가 끝날 때까지 화면 줄기를 붙잡는다. 이벤트 안에서 창 메서드(hide·destroy·restore)나
+  evaluate_js(알림)를 부르면 두 창이 함께 멈춘다 (중간본 29의 ✕ 멈춤). 이벤트 처리는 값만 적고, 할 일은 `later()`(따로 줄기)로.
+  시험: `lab/73_checklist_window_events.py` (가짜 webview로 main()을 띄워 이벤트 안에서 창을 건드리면 실패).
+- 컷 체크리스트 창: ✕ = 아주 닫힘(closing은 True만), closed 뒤 따로 줄기로 설정 저장·`_cl_closed()`. 버튼·분석 끝 = `show()`가 새로 띄우면 True →
+  `Api._cl_wait`(고를 줄)에 두고, 창이 뜨면 `cl_state()`로 고친 칸(`_cl_edits`, 창에서 `cl_save`)과 고를 줄을 받아 간다. 알림은 창이 다 뜬 뒤(loaded)에만.
+  moved·resized로 위치·크기를 기억(내려 둔 자리 -32000은 빼고), minimized면 버튼은 restore.
+- 진행 카드: `Job.tag`('앞클립-뒤클립', seams의 컷 연결 일 모두) → 자리마다 카드 `cut:<tag>` (그 자리 일 끝/전체, 뒤로 가지 않게, 다 끝나야 1.0).
+  말풍선은 묶음 'Analyzing/Processing cuts 끝난 곳/전체' (big: False). 화면은 말풍선 글이 있는 것만 말풍선에.
+- 체크리스트 `goto` → 편집 창 `seek` + `follow()`.
+
 ### 9.7 중간본 29
 - 비교 화면: 켤 때 늘 꺼짐(`Api.__init__`에서 `compare=False`, 저장 안 함). `view_zoom` 값을 `_vz`로 두고 비교 재생 엔진에도 같게(만들 때도),
   기준 그림은 `placeRef()`가 `viewGeom()`과 같은 자리·크기로.

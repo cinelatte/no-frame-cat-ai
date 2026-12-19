@@ -1,7 +1,7 @@
 /* 컷 체크리스트 창 (중간본 29). 편집 창과 같은 Api를 쓰는 따로 뜬 보통 창.
    - 줄마다 앱 판단·색·선명도·정지 구간을 고르고 [이대로 작업] — 고른 대로만 작업, 이미 작업한 줄은 바꾼 줄만 다시
    - 줄을 누르면 편집 창이 그 컷 연결 1.5초 앞으로 (cl_goto)
-   - 창을 닫아도(숨김) 고친 칸은 남는다. [되돌리기]로 처음 상태로
+   - ✕로 닫으면 창은 아주 닫힌다(중간본 30). 고친 칸은 프로그램(cl_save)에 남겨 두었다가 다시 열 때 채운다. [되돌리기]로 처음 상태로
    - 편집으로 바뀐 내용은 창이 보이는 동안 1.5초마다, 그리고 편집 창 알림이 오면 바로 다시 읽는다 */
 (() => {
 "use strict";
@@ -32,6 +32,8 @@ const keyOf = x => x.left + "|" + x.right;
 const base = x => ({ kind: x.kind, color: !!x.color, sharp: !!x.sharp,
   still: Object.fromEntries(Object.entries(x.still || {}).filter(([, v]) => v).map(([sd, v]) => [sd, v.choice || "keep"])) });
 const pick = x => { const b = base(x), e = C.edits[keyOf(x)] || {}; return { ...b, ...e, still: { ...b.still, ...(e.still || {}) } }; };
+let saveT = 0;
+const saveEdits = () => { clearTimeout(saveT); saveT = setTimeout(() => api.cl_save(C.edits), 150); };   // 창을 닫아도 남게
 const differs = (x, p) => { const b = base(x); return p.kind !== b.kind || p.color !== b.color || p.sharp !== b.sharp
   || Object.entries(p.still).some(([sd, v]) => v !== b.still[sd]); };
 
@@ -107,8 +109,10 @@ async function load(force) {
   if (sig === C.sig && !force) return;
   C.sig = sig; C.rows = r.rows;
   const keys = new Set(C.rows.map(keyOf));
+  const before = JSON.stringify(C.edits);
   for (const k of Object.keys(C.edits)) if (!keys.has(k)) delete C.edits[k];      // 사라진 자리의 고친 칸은 버림
   for (const x of C.rows) { const k = keyOf(x); if (C.edits[k] && !differs(x, pick(x))) delete C.edits[k]; }
+  if (JSON.stringify(C.edits) !== before) saveEdits();
   if (C.cur && !keys.has(C.cur)) C.cur = null;
   if (C.picking) { C.later = true; return; }          // 목록을 펼쳐 고르는 중엔 다시 그리지 않음 (고르면 바로 그림)
   render();
@@ -129,6 +133,7 @@ $("clBody").addEventListener("change", e => {
   else if (el.dataset.k === "kind") ed.kind = el.value;
   else ed[el.dataset.k] = el.checked;
   if (!differs(x, pick(x))) delete C.edits[k];
+  saveEdits();
   C.cur = k; render();
 });
 $("clBody").addEventListener("click", e => {
@@ -136,7 +141,7 @@ $("clBody").addEventListener("click", e => {
   const tr = e.target.closest("tr[data-row]"); if (tr) goRow(+tr.dataset.row);
 });
 $("clOnlyPend").addEventListener("change", e => { C.onlyPend = e.target.checked; render(); });
-$("clReset").addEventListener("click", () => { C.edits = {}; render(); });
+$("clReset").addEventListener("click", () => { C.edits = {}; saveEdits(); render(); });
 $("clGo").addEventListener("click", async () => {
   const send = [], warns = [];
   C.rows.forEach((x, i) => {
@@ -151,7 +156,7 @@ $("clGo").addEventListener("click", async () => {
   C.busyGo = true; render();
   const r = await api.seam_confirm(send);
   C.busyGo = false;
-  if (r && !r.error) { for (const s of send) delete C.edits[s.left + "|" + s.right]; await api.cl_applied(); }
+  if (r && !r.error) { for (const s of send) delete C.edits[s.left + "|" + s.right]; saveEdits(); await api.cl_applied(); }
   else if (r && r.error) $("clInfo").innerHTML = `<span class="w">${esc(r.error)}</span>`;
   load(true);
 });
@@ -164,14 +169,13 @@ function confirmWarn(warns) {
     a.onclick = e => { const b = e.target.closest("[data-a]"); if (!b) return; a.hidden = true; a.onclick = null; res(b.dataset.a === "go"); };
   });
 }
+function focusRow(focus, first) {
+  if (focus) { const i = C.rows.findIndex(x => x.left === focus[0] && x.right === focus[1]); if (i >= 0) goRow(i, true); }
+  else if (first) { const i = C.rows.findIndex(x => x.ready && !x.done && !x.busy); if (i >= 0) goRow(i, true); }
+}
 function onEvent(e) {
   if (e.type === "cl") {
-    if (e.open) {
-      load(true).then(() => {
-        if (e.focus) { const i = C.rows.findIndex(x => x.left === e.focus[0] && x.right === e.focus[1]); if (i >= 0) goRow(i, true); }
-        else if (e.first) { const i = C.rows.findIndex(x => x.ready && !x.done && !x.busy); if (i >= 0) goRow(i, true); }
-      });
-    }
+    if (e.open) load(true).then(() => focusRow(e.focus, e.first));
   } else if (["seams", "seam_table", "refresh", "tasks"].includes(e.type)) {
     clearTimeout(C.lt); C.lt = setTimeout(() => load(), e.type === "tasks" ? 400 : 60);
   }
@@ -179,8 +183,11 @@ function onEvent(e) {
 window.nfc = { onEvent };
 window.__clState = C;
 setInterval(() => { if (document.visibilityState === "visible") load(); }, 1500);
-function start() {
-  load(true);
+async function start() {             // 새로 뜬 창: 남겨 둔 고친 칸을 채우고, 열면서 고를 줄로
+  const st = await api.cl_state();
+  if (st && st.edits) C.edits = st.edits;
+  await load(true);
+  if (st) focusRow(st.focus, st.first);
   if (DEV) { const es = new EventSource("/events"); es.onmessage = m => onEvent(JSON.parse(m.data)); }
 }
 if (DEV) start(); else window.addEventListener("pywebviewready", start);

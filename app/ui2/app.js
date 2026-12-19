@@ -1192,7 +1192,7 @@ window.nfc = {
     else if (e.type === "seam_still") stillToast(e);
     else if (e.type === "seam_table") openChecklist({ first: true });        // 분석이 끝나면 체크리스트 창을 저절로 (첫 확인 전 줄을 골라)
     else if (e.type === "cl") { if (S.v) { S.v.cl_open = !!e.open; renderTop(); } }
-    else if (e.type === "goto") { seek(e.t, true); if (e.text) status(e.text); }
+    else if (e.type === "goto") { seek(e.t, true); follow(); if (e.text) status(e.text); }   // 타임라인도 그 자리로 (재생 바가 화면 안에)
     else if (e.type === "seam_fail") toast(e.text, { buttons: [{ label: "컷 연결 보기", fn: () => openNfc(e.left, e.right) }] });
     else if (e.type === "seams") { api.state().then(r => { apply(r, { quiet: true }); if (S.nfcSel) loadNfc(); }); }
     else if (e.type === "engine") { S.engine = { state: e.state, detail: e.detail }; if (!S.sel.size && !S.range) renderInspector(); }
@@ -2554,7 +2554,7 @@ function initTasks() {
   }, true);
   window.addEventListener("resize", placeBubble);
   S.tasks = []; S.bubI = 0;
-  setInterval(() => { if ((S.tasks || []).length > 1) { S.bubI++; renderBubble(); } }, 3000);
+  setInterval(() => { if (bubbleSeq().length > 1) { S.bubI++; renderBubble(); } }, 3000);
   api.tasks().then(r => { if (r && r.ok) onTasks(r.tasks); });
 }
 function placeBubble() {
@@ -2573,7 +2573,7 @@ function onTasks(list) {
   renderTasks();
 }
 function bubbleSeq() {
-  const t = S.tasks || [];
+  const t = (S.tasks || []).filter(x => x.bubble);               // 말풍선 글이 있는 것만 (컷 연결 카드는 자리마다라 말풍선은 묶음 하나로)
   return t.length > 1 ? [{ bubble: `<b>${t.length}</b> tasks running`, raw: true }, ...t] : t;
 }
 function renderBubble() {

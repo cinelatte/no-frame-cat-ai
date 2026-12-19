@@ -51,10 +51,26 @@ with sync_playwright() as p:
     page.locator("#bSeamTable").click(); page.wait_for_timeout(300)
     check("버튼으로 다시 켬", page.evaluate("__nfcState.v.cl_open") is True)
     sel = cl.locator("#clBody select[data-i='1'][data-k='kind']"); sel.select_option("trans"); cl.wait_for_timeout(150)
+    cl.wait_for_timeout(300)
+    cl.evaluate("fetch('/api/_cl_mini', {method: 'POST', body: '[]'})")
+    page.locator("#bSeamTable").click(); page.wait_for_timeout(300)
+    check("'－'로 내려 둔 창에서 버튼 → 다시 앞으로 (닫지 않음)", page.evaluate("__nfcState.v.cl_open") is True)
     cl.evaluate("fetch('/api/_cl_close', {method: 'POST', body: '[]'})"); page.wait_for_timeout(500)
     check("창 닫기(✕): 편집 창 버튼도 꺼짐", page.evaluate("__nfcState.v.cl_open") is False)
-    cl.wait_for_timeout(1700)
-    check("닫아도 고친 칸은 남음", cl.locator("#clBody select[data-i='1'][data-k='kind']").input_value() == "trans" and "바꾼 줄 1곳" in cl.locator("#clChg").inner_text())
+    made = cl.evaluate("fetch('/api/_cl_made', {method: 'POST', body: '[]'}).then(r => r.json())")["made"]
+    page.locator("#bSeamTable").click(); page.wait_for_timeout(300)
+    check("다시 버튼 → 창을 새로 띄움", cl.evaluate("fetch('/api/_cl_made', {method: 'POST', body: '[]'}).then(r => r.json())")["made"] == made + 1)
+    cl.goto(BASE + "checklist.html?dev"); cl.wait_for_function("window.__clState && __clState.rows.length")   # 새로 뜬 창
+    cl.wait_for_timeout(300)
+    check("닫았다 다시 열어도 고친 칸은 남음", cl.locator("#clBody select[data-i='1'][data-k='kind']").input_value() == "trans" and "바꾼 줄 1곳" in cl.locator("#clChg").inner_text())
+    vis = page.evaluate("""(() => { const sc = document.getElementById('scroller'); sc.scrollLeft = 0;
+        const end = __nfcState.v.end; window.nfc.onEvent({type: 'goto', t: Math.round(end * 0.97)});
+        const x = parseFloat(document.getElementById('playhead').style.left);
+        return [x, sc.scrollLeft, sc.clientWidth]; })()""")
+    vis = vis[0] >= vis[1] and vis[0] <= vis[1] + vis[2]
+    check("체크리스트 줄로 가면 타임라인도 그 자리로 (재생 바가 화면 안에)", vis)
+    th = cl.evaluate("(() => { const th = document.querySelector('#clTable thead th'); return [getComputedStyle(th).position, +getComputedStyle(th).zIndex]; })()")
+    check("표 머리줄이 줄 위에 (겹치지 않게)", th[0] == "sticky" and th[1] >= 5)
     cl.locator("#clReset").click()
     cl.locator("#clGo").click()
     cl.wait_for_function("__clState.rows.some(r => r.busy || r.done)", timeout=30000)

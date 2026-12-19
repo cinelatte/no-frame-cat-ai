@@ -560,7 +560,8 @@ class OpsTest(unittest.TestCase):
         self.assertFalse(b._settings["compare"])
 
     def test_task_bar_counts_follow_up(self):
-        """진행 막대: 뒷일(적용·선명도 맞춤 …)까지 센다 — 이음매를 다 만들어도 뒷일이 남으면 다 차지 않는다."""
+        """진행 카드: 컷 연결 자리마다 한 장 — 그 자리의 뒷일(적용·선명도 맞춤 …)까지 끝나야 끝난다.
+        노캣 말풍선은 묶음 전체에서 '끝난 곳 / 전체'."""
         from nfcedit.tasks import Tasks
         from nfcore.jobs import Job
 
@@ -583,8 +584,8 @@ class OpsTest(unittest.TestCase):
         api = A()
         t = Tasks(api)
 
-        def add(kind, i):
-            j = Job(id=i, kind=kind, fn=None)
+        def add(kind, i, tag):
+            j = Job(id=i, kind=kind, fn=None, tag=tag)
             api._q.jobs.append(j)
             t.on_job(j, "add")
             return j
@@ -593,28 +594,34 @@ class OpsTest(unittest.TestCase):
             j.status = "done"
             t.on_job(j, "done")
 
-        def bar():
-            v = [x for x in t.view() if x["id"] == "cutwork"]
-            return v[0]["f"] if v else None
+        def card(tag):
+            v = [x for x in t.view() if x["id"] == "cut:" + tag]
+            return v[0] if v else None
 
-        a, b = add("seam", 1), add("seam", 2)
+        def bubble():
+            v = [x for x in t.view() if x["id"] == "cutwork"]
+            return v[0]["bubble"] if v else None
+
+        a, b = add("seam", 1, "c1-c2"), add("seam", 2, "c2-c3")
+        self.assertIsNotNone(card("c1-c2")); self.assertIsNotNone(card("c2-c3"))     # 자리마다 한 장
+        self.assertEqual(bubble(), "Processing cuts 0/2")
+        a.status = "run"; a.progress = 0.5
+        self.assertGreater(card("c1-c2")["f"], 0.4)
         end(a)
-        f1 = bar()
+        self.assertIsNone(card("c1-c2"))                 # 이 자리 끝 → 카드 끝 (화면은 Done!)
+        self.assertEqual(bubble(), "Processing cuts 1/2")   # 말풍선 = 끝난 곳 수
+        s1 = add("seamsharp", 3, "c2-c3")
         end(b)
-        f2 = bar()
-        self.assertIsNone(f2)                    # 이음매 둘 다 끝, 뒷일 아직 안 들어옴 → 묶음 끝
-        a, b = add("seam", 3), add("seam", 4)
-        end(a)
-        s1 = add("seamsharp", 5)
-        end(b)
-        f3 = bar()
-        self.assertLess(f3, 0.99 + 1e-9)          # 이음매는 다 끝났어도 뒷일이 남아 다 차지 않음
-        self.assertGreater(f3, 0.5)
+        c = card("c2-c3")
+        self.assertIsNotNone(c)                          # 이음매는 끝났어도 뒷일이 남아 카드가 남음
+        self.assertLess(c["f"], 0.99 + 1e-9)
+        self.assertGreater(c["f"], 0.4)
+        self.assertIn("처리 중", c["title"])
         s1.status = "run"
-        self.assertIn("선명도 맞추는 중", [x for x in t.view() if x["id"] == "cutwork"][0]["detail"])
+        self.assertIn("선명도 맞추는 중", card("c2-c3")["detail"])
         end(s1)
-        self.assertIsNone(bar())                 # 뒷일까지 끝 → 카드 끝 (화면은 Done!)
-        self.assertGreater(f1, 0.0)
+        self.assertIsNone(card("c2-c3"))
+        self.assertIsNone(bubble())
 
     def test_sound_tab_ops(self):
         """소리 탭: 음량(무음~+12dB)·페이드(나누면 바깥쪽에만)·겹쳐 잇기(소재 여유만큼, 모자라면 안쪽에서)."""

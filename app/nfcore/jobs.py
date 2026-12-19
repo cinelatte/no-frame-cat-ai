@@ -31,6 +31,7 @@ class Job:
     prio: int = 0            # 클수록 먼저. 예: 재생 위치 근처 가공 10, 진단 0
     key: str | None = None
     label: str = ""
+    tag: str | None = None   # 묶어 볼 이름 (예: 컷 연결 자리 '앞클립-뒤클립' — 진행 카드를 자리마다 한 장씩)
     status: str = "wait"     # wait | run | done | error | cancel
     progress: float = 0.0
     result: object = None
@@ -78,14 +79,14 @@ class Queue:
         except Exception:
             pass
 
-    def add(self, kind, fn, lane="heavy", prio=0, key=None, label=""):
+    def add(self, kind, fn, lane="heavy", prio=0, key=None, label="", tag=None):
         with self._cv:
             if key:
                 for j in self._all.values():
                     if j.key == key and j.status in ("wait", "run"):
                         j.prio = max(j.prio, prio)
                         return j
-            job = Job(next(self._seq), kind, fn, lane, prio, key, label)
+            job = Job(next(self._seq), kind, fn, lane, prio, key, label, tag)
             self._all[job.id] = job
             self._jobs.append(job)
             if sum(t.lane == lane for t in self._threads) < self._lanes[lane]:   # 필요할 때만 일꾼을 만든다

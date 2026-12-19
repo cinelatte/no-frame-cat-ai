@@ -237,7 +237,7 @@ class SeamDesk:
                 except Exception as e:      # noqa: BLE001
                     self.api._log.warning("선명도 비교 못 함 %s: %s", pair, e)
                 return {"key": key, "pair": pair, "kind": kind}
-            self.api._q.add("seamkind", run, lane="light", prio=6, key="kind-" + key, label="컷 연결 판단")
+            self.api._q.add("seamkind", run, lane="light", prio=6, key="kind-" + key, label="컷 연결 판단", tag="-".join((a.id, b.id)))
 
     def _clip_sharp(self, ff, path, sig, src_in, dur):
         """클립(보이는 구간) 하나의 선명도 재료 — 이웃한 두 컷 연결이 같이 쓰므로 한 번만 재서 둔다."""
@@ -519,7 +519,7 @@ class SeamDesk:
                           "맞춤" if sharp else "그대로", sw._clean(mp.info))
             return {"pair": pair, "dec": dec, "ranges": ranges, "auto": False}
         api._q.add("seamsimple", run, lane="seam", prio=10, key="simple-" + "-".join(pair),
-                   label="색감 맞춤" if color else "선명도 맞춤")
+                   label="색감 맞춤" if color else "선명도 맞춤", tag="-".join(pair))
         api._push_jobs()
 
     def _queue_sharp(self, pair):
@@ -568,7 +568,7 @@ class SeamDesk:
                 self.flow.pop(pair, None)
             api._changed_async()
         api._after[key] = done
-        api._q.add("seamsharp", run, lane="seam", prio=9, key=key, label="선명도 맞춤")
+        api._q.add("seamsharp", run, lane="seam", prio=9, key=key, label="선명도 맞춤", tag="-".join(pair))
         api._push_jobs()
 
     # ── 편집할 때마다 ──────────────────────────────────────
@@ -690,7 +690,7 @@ class SeamDesk:
                 return {"pair": pair, "key": key, "dec": dec, "auto": auto, "ranges": (ar, br), "fail": fail}
             finally:
                 sj.close()
-        self.api._q.add("seam", run, lane="seam", prio=9, key="seam-" + key, label="컷 연결 분석")
+        self.api._q.add("seam", run, lane="seam", prio=9, key="seam-" + key, label="컷 연결 분석", tag="-".join(pair))
         self.api._push_jobs()
 
     def _decide(self, sj, data, m, ar, br, full=False):
@@ -973,7 +973,7 @@ class SeamDesk:
                 fn(ctx)
             api._log.info("컷 연결 처리 화면 준비 끝 %s (%s, %.1f초) → 적용", pair, names, time.time() - t0)
             return {"pair": pair, "dec": dec, "ranges": ranges, "auto": auto, "msg": msg}
-        api._q.add("seamprep", run, lane="seam", prio=11, key=key, label="컷 연결 처리 화면")
+        api._q.add("seamprep", run, lane="seam", prio=11, key=key, label="컷 연결 처리 화면", tag="-".join(pair))
         api._push_jobs()
         api._notify({"type": "seams"})
 
@@ -1247,7 +1247,7 @@ class SeamDesk:
                         "auto": False, "ranges": (ar, br)}
             finally:
                 sj.close()
-        api._q.add("seamapply", run, lane="seam", prio=10, key=jkey, label="컷 연결 적용")
+        api._q.add("seamapply", run, lane="seam", prio=10, key=jkey, label="컷 연결 적용", tag="-".join((left, right)))
         api._push_jobs()
         return {"pending": True}
 
@@ -1383,7 +1383,7 @@ class SeamDesk:
                      "b": stillcut.check_head(ff, ctx["vb"], ctx["b_start"], ctx["b_len"],
                                               aud and aud[2], aud and aud[3])}
                 return {"key": ctx["key"], "pair": pair, "still": r}
-            self.api._q.add("seamstill", run, lane="light", prio=5, key="still-" + key, label="정지 구간 찾기")
+            self.api._q.add("seamstill", run, lane="light", prio=5, key="still-" + key, label="정지 구간 찾기", tag="-".join(pair))
 
     def on_still(self, job, what):
         """정지 찾기가 끝나면: 앞 끝은 알려 주고(제안), 뒤 시작은 줄일지 묻는다 (자리마다 한 번)."""

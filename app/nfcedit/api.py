@@ -101,6 +101,7 @@ class Api:
         self._diag = DiagDesk(self)
         self._cmp = None                     # 비교 화면: {"mode": diag|ba|ref, …} — diag: 진단 제안 하나 적용 · ba: 처리 전 · ref: 기준 한 장
         self._refs = RefDesk(self)
+        self._cl_edits, self._cl_wait = {}, {}   # 컷 체크리스트: 고친 칸(창을 닫아도 남게) · 새 창이 열면서 고를 줄
         self._clwin = None                   # 컷 체크리스트 창 (main.py · 시험 서버가 넣어 준다): show() · hide() · is_open()
         self._cmpv = None                    # 비교 화면 재생 엔진 (켤 때 만든다)
         self._cmp_maker = None               # main.py가 넣어 준다: 두 번째 재생 엔진을 만드는 함수
@@ -1329,22 +1330,37 @@ class Api:
 
     @safe
     def checklist(self, open=None, focus=None, first=False):
-        """컷 체크리스트 창 켜기·끄기. open None: 바꾸기. focus: [앞 클립, 뒤 클립] 그 줄을 골라 열기. first: 첫 확인 전 줄을 골라 열기."""
+        """컷 체크리스트 창 켜기·끄기. open None: 바꾸기 ('－'로 내려 둔 창이면 다시 앞으로).
+        focus: [앞 클립, 뒤 클립] 그 줄을 골라 열기. first: 첫 확인 전 줄을 골라 열기."""
         w = self._clwin
         if w is None:
             raise ValueError("컷 체크리스트 창을 열 수 없습니다")
         was = self._cl_open()
-        want = (not was) if open is None else bool(open)
+        mini = was and bool(getattr(w, "mini", False))
+        want = (not was or mini) if open is None else bool(open)
         if want:
-            w.show()
+            if w.show():                     # 새로 띄운 창: 다 뜨면 cl_state()로 고친 칸·고를 줄을 받아 간다
+                self._cl_wait = {"focus": focus, "first": bool(first)}
         else:
             w.hide()
         self._notify({"type": "cl", "open": want, "focus": focus, "first": bool(first and not was)})
         return {"open": want}
 
     def _cl_closed(self):
-        """창의 닫기(✕)를 눌렀을 때 — 창은 숨기기만 하고 고친 칸은 그대로 남는다."""
+        """컷 체크리스트 창이 닫혔을 때 (✕ — 창은 아주 닫힌다. 고친 칸은 _cl_edits에 남아 다시 열면 채운다)."""
         self._notify({"type": "cl", "open": False})
+
+    @safe
+    def cl_state(self):
+        """새로 뜬 컷 체크리스트 창이 처음 한 번: 남겨 둔 고친 칸과, 열면서 고를 줄."""
+        wait, self._cl_wait = self._cl_wait, {}
+        return {"edits": self._cl_edits, "focus": wait.get("focus"), "first": bool(wait.get("first"))}
+
+    @safe
+    def cl_save(self, edits):
+        """컷 체크리스트 창에서 고친 칸 (아직 '이대로 작업' 전) — 창을 닫았다 열어도 남게."""
+        self._cl_edits = dict(edits) if isinstance(edits, dict) else {}
+        return {}
 
     @safe
     def cl_goto(self, at, label=""):
