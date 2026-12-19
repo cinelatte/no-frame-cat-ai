@@ -204,7 +204,7 @@ function colorFxHtml(c) {
     <span class="k">색감</span><span class="v"><input type="range" min="0" max="100" step="5" value="${pct(cm.p.strength)}" data-cmstr="${c.id}" style="width:120px"${inf.use === "none" ? " disabled" : ""}> <span id="cmv">${pct(cm.p.strength)}%</span></span>
     ${shp ? `<span class="k">선명도</span><span class="v"><input type="range" min="0" max="100" step="5" value="${pct(cm.p.sharp)}" data-cmshp="${c.id}" style="width:120px"${(shp.gain || 0) > 0.05 ? "" : " disabled"}> <span id="cmsv">${pct(cm.p.sharp)}%</span>
       <div class="dim" style="margin-top:3px">${esc(sharpTxt)}</div></span>` : ""}</div>
-    <div class="btnCol"><button data-cmba="1" class="${cmpIs("ba") ? "on" : ""}" title="오른쪽 비교 화면에 맞추기 전(처리 전) 모습을 같이 재생합니다">${cmpIs("ba") ? "비교 화면 끄기" : "맞추기 전과 비교 (비교 화면)"}</button>
+    <div class="btnCol"><button data-cmba="1" class="${cmpIs("ba") ? "on" : ""}" title="비교를 켜고 왼쪽 화면에 맞추기 전(처리 전) 모습을, 오른쪽 화면에 지금 편집을 같이 재생합니다">${cmpIs("ba") ? "비교 화면 끄기" : "맞추기 전과 비교 (비교 화면)"}</button>
       <button data-cmoff="${c.id}">색감 맞춤 지우기</button></div>`;
   }
   return h;
@@ -319,7 +319,7 @@ function nfcInspector(body) {
       return `<button class="nfcc${on ? " on" : ""}" data-nfc="cand" data-pick="${c.i}">앞 끝 −${c.cut_a_sec}초 · 뒤 앞 −${c.cut_b_sec}초 <span class="mute">${esc(c.grade || "")}</span></button>`;
     }).join("") + `</div>`;
   }
-  h += `<div class="btnCol"><button data-nfc="bypass" class="${cmpIs("ba") ? "on" : ""}" title="오른쪽 비교 화면에 처리 전 모습을 같이 재생합니다">${cmpIs("ba") ? "비교 화면 끄기" : "처리 전과 비교 (비교 화면)"}</button></div>
+  h += `<div class="btnCol"><button data-nfc="bypass" class="${cmpIs("ba") ? "on" : ""}" title="비교를 켜고 왼쪽 화면에 처리 전 모습을, 오른쪽 화면에 지금 편집을 같이 재생합니다">${cmpIs("ba") ? "비교 화면 끄기" : "처리 전과 비교 (비교 화면)"}</button></div>
     <div class="note">모핑 방식: ${d.rife ? "RIFE" : "OpenCV (설치된 NO FRAME CAT에서 RIFE를 찾지 못함)"} · 바꾼 것은 되돌리기(Ctrl+Z) 한 번에 풀립니다.</div>`;
   body.innerHTML = h;
 }
@@ -2042,7 +2042,7 @@ $("bOpen").onclick = () => openProject();
 $("bSave").onclick = e => save(e.shiftKey);
 $("bUndo").onclick = CMD.undo; $("bRedo").onclick = CMD.redo;
 $("bCompare").onclick = () => {
-  S.settings.compare = !S.settings.compare; renderTop(); sendLayout(); api.set_setting("compare", S.settings.compare);
+  S.settings.compare = !S.settings.compare; renderTop(); renderCmp(); sendLayout(); api.set_setting("compare", S.settings.compare);
   if (!S.settings.compare && S.v.cmp) api.diag_compare(null).then(r => apply(r, { quiet: true }));
 };
 $("bSeamTable").onclick = () => seamTable();
@@ -2816,7 +2816,7 @@ function diagInspector(body) {
     ${x.unsure ? `<div class="note warnNote">확인 필요 · 프로그램이 확신하지 못하는 항목이라 자동으로 고치지 않습니다. 재생해 보고 정해 주세요.</div>` : ""}
     <div class="btnCol">${x.fixes.map(f => `<div class="fixrow">
         <button class="primary" data-dfix="${f.id}" title="${esc(f.note || "")}">적용: ${esc(f.label)}</button>
-        <button class="small${cmp === f.id ? " on" : ""}" data-dcmp="${f.id}" title="이 제안 하나만 적용한 모습을 오른쪽 비교 화면에 띄웁니다">${cmp === f.id ? "비교 중" : "비교 화면에서 보기"}</button></div>
+        <button class="small${cmp === f.id ? " on" : ""}" data-dcmp="${f.id}" title="왼쪽 화면에 지금 편집, 오른쪽 화면에 이 제안 하나만 적용한 모습을 띄웁니다">${cmp === f.id ? "비교 중" : "비교 화면에서 보기"}</button></div>
         ${f.note ? `<div class="dim fnote">${esc(f.note)}</div>` : ""}`).join("")}
       <button data-dign="1">무시 (다시 진단해도 나오지 않음)</button></div>
     <div class="dim">적용은 되돌리기(Ctrl+Z) 한 번으로 되돌릴 수 있습니다.</div>`;
@@ -2837,7 +2837,7 @@ function cmpIs(mode) { return !!(S.v && S.v.cmp && S.v.cmp.mode === mode); }
 async function cmpToggleBa() {
   const r = await api.cmp_mode(cmpIs("ba") ? null : "ba");
   apply(r, { quiet: true }); renderInspector();
-  if (r.ok) status(cmpIs("ba") ? "오른쪽 비교 화면: 처리 전 모습 (왼쪽과 같이 재생)" : "비교 화면을 껐습니다");
+  if (r.ok) status(cmpIs("ba") ? "왼쪽 화면: 처리 전 · 오른쪽 화면: 지금 편집 (같이 재생)" : "비교 화면을 껐습니다");
 }
 S.refs = []; S.refImg = { want: "", label: "" }; S.cmpSig = "";
 function baseClipAt(t) {
@@ -2857,19 +2857,25 @@ function renderCmp() {
     if (!first && S.v.cmp && S.v.cmp.mode === "ref") loadRefs();
   }
   const c = S.v.cmp, mode = c ? c.mode : "";
-  const sig = JSON.stringify([c, S.refs.map(r => r.id)]);
+  // 왼쪽 = 고치기 전·기준, 오른쪽 = 결과: 전·후와 기준(보기를 고르기 전 포함)은 지금 편집이 오른쪽, 진단 제안은 지금 편집이 왼쪽
+  const swap = !!S.settings.compare && mode !== "diag";
+  $("viewers").classList.toggle("swap", swap);
+  const sig = JSON.stringify([c, S.refs.map(r => r.id), swap]);
   $("cmpEmpty").hidden = !!c;
   $("cmpRefBox").hidden = mode !== "ref";
   if (sig !== S.cmpSig) {
     S.cmpSig = sig;
     let h = `<span class="cmTabs"><button data-cmode="ba" class="${mode === "ba" ? "on" : ""}" title="처리 전 모습을 같이 재생 (컷 연결 처리·색감·선명도 맞춤을 끈 모습)">전·후</button><button data-cmode="ref" class="${mode === "ref" ? "on" : ""}" title="기준 컷 한 장과 나란히">기준</button></span>`;
     if (mode === "diag") h += `<span class="cmLbl" title="${esc(c.title || "")}">진단 제안 · ${esc(c.label)}</span>`;
-    else if (mode === "ba") h += `<span class="cmLbl">처리 전</span>`;
+    else if (mode === "ba") h += `<span class="cmLbl">처리 전 (컷 연결 처리·색감·선명도 맞춤 끔)</span>`;
     else if (mode === "ref") h += `<select id="cmpRef" title="기준 고르기">${refOptions(c.ref)}</select>
-        <button data-refsave="1" title="왼쪽에 보이는 지금 화면을 기준으로 저장 (그 순간 모습 그대로 · 30장까지)">＋ 저장</button>
+        <button data-refsave="1" title="지금 편집 화면에 보이는 장면을 기준으로 저장 (그 순간 모습 그대로 · 30장까지)">＋ 저장</button>
         ${S.refs.some(r => r.id === c.ref) ? `<button data-refdel="${esc(c.ref)}" title="이 저장한 기준 지우기">지우기</button>` : ""}`;
     else h += `<span class="cmLbl">비교 화면</span>`;
-    if (mode === "diag" || mode === "ba") h += `<span class="ears"><button data-ear="main" class="${c.ear === "main" ? "on" : ""}" title="왼쪽 화면 소리 듣기">왼쪽 소리</button><button data-ear="cmp" class="${c.ear === "cmp" ? "on" : ""}" title="오른쪽 화면 소리 듣기">오른쪽 소리</button></span>`;
+    if (mode === "diag" || mode === "ba") {
+      const L = swap ? "cmp" : "main", R = swap ? "main" : "cmp";      // 화면 자리에 맞춰 (지금 편집이 오른쪽이면 왼쪽 소리 = 처리 전)
+      h += `<span class="ears"><button data-ear="${L}" class="${c.ear === L ? "on" : ""}" title="왼쪽 화면 소리 듣기">왼쪽 소리</button><button data-ear="${R}" class="${c.ear === R ? "on" : ""}" title="오른쪽 화면 소리 듣기">오른쪽 소리</button></span>`;
+    }
     if (c) h += `<button data-cmpoff="1" class="cmX" title="비교 끄기">✕</button>`;
     $("cmpCap").innerHTML = h;
   }
@@ -2887,7 +2893,14 @@ function refSync(force) {
     if (!r || !r.ok || S.refImg.want !== want) return;
     S.refImg.label = r.label;
     $("cmpImg").src = r.src || ""; $("cmpImg").hidden = !r.src;
-    $("cmpRefLbl").textContent = r.label || "";
+    $("cmpRefLbl").textContent = r.src ? (r.label || "") : "";
+    const lb = r.label || "";
+    $("cmpRefMsg").hidden = !!r.src;
+    $("cmpRefMsg").innerHTML = r.src ? "" : lb.includes("앞 컷이 없습니다")
+      ? "이 컷은 첫 컷이라 <b>앞 컷이 없습니다</b><br>위 목록에서 '뒤 컷 처음'을 고르거나 재생 위치를 다음 컷으로 옮기세요"
+      : lb.includes("뒤 컷이 없습니다")
+        ? "이 컷은 마지막 컷이라 <b>뒤 컷이 없습니다</b><br>위 목록에서 '앞 컷 끝'을 고르거나 재생 위치를 앞 컷으로 옮기세요"
+        : esc(lb || "보여 줄 기준 장면이 없습니다");
   }, S.playing ? 150 : 30);
 }
 async function loadRefs() { const r = await api.cmp_refs(); if (r && r.ok) { S.refs = r.refs; S.cmpSig = ""; renderCmp(); } }

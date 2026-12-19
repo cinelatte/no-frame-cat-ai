@@ -755,3 +755,11 @@ body.mode-sound .lane[data-kind="audio"] { background: rgba(93,202,165,.04); }
 #modal.dock .stTitle { flex: none; }
 #modal.dock tr[data-row] { cursor: pointer; }
 #modal.dock tr.cur td { background: rgba(229,72,77,.10); }
+
+/* 비교 화면 자리·크기 (중간본 28.5): 왼쪽 = 고치기 전·기준, 오른쪽 = 결과. 두 화면 이름 줄 높이를 같게 → 두 화면 크기가 같음 */
+#viewers.cmp.swap #vwL { grid-column: 2; grid-row: 1; }
+#viewers.cmp.swap #vwR { grid-column: 1; grid-row: 1; }
+#viewers .vcap { height: 22px; line-height: 22px; margin-bottom: 5px; box-sizing: border-box; overflow: hidden; white-space: nowrap; display: flex; align-items: center; gap: 8px; flex: none; }
+#cmpCap button, #cmpCap select { height: 20px; line-height: 18px; box-sizing: border-box; }
+#cmpRefMsg { text-align: center; font-size: 14px; line-height: 1.7; color: var(--text); opacity: .85; padding: 0 20px; }
+#cmpRefMsg[hidden] { display: none; }

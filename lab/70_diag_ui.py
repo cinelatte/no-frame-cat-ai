@@ -44,6 +44,7 @@ with sync_playwright() as p:
     check("비교 중 표시", "비교 중" in page.locator("#insBody [data-dcmp]").inner_text())
     page.locator("#cmpCap [data-ear='cmp']").click(); page.wait_for_timeout(300)
     check("수정 예시 소리로", page.evaluate("__nfcState.v.cmp.ear") == "cmp")
+    check("진단 제안: 왼쪽 지금 편집, 오른쪽 제안 적용", page.evaluate("document.getElementById('vbox').getBoundingClientRect().right <= document.getElementById('vbox2').getBoundingClientRect().left + 1"))
     page.screenshot(path=f"{OUT}/3_compare.png")
     end0 = page.evaluate("__nfcState.v.end")
     page.locator("#insBody [data-dfix]").click(); page.wait_for_timeout(600)
