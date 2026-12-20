@@ -123,7 +123,7 @@ def usage(root):
 
 def proxy_path(root, media):
     return os.path.join(root, "proxy", cache_key("proxy", media.sig, PROXY_H, PROXY_VER,
-                                                 "conform" if needs_conform(media) else "") + ".mp4")
+                                                 "conform2" if needs_conform(media) else "") + ".mp4")   # conform2: 원본 색 행렬로 쌈 (중간본 34)
 
 
 def needs_proxy(media):

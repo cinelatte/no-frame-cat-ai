@@ -19,7 +19,7 @@ from .flowutil import flow, gray_norm
 SIGMA = 1.2            # 세부 질감을 가르는 흐림 정도 (1080p 기준)
 SHARP_FADE = 2.0       # 원래 선명도로 돌아가는 시간(초)
 MIN_DIFF = 0.06        # 선명도 차이가 6% 안쪽이면 손대지 않음
-MAX_SHARPEN = 1.0      # 언샤프 강도 상한
+MAX_SHARPEN = 1.6      # 언샤프 강도 상한 (초점 맞은 곳 기준으로 재면서 1.0 → 1.6, 중간본 34)
 MAX_SOFTEN = 0.6       # 부드럽게 하는 강도 상한
 GHOST_PX = 4.0         # 같은 순간의 앞·뒤 영상 모양 차이(화면 폭 1920 기준 픽셀)가 이보다 크면 모핑 추천
                        # — 디졸브는 두 영상을 반투명하게 겹치므로, 모양이 어긋나 있으면 인물이 두 겹으로 비친다
@@ -43,16 +43,49 @@ def energy(frames):
     return float(np.mean([np.std(_hf(f)) for f in frames]))
 
 
+def focus_mask(frame):
+    """선명도를 잴 곳 (원래 크기 참/거짓): 초점이 가장 잘 맞은 곳(잔결 상위 15%, 가장자리 10% 뺌) — 대개 인물(얼굴·모자·옷).
+    화면 전체로 재면 넓은 배경에 묻혀, 인물만 흐려진 컷(장면 10 컷1 → 2-1: 얼굴 잔결 22 → 6)을 '차이 없음'으로 본다.
+    (피부색으로 얼굴을 찾으면 갈색 옷도 피부로 잡혀 쓰지 않는다)"""
+    H, W = frame.shape[:2]
+    s = cv2.resize(frame, (480, 270), interpolation=cv2.INTER_AREA)
+    g = cv2.cvtColor(s, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    d = cv2.GaussianBlur(np.abs(g - cv2.GaussianBlur(g, (0, 0), 1.0)), (0, 0), 6)
+    m = (d >= np.percentile(d, 85)).astype(np.uint8)
+    m[:27], m[-27:], m[:, :48], m[:, -48:] = 0, 0, 0, 0
+    return cv2.resize(m, (W, H), interpolation=cv2.INTER_NEAREST) > 0
+
+
+def _hf_all(f):
+    g = cv2.cvtColor(f, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    return g - cv2.GaussianBlur(g, (0, 0), _sigma(f))
+
+
+def region_energy(frames, mask):
+    vals = [float(np.std(_hf_all(f)[mask])) for f in frames]
+    return float(np.mean(vals)) if vals else 0.0
+
+
 def sharp_amount(a_frames, b_frames):
-    """뒤 영상에 줄 선명도 보정량. 양수: 선명하게(언샤프 강도), 음수: 부드럽게, 0: 그대로."""
-    ea, eb = energy(a_frames), energy(b_frames)
+    """뒤 영상에 줄 선명도 보정량. 양수: 선명하게(언샤프 강도), 음수: 부드럽게, 0: 그대로.
+    잴 곳은 앞 영상의 얼굴 둘레 또는 초점 맞은 곳(focus_mask). 강도는 실제로 걸어 보며 앞 영상과 같아지는 값을 찾는다."""
+    mask = focus_mask(a_frames[-1])
+    if int(mask.sum()) < 2000:
+        mask = np.ones(a_frames[-1].shape[:2], bool)
+    ea, eb = region_energy(a_frames, mask), region_energy(b_frames, mask)
     if eb <= 1e-6:
         return 0.0, ea, eb
     r = ea / eb
     if abs(r - 1) < MIN_DIFF:
         return 0.0, ea, eb
-    amt = min(r - 1, MAX_SHARPEN) if r > 1 else -min(1 - r, MAX_SOFTEN)
-    return float(amt), ea, eb
+    probe = b_frames[0]
+    steps = np.arange(0.1, MAX_SHARPEN + 1e-6, 0.1) if r > 1 else -np.arange(0.1, MAX_SOFTEN + 1e-6, 0.1)
+    best = (abs(eb - ea), 0.0)
+    for amt in steps:
+        e = float(np.std(_hf_all(apply_sharp(probe, float(amt)))[mask]))
+        if abs(e - ea) < best[0]:
+            best = (abs(e - ea), float(amt))
+    return round(best[1], 2), ea, eb
 
 
 def apply_sharp(frame, amt):
@@ -62,6 +95,30 @@ def apply_sharp(frame, amt):
     f = frame.astype(np.float32)
     blur = cv2.GaussianBlur(f, (0, 0), _sigma(frame))
     return np.clip(f + amt * (f - blur), 0, 255).astype(np.uint8)
+
+
+L_MIN, L_MAX = 0.8, 6.0       # 인물 밝기 차이(8비트 L)가 이 안일 때만 맞춤 (색감 맞춤 뒤 남은 차이 — 크면 다른 것을 재고 있는 것)
+
+
+def shift_l(frame, dl):
+    """밝기(Lab L)만 dl 만큼 (8비트 단위) 옮긴다."""
+    if abs(dl) < 0.05:
+        return frame
+    lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
+    L = lab[..., 0].astype(np.float32) + float(dl)
+    lab[..., 0] = np.clip(L + 0.5, 0, 255).astype(np.uint8)
+    return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+
+
+def focus_l_shift(fa, fb):
+    """앞 영상 fa 와 (색·위치를 맞춘) 뒤 영상 fb 의 인물(초점 맞은 곳) 밝기 차이 → 뒤 영상에 더할 L. 작거나 너무 크면 0."""
+    m = focus_mask(fa)
+    if int(m.sum()) < 2000:
+        return 0.0
+    la = float(cv2.cvtColor(fa, cv2.COLOR_BGR2LAB)[..., 0][m].mean())
+    lb = float(cv2.cvtColor(fb, cv2.COLOR_BGR2LAB)[..., 0][m].mean())
+    d = la - lb
+    return round(d, 2) if L_MIN <= abs(d) <= L_MAX else 0.0
 
 
 def fade_weight(k, fps):

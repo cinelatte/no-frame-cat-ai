@@ -218,7 +218,7 @@ class Export:
         def media_file(m):
             if prep.needs_conform(m):                     # 24fps로 정리한 사본도 내보내기 화질로
                 if m.id not in conf:
-                    out = os.path.join(root, "export", resolve.cache_key("confx", m.sig) + ".mp4")
+                    out = os.path.join(root, "export", resolve.cache_key("confx", m.sig, resolve.PIECE_COLOR) + ".mp4")
                     os.makedirs(os.path.dirname(out), exist_ok=True)
                     if not os.path.exists(out):
                         from . import seamwork
@@ -290,9 +290,13 @@ class Export:
         rate = f"{fr[0]}/{fr[1]}"
         total = round((rng[1] - rng[0]) / F)
         vf = ["-vf", "scale=3840:2160:flags=lanczos"] if opts.get("size") == "4k" else []
+        from nfc import io as nio
+        from . import seamwork
+        vids = [m for m in p.media if m.kind == "video" and os.path.exists(m.path)]
+        tags = nio.color_tags(seamwork.color_of(vids[0].path)) if vids else []   # 원본의 색 정보 태그를 결과에도
         enc = subprocess.Popen([ff, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{W}x{H}", "-r", rate,
                                 "-i", "-", "-i", wav, "-map", "0:v", "-map", "1:a", *vf, "-c:v", "libx264", "-preset", "medium",
-                                "-crf", FINAL_CRF, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "320k",
+                                "-crf", FINAL_CRF, "-pix_fmt", "yuv420p", *tags, "-c:a", "aac", "-b:a", "320k",
                                 "-frames:v", str(total), "-movflags", "+faststart", path + ".part.mp4"],
                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **NOWIN)
         self._procs = [enc]

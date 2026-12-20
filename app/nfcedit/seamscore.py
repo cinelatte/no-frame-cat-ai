@@ -136,14 +136,17 @@ def score(frames, z0, z1, base_pad=8):
     acc_out = [acc[i - 2] for i in range(2, n) if i not in inside and i - 1 not in inside] or acc
     ba = _thr(acc_out)
     sharp = np.array([f["sharp"] for f in fs])
+    # 인물(초점 맞은 곳)만 따로 (중간본 34): 디졸브로 얼굴만 살짝 겹쳐 흐려지는 것은 화면 전체 선명도에 묻힌다
+    fm = focus_small(frames[max(0, min(n - 1, z0 - 1))])
+    sharp_f = np.array([float(cv2.Laplacian(g, cv2.CV_32F)[fm].var()) for g in frames]) if fm is not None else None
 
-    def valley(i):
-        lo, hi = sharp[max(0, i - VALLEY):i], sharp[i + 1:i + 1 + VALLEY]
+    def valley(i, arr=sharp):
+        lo, hi = arr[max(0, i - VALLEY):i], arr[i + 1:i + 1 + VALLEY]
         if not len(lo) or not len(hi):
             return 0.0
         ref = min(lo.max(), hi.max())
-        return max(0.0, 1.0 - sharp[i] / max(ref, 1e-6))
-    vd = {i: valley(i) for i in range(n)}
+        return max(0.0, 1.0 - arr[i] / max(ref, 1e-6))
+    vd = {i: max(valley(i), valley(i, sharp_f) if sharp_f is not None else 0.0) for i in range(n)}
     v_out = [vd[i] for i in range(n) if i not in inside] or list(vd.values())
     v_thr = max(0.12, float(np.percentile(v_out, 90)) + 0.05)
     mv = max(br["move"][0], 0.5)
@@ -166,6 +169,16 @@ def score(frames, z0, z1, base_pad=8):
     total = sum(WEIGHTS[k] * pen[k] for k in pen)
     return {"total": round(total, 3), **{k: round(v, 3) for k, v in pen.items()},
             "worst": {k: v[1] for k, v in worst.items() if v[1] >= 0}}
+
+
+def focus_small(g):
+    """작은 회색 그림에서 초점이 가장 잘 맞은 곳 (상위 15%, 가장자리 10% 뺌). 너무 작으면 None."""
+    x = g.astype(np.float32)
+    d = cv2.GaussianBlur(np.abs(x - cv2.GaussianBlur(x, (0, 0), 1.0)), (0, 0), 6)
+    m = d >= np.percentile(d, 85)
+    h, w = m.shape
+    m[:h // 10], m[h - h // 10:], m[:, :w // 10], m[:, w - w // 10:] = False, False, False, False
+    return m if int(m.sum()) >= 400 else None
 
 
 REASONS = {"pop": "툭 튐", "wobble": "물컹함", "jerk": "움직임 끊김", "blur": "겹쳐 흐려짐", "tone": "밝기 튐"}

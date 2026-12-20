@@ -1498,3 +1498,46 @@ class SeamLookTest(unittest.TestCase):
         edge = img.copy(); edge[0] = 0
         w = follow.warp(edge, M0)
         self.assertGreater(int(w[:2].min()), 0)                         # 맨 가장자리 어두운 줄이 선으로 안 보이게
+
+
+class SeamManualPortTest(unittest.TestCase):
+    """중간본 34: 손으로 한 장면 10 작업을 NFC 공통 보정으로 — 색 행렬, 인물 선명도·밝기, 정지 그대로여도 따라가기 겹치기."""
+
+    def test_color_matrix_args(self):
+        from nfc import io
+        c = {"color_space": "bt709", "color_range": "tv", "color_primaries": "bt709", "color_transfer": "bt709"}
+        self.assertIn("out_color_matrix=bt709", io.out_matrix(c))
+        self.assertIn("in_color_matrix=bt709", io.in_matrix(c))
+        self.assertEqual(io.out_matrix(None), "")
+        self.assertEqual(io.out_matrix({"color_space": "unknown"}), "")
+        self.assertIn("-colorspace", io.color_tags(c))
+        self.assertEqual(io.color_tags({"color_space": None}), [])
+
+    def test_focus_sharpness_finds_soft_subject(self):
+        import cv2
+        import numpy as np
+        from nfc import texture
+        rng = np.random.default_rng(3)
+        bg = cv2.GaussianBlur(rng.integers(60, 120, (1080, 1920, 3)).astype(np.uint8), (0, 0), 8)   # 흐린 넓은 배경
+        a = bg.copy()
+        subj = rng.integers(0, 255, (400, 300, 3)).astype(np.uint8)
+        a[300:700, 800:1100] = subj                                              # 또렷한 인물
+        b = bg.copy()
+        b[300:700, 800:1100] = cv2.GaussianBlur(subj, (0, 0), 1.2)               # 인물만 흐려진 뒤 컷
+        amt, ea, eb = texture.sharp_amount([a], [b])
+        self.assertGreater(amt, 0.5)                                             # 화면 전체로 재면 배경에 묻힘
+        m = texture.focus_mask(a)
+        self.assertGreater(m[300:700, 800:1100].mean(), 0.5)
+        self.assertLess(m[:, :600].mean(), 0.1)
+        dl = texture.focus_l_shift(a, cv2.add(b, (6, 6, 6, 0)))
+        self.assertLess(dl, -0.8)                                               # 뒤 인물이 밝으면 낮춤
+        self.assertEqual(texture.focus_l_shift(a, a), 0.0)
+
+    def test_keep_still_allows_follow_overlap_only(self):
+        from nfcedit import seamwork as sw
+        base = {"kind": "overlap", "a": 130, "b": 12, "lmax": 24, "lmax_sec": 1.0, "grade": "멈춘 구간"}
+        cut = {"kind": "cut", "a": 140, "b": 0, "cut_a_sec": 0.2, "cut_b_sec": 0.04, "grade": "잘 맞음"}
+        r = {"cands": [dict(base), cut], "keep_still": True}
+        self.assertNotIn("overlap", [v["key"] for v in sw.variants(r)])
+        r = {"cands": [dict(base, follow="b"), cut], "keep_still": True}
+        self.assertIn("overlap", [v["key"] for v in sw.variants(r)])

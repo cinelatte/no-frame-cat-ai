@@ -142,6 +142,7 @@ class SeamJob:
         self.a0, self.b0 = frames(a_rng[0]), frames(b_rng[0])
         self.a_fx = a_fx            # 앞 클립에 이미 걸린 효과 (앞 컷 연결의 색감 맞춤 등): f(frame, 소재 번호)
         self.A, self.B = self.job.sources
+        self.color = color_of(a_path)   # 처리 조각을 쌀 때 원본과 같은 색 행렬로 (조각 경계에서 밝기가 튀지 않게)
         self.media_n = (_media_frames(a_path, self.job.retimed[0].n), _media_frames(b_path, self.job.retimed[1].n))
         self.fit = None             # 뒤 클립 전체 고정 보정 (seamfit.estimate 결과), 없으면 None
         self.base_opts = {}         # 컷 체크리스트에서 고른 것 (예: 색 맞춤 안 함 → {"color": False}), 모든 방법에 먼저 건다
@@ -178,7 +179,7 @@ class SeamJob:
     # ── 1. 후보 ──
     def analyze(self, cancel=None):
         cands = self.job.analyze(cancel=cancel)[0]
-        keep = ("kind", "a", "b", "score", "grade", "cut_a_sec", "cut_b_sec", "lmax", "lmax_sec", "color_ok")
+        keep = ("kind", "a", "b", "score", "grade", "cut_a_sec", "cut_b_sec", "lmax", "lmax_sec", "color_ok", "follow")
         self.result = {"cands": [_clean({k: c[k] for k in keep if k in c}) for c in cands],
                        "kind": _clean(self.job.kinds[0]), "n": [self.A.n, self.B.n]}
         self._raw = cands
@@ -495,7 +496,17 @@ def view_size(W, H, max_h=1080):
     return int(W) // 2 * 2, int(H) // 2 * 2
 
 
-def _encoder(out, w, h, n, audio_src=None):
+def color_of(path):
+    """원본 영상의 색 정보 태그 (못 읽으면 None = 예전처럼 기본값으로 쌈)."""
+    try:
+        from nfc import io as nio
+        return nio.probe(path, count=False).get("color")
+    except Exception:      # noqa: BLE001
+        return None
+
+
+def _encoder(out, w, h, n, audio_src=None, color=None):
+    from nfc import io as nio
     from nfcedit import quality
     from nfcedit.media import tools
     from nfcedit.prep import NOWIN
@@ -504,19 +515,20 @@ def _encoder(out, w, h, n, audio_src=None):
     cmd = [ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}", "-r", str(FPS),
            "-i", "-"] + (["-i", audio_src, "-map", "0:v", "-map", "1:a:0?"] if audio_src else
                          ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v", "-map", "1:a"]) + [
-           "-vf", "scale=flags=bicubic+accurate_rnd+full_chroma_int:sws_dither=none,format=yuv420p",
+           "-vf", f"scale=flags=bicubic+accurate_rnd+full_chroma_int:sws_dither=none{nio.out_matrix(color)},format=yuv420p",
+           *nio.color_tags(color),
            "-frames:v", str(n), "-t", f"{n / FPS:.6f}", "-c:v", "libx264", *quality.enc("veryfast", 18),
            "-g", "6", "-keyint_min", "6", "-sc_threshold", "0", "-pix_fmt", "yuv420p",
            "-c:a", "aac", "-b:a", "160k" if audio_src else "32k", "-movflags", "+faststart", out + ".part.mp4"]
     return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **NOWIN)
 
 
-def _write_all(out, size, n, gen, ctx=None, audio_src=None):
+def _write_all(out, size, n, gen, ctx=None, audio_src=None, color=None):
     import cv2
     if os.path.exists(out):
         return out
     w, h = size
-    p = _encoder(out, w, h, n, audio_src)
+    p = _encoder(out, w, h, n, audio_src, color)
     try:
         for i, f in enumerate(gen):
             if ctx is not None:
@@ -545,7 +557,7 @@ def render_zone(out, sj, dec, method="opencv", ctx=None):
     n = len(dec["a_pos"]) + len(dec["b_pos"])
     if n == 0:
         raise RuntimeError("처리할 구간이 없습니다")
-    return _write_all(out, view_size(sj.A.W, sj.A.H), n, sj.zone_frames(dec, method), ctx)
+    return _write_all(out, view_size(sj.A.W, sj.A.H), n, sj.zone_frames(dec, method), ctx, color=sj.color)
 
 
 def render_fx(out, path, fn, ctx=None):
@@ -573,7 +585,7 @@ def render_fx(out, path, fn, ctx=None):
                 yield from ex.map(one, items)
     import cv2
     try:
-        return _write_all(out, size, src.n, gen(), ctx)
+        return _write_all(out, size, src.n, gen(), ctx, color=color_of(path))
     finally:
         if hasattr(src, "close"):
             src.close()
@@ -587,7 +599,7 @@ def render_conform(out, path, ctx=None):
     src.method = "opencv"
     try:
         return _write_all(out, view_size(src.W, src.H), src.n, (src.get(f) for f in range(src.n)), ctx,
-                          audio_src=path)
+                          audio_src=path, color=color_of(path))
     finally:
         if hasattr(src, "close"):
             src.close()
@@ -732,8 +744,9 @@ def variants(result, top=2):
             out.append({"key": "cut", "pick": i, "opts": {"morph": False}, "rank": 2,
                         "label": "바로 붙이기 · 이어진 시점", "where": f"앞 끝 {c['cut_a_sec']}초·뒤 앞 {c['cut_b_sec']}초 자름"})
     for i, c in enumerate(cands):
-        if c["kind"] == "overlap" and result.get("keep_still"):
+        if c["kind"] == "overlap" and result.get("keep_still") and not c.get("follow"):
             continue                     # 컷 체크리스트에서 정지 구간을 '그대로'로 골랐으면 멈춘 부분을 겹쳐 줄이지 않는다
+            # (카메라 따라가기 겹치기는 멈춘 쪽 장면을 한 장도 빼지 않고 다 보여 주고, 움직이는 쪽 끝만 겹치므로 그대로 시험 — 중간본 34)
         if c["kind"] == "overlap":
             out.append({"key": "overlap", "pick": i, "opts": {}, "rank": 0, "label": VARIANT_NAMES["overlap"],
                         "where": f"{c.get('lmax_sec', 0)}초 겹침"})

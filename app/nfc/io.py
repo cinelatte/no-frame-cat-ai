@@ -150,10 +150,11 @@ class FrameSource:
         if start >= self.SEEK_MIN and i.get("cfr") and i["fps"] == self.fps:
             # 시간으로 찾아가기: 바로 앞 키프레임부터 풀고, 원래 시각(copyts)이 start번 프레임 시각 이상인 것부터 받는다
             thr = i.get("start", 0.0) + (start - 0.5) / float(self.fps)
-            vf = ",".join(self._base + [f"select=gte(t\\,{thr:.6f})", f"scale=flags={SWS_IN}", "format=bgr24"])
+            vf = ",".join(self._base + [f"select=gte(t\\,{thr:.6f})", f"scale=flags={SWS_IN}{in_matrix(i.get('color'))}", "format=bgr24"])
             pre = ["-ss", f"{max(0.0, thr - 1.5):.6f}", "-copyts"]
         else:
-            vf = ",".join(self._base + [f"select=gte(n\\,{start})", f"scale=flags={SWS_IN}", "format=bgr24"])
+            vf = ",".join(self._base + [f"select=gte(n\\,{start})", f"scale=flags={SWS_IN}{in_matrix(i.get('color'))}",
+                                        "format=bgr24"])
             pre = []
         self._proc = subprocess.Popen(
             [FFMPEG, "-v", "error"] + pre + ["-i", self.path, "-vf", vf, "-fps_mode", "passthrough",
@@ -214,6 +215,40 @@ def read_frames(path, start, count, size=None):
     return np.frombuffer(raw, np.uint8).reshape(-1, h, w, 3)
 
 
+# 색 행렬 (중간본 34): 원본을 읽을 때는 원본 태그의 행렬(bt709 등)로 풀리는데, 만든 조각을 쓸 때 기본값(bt601)으로 다시 싸면
+# 원본 그대로 지나가는 구간과 처리한 조각의 밝기·색이 달라져 조각 경계에서 툭 바뀐다(얼굴 L +1.8). 원본 태그와 같은 행렬로 싸고 태그도 붙인다.
+_MATRIX = {"bt709": "bt709", "smpte170m": "bt601", "bt470bg": "bt601", "bt2020nc": "bt2020", "bt2020c": "bt2020"}
+
+
+def out_matrix(color):
+    """BGR → YUV 로 쌀 때 scale 필터에 붙일 행렬·범위 (원본 태그를 모르면 빈 글자 = 예전처럼 기본값)."""
+    m = _MATRIX.get((color or {}).get("color_space") or "")
+    if not m:
+        return ""
+    rng = "pc" if (color or {}).get("color_range") == "pc" else "tv"
+    return f":out_color_matrix={m}:out_range={rng}"
+
+
+def in_matrix(color):
+    """YUV → BGR 로 풀 때의 행렬·범위 (쌀 때와 똑같이 — ffmpeg 판마다 태그를 따르는지 달라도 같은 값이 나오게)."""
+    m = _MATRIX.get((color or {}).get("color_space") or "")
+    if not m:
+        return ""
+    rng = "pc" if (color or {}).get("color_range") == "pc" else "tv"
+    return f":in_color_matrix={m}:in_range={rng}"
+
+
+def color_tags(color):
+    """원본의 색 정보 태그를 그대로 붙이는 인코딩 인자 (값이 있는 것만)."""
+    tag = {"color_primaries": "-color_primaries", "color_transfer": "-color_trc",
+           "color_space": "-colorspace", "color_range": "-color_range"}
+    out = []
+    for k, v in (color or {}).items():
+        if v and k in tag:
+            out += [tag[k], v]
+    return out
+
+
 def quality_args(ref_bitrate, color=None):
     """원본보다 약간 높은 화질로 저장하는 인코딩 설정.
 
@@ -222,11 +257,7 @@ def quality_args(ref_bitrate, color=None):
     args = ["-c:v", "libx264", "-preset", "medium", "-crf", "16", "-pix_fmt", "yuv420p"]
     if ref_bitrate:
         args += ["-maxrate", str(int(ref_bitrate * 2)), "-bufsize", str(int(ref_bitrate * 4))]
-    tag = {"color_primaries": "-color_primaries", "color_transfer": "-color_trc",
-           "color_space": "-colorspace", "color_range": "-color_range"}
-    for k, v in (color or {}).items():
-        args += [tag[k], v]
-    return args
+    return args + color_tags(color)
 
 
 class Writer:
@@ -237,7 +268,7 @@ class Writer:
         self.p = subprocess.Popen(
             [FFMPEG, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
              "-s", f"{w}x{h}", "-r", f"{fps.numerator}/{fps.denominator}", "-i", "-",
-             "-vf", f"scale=flags={SWS_OUT}:sws_dither=none,format=yuv420p"]
+             "-vf", f"scale=flags={SWS_OUT}:sws_dither=none{out_matrix(color)},format=yuv420p"]
             + quality_args(ref_bitrate, color) + [path],
             stdin=subprocess.PIPE, creationflags=_flags())
         self.count = 0

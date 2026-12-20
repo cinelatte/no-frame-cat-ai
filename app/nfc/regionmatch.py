@@ -112,13 +112,16 @@ def sharp_stats(frames):
 
 def sharp_gain(r, t):
     """기준 컷 r → 맞출 컷 t (sharp_stats): {"by", "ref", "tgt", "gain"} — RegionMatch와 같은 기준."""
+    rd, td = r.get("focus"), t.get("focus")
+    foc = {"by": "초점 맞은 곳", "ref": round(rd or 0, 3), "tgt": round(td or 0, 3),
+           "gain": round(min(FOCUS_MAX, 0.5 * _gain(rd, td)), 2)}
     if r.get("det") and t.get("det"):
         sz = t["size"]
         ref_d = r["det"] * (min(1.0, (r["size"] or sz or 1) / (sz or 1)) ** 0.5 if sz else 1.0)
-        return {"by": "얼굴", "ref": round(r["det"], 3), "tgt": round(t["det"], 3), "gain": round(_gain(ref_d, t["det"]), 2)}
-    rd, td = r.get("focus"), t.get("focus")
-    return {"by": "초점 맞은 곳", "ref": round(rd or 0, 3), "tgt": round(td or 0, 3),
-            "gain": round(min(FOCUS_MAX, 0.5 * _gain(rd, td)), 2)}
+        face = {"by": "얼굴", "ref": round(r["det"], 3), "tgt": round(t["det"], 3), "gain": round(_gain(ref_d, t["det"]), 2)}
+        # 피부색으로 찾은 '얼굴'이 실제로는 갈색 옷·얼음일 때가 있다 (장면 10 컷2-2: 얼굴 0.0) — 얼굴로 차이가 없으면 초점 맞은 곳으로
+        return face if face["gain"] > 0 or foc["gain"] <= 0 else foc
+    return foc
 
 
 def measure_sharp(ref, tgt):
@@ -195,14 +198,15 @@ class RegionMatch:
                 ref_d = rs["det"] * (min(1.0, (rs["size"] or sz or 1) / (sz or 1)) ** 0.5 if sz else 1.0)
                 self.gains.append(_gain(ref_d, d))
             self.sharp_info = {"by": "얼굴", "ref": round(rs["det"], 3), "tgt": round(float(np.mean([d for d in tdet if d])), 3)}
-        else:
+        if not self.gains or max(self.gains) <= 0:   # 얼굴로 차이가 없으면(피부색으로 잡힌 옷·얼음일 수 있음) 초점 맞은 곳으로 (sharp_gain과 같게)
             rd, td = _focus_detail(ref[::3]), _focus_detail(tgt_all[::3])
             # 얼굴이 없으면 '초점 맞은 곳'의 잔결은 찍힌 내용(하늘·바위 등)에 따라 크게 달라 숏 차이를 그대로 믿기 어렵다
             # → 반만, 최대 0.4 (약 1.4배)
             g = min(FOCUS_MAX, 0.5 * _gain(rd, td))
-            self.times = self.times or [0.0]
-            self.gains = [g] * len(self.times)
-            self.sharp_info = {"by": "초점 맞은 곳", "ref": round(rd or 0, 3), "tgt": round(td or 0, 3)}
+            if g > 0 or not self.gains:
+                self.times = self.times or [0.0]
+                self.gains = [g] * len(self.times)
+                self.sharp_info = {"by": "초점 맞은 곳", "ref": round(rd or 0, 3), "tgt": round(td or 0, 3)}
         self.sharp_info["gain"] = round(float(np.mean(self.gains)) if self.gains else 0.0, 2)
         # 색 차이 (영역 평균 ΔE, 영역 비율로 무게) — 맞추기 전·후
         after = _region_means([self.apply(f, i, 1.0, 0.0) for f, i in zip(tgt_all[::3], tidx[::3])])[0]

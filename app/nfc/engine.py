@@ -269,6 +269,12 @@ class Job:
             amt, ea, eb = texture.sharp_amount(a_fr, b_fr)
             p.sharp = amt
             p.info["sharp"] = {"amount": round(amt, 3), "a": round(ea, 2), "b": round(eb, 2)}
+        if o.get("sharp", True):     # 인물 밝기 맞춤 (중간본 34: 손으로 한 장면 10 컷1→2-1 방식) — 선명도 맞춤과 같은 길이로 서서히
+            fb1 = p.correct_b(get_b(p.b + 1), p.b + 1)
+            dl = texture.focus_l_shift(get_a(p.a), fb1)
+            if dl:
+                p.lshift = dl
+                p.info["lshift"] = dl
         if o["morph"]:
             fa, fb = get_a(p.a), p.correct_b(get_b(p.b + 1), p.b + 1)
             shape = texture.shape_diff(fa, fb)
@@ -316,6 +322,19 @@ class Job:
             if Ms:
                 p.follow = {"side": side, "M": Ms}
                 p.info["follow"] = {"side": side, "frames": len(Ms)}
+                # 카메라를 이미 맞췄으니 섞기는 디졸브로 (중간본 34: 모핑은 흐름으로 또 끌어 가운데가 흐려지고
+                # 화면 가장자리 줄을 안쪽으로 끌어들였다 — 손으로 한 장면 10 컷2-1→2-2는 따라가기 + 디졸브)
+                p.blend = "dissolve"
+                p.info["blend"] = "dissolve"
+                # 질감 지키기: 서로 다른 잔결(안개·얼음 무늬)을 반씩 섞으면 가운데에서 잔결이 줄어 흐려 보인다 → 섞은 만큼 되살린다
+                fa0, fb1 = get_a(p.a + d0), get_b(p.b + d1)
+                m = texture.focus_mask(fa0)
+                if int(m.sum()) < 2000:
+                    m = None
+                ea = texture.region_energy([fa0], m) if m is not None else texture.energy([fa0])
+                eb = texture.region_energy([fb1], m) if m is not None else texture.energy([fb1])
+                if ea > 1e-6 and eb > 1e-6:
+                    p.info["texkeep"] = {"a": round(ea, 3), "b": round(eb, 3)}
         fa, fb = get_a(p.a + d0), get_b(p.b + d1)
         sa, sb = follow.soft_sigma(fa, fb), follow.soft_sigma(fb, fa)
         if sa or sb:
@@ -392,7 +411,21 @@ class Job:
     @staticmethod
     def _blend(p, fa, fb, mix):
         if p.blend == "dissolve":
-            return cv2.addWeighted(fa, 1.0 - mix, fb, mix, 0)
+            out = cv2.addWeighted(fa, 1.0 - mix, fb, mix, 0)
+            tk = p.info.get("texkeep") if p.info else None
+            if tk:
+                ea, eb = tk["a"], tk["b"]
+                if p.soft:                     # 또렷한 쪽은 넘어가는 만큼 흐리게 하므로 그만큼 잔결이 줄어 있다
+                    if p.soft["side"] == "a":
+                        ea = ea + (eb - ea) * mix
+                    else:
+                        eb = eb + (ea - eb) * (1 - mix)
+                mixed = ((1 - mix) ** 2 * ea * ea + mix * mix * eb * eb) ** 0.5
+                want = (1 - mix) * ea + mix * eb
+                amt = min(0.6, max(0.0, want / max(mixed, 1e-6) - 1.0))
+                if amt > 0.02:
+                    out = texture.apply_sharp(out, amt)
+            return out
         return morph.between(fa, fb, mix, p.method)
 
     def _set_method(self, method):
