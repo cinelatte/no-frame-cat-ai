@@ -200,7 +200,9 @@ function colorFxHtml(c) {
     const inf = cm.p.info || {}, shp = inf.sharp || null;
     const pct = v => Math.round((v ?? 1) * 100);
     const de = inf.de_before != null ? `${inf.de_before} → ${inf.de_after}` : "";
-    const sharpTxt = shp ? ((shp.gain || 0) > 0.05 ? `${shp.by} 잔결을 기준 컷만큼 (약 ${(1 + shp.gain).toFixed(1)}배)` : "기준 컷과 차이가 거의 없음") : "";
+    const sharpTxt = shp ? ((shp.gain || 0) > 0.05
+      ? `${shp.by === "얼굴" ? "얼굴" : "인물"}이 기준 컷보다 ${1 + shp.gain < 1.3 ? "조금 더" : 1 + shp.gain < 1.8 ? "꽤" : "많이"} 흐려 기준 컷만큼 또렷하게 (약 ${(1 + shp.gain).toFixed(1)}배)`
+      : "선명도 차이 거의 없음") : "";
     h += `<h4>${cm.id === "seammatch" ? "컷 체크리스트 색감·선명도 맞춤" : "색감만 맞추기"}</h4><div class="prop"><span class="k">기준</span><span class="v">${esc(cm.p.ref || "")}</span>
     ${inf.method ? `<span class="k">방식</span><span class="v">${esc(inf.method)}${de ? ` · 색 차이 ${de}` : ""}</span>` : ""}
     <span class="k">색감</span><span class="v"><input type="range" min="0" max="100" step="5" value="${pct(cm.p.strength)}" data-cmstr="${c.id}" style="width:120px"${inf.use === "none" ? " disabled" : ""}> <span id="cmv">${pct(cm.p.strength)}%</span></span>
@@ -301,7 +303,7 @@ function nfcInspector(body) {
     return `<button class="nfcm${on ? " on" : ""}" data-nfc="method" data-m="${m.key}" data-pick="${m.pick == null ? "" : m.pick}" data-vi="${m.vi ?? ""}">
       <span class="t">${i === 0 ? '<span class="rec">추천</span>' : `${i + 1}.`} ${esc(m.label || NFC_METHOD[m.key] || m.key)}${on ? " · 지금" : ""}<span class="sc">${m.pinned ? "서로 다른 숏" : m.score != null ? "점수 " + m.score.toFixed(2) : ""}</span></span>
       <span class="w">${esc(m.why)}</span></button>`;
-  }).join("") + `</div><div class="note">점수는 이어 본 화면에서 컷 연결이 바뀌는 부분의 툭 튐·물컹함·움직임 끊김·겹쳐 흐려짐·밝기 튐을, 그 영상의 평소 모습과 견준 값입니다 (낮을수록 매끄러움). 점수 차이가 작으면 화면을 덜 건드리는 바로 붙이기를 먼저 둡니다 (디졸브 +0.3, 모핑 +0.4로 견줌).</div>`;
+  }).join("") + `</div><div class="note">점수는 컷 연결 부분이 그 영상의 평소 모습보다 얼마나 어색한지입니다 (낮을수록 매끄러움). 화면이 갑자기 바뀜·모양이 흐물흐물 일그러짐·움직임이 멈칫하거나 빨라짐·두 화면이 겹쳐 흐려 보임·밝기가 갑자기 바뀜을 재고, 정도는 조금·눈에 띔·심함으로 보여 줍니다. 점수가 비슷하면 화면을 덜 건드리는 바로 붙이기를 먼저 둡니다.</div>`;
   if (skipped.length) h += `<div class="note">${d.skip_why === "override"
       ? `앱은 다른 숏으로 봤는데 컷 체크리스트에서 '이어짐'으로 고른 자리라, 섞는 방법(${esc(skipped.join(", "))})은 자동으로 쓰지 않았습니다.`
       : `바로 붙이기가 검사를 통과해 섞는 방법(${esc(skipped.join(", "))})은 시험하지 않았습니다 — 깔끔하게 자를 수 있으면 섞지 않습니다.`}</div>

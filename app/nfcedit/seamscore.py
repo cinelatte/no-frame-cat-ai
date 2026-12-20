@@ -181,15 +181,21 @@ def focus_small(g):
     return m if int(m.sum()) >= 400 else None
 
 
-REASONS = {"pop": "툭 튐", "wobble": "물컹함", "jerk": "움직임 끊김", "blur": "겹쳐 흐려짐", "tone": "밝기 튐"}
+REASONS = {"pop": "화면이 갑자기 바뀜", "wobble": "모양이 흐물흐물 일그러짐", "jerk": "움직임이 멈칫하거나 빨라짐",
+           "blur": "두 화면이 겹쳐 흐려 보임", "tone": "밝기가 갑자기 바뀜"}
+
+
+def level(v):
+    """벌점 크기 → 정도 (0.5 미만 조금 · 1.5 미만 눈에 띔 · 그 이상 심함)."""
+    return "조금" if v < 0.5 else "눈에 띔" if v < 1.5 else "심함"
 
 
 def describe(s):
-    """점수 → 사람이 읽는 짧은 말."""
+    """점수 → 사람이 읽는 짧은 말 (숫자는 괄호에 작게)."""
     bad = sorted(((s[k], k) for k in REASONS if s.get(k, 0) > 0.05), reverse=True)
     if not bad:
-        return "튀는 곳 없음"
-    return ", ".join(f"{REASONS[k]} {v:.1f}" for v, k in bad[:3])
+        return "매끄러움"
+    return ", ".join(f"{REASONS[k]} ({level(v)}, {v:.1f})" for v, k in bad[:3])
 
 
 CHECK_RATIO = 2.2        # 컷(처리 구간) 변화가 그 영상 평소 움직임의 이 배를 넘으면 '눈에 띄는 이음매'

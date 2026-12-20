@@ -26,7 +26,7 @@ with sync_playwright() as p:
     th = cl.locator("table.seamTable thead").inner_text()
     check("컷 체크리스트에 '선명도 맞춤' 칸", "선명도 맞춤" in th, th.replace("\n", " "))
     cell = cl.locator("table.seamTable tbody tr").first.inner_text()
-    check("잰 차이 표시 (얼굴 잔결 … 배)", "얼굴 잔결 약" in cell and "배 차이" in cell, cell.replace("\n", " ")[:200])
+    check("잰 차이 표시 (뒤 컷 얼굴이 … 흐림 (약 …배))", "흐림 (약" in cell and "배)" in cell, cell.replace("\n", " ")[:200])
     sh = cl.locator("input[data-i='0'][data-k='sharp']")
     check("차이가 크면 선명도 맞춤 기본 켬", sh.is_checked() and not sh.is_disabled())
     check("다른 숏: 색 맞춤 기본 끔", not cl.locator("input[data-i='0'][data-k='color']").is_checked())

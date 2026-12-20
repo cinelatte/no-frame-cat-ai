@@ -1488,7 +1488,10 @@ class Api:
                            f" (컷 연결 색 맞춤 {len(drop)}개를 대신함)" if drop else "")
             de = f" · 색 차이 {i.get('de_before')} → {i.get('de_after')}" if i.get("de_before") is not None else ""
             shp = i.get("sharp") or {}
-            sh = f" · 선명도 맞춤 {shp.get('by', '')} 잔결 {round(1 + (shp.get('gain') or 0), 1)}배" if (shp.get("gain") or 0) > 0.05 else " · 선명도는 차이가 거의 없어 그대로"
+            r = 1 + (shp.get("gain") or 0)
+            who = "얼굴" if shp.get("by") == "얼굴" else "인물"
+            sh = (f" · 선명도 맞춤: {who}이 기준 컷보다 {'조금 더' if r < 1.3 else '꽤' if r < 1.8 else '많이'} 흐려 또렷하게 (약 {r:.1f}배)"
+                  if r - 1 > 0.05 else " · 선명도는 차이가 거의 없어 그대로")
             self._notify({"type": "toast", "text": f"색감 맞춤 — 기준: {rname} ({i.get('method', '')}){de}{sh}  (Ctrl+Z로 되돌리기)"})
             self._changed_async()
         self._after[f"cm-{clip_id}"] = done

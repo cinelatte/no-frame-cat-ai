@@ -49,10 +49,17 @@ function stillCell(x, i, p) {
   }
   return out.join("") || `<span class="dim">없음</span>`;
 }
+// 선명도 차이를 말로 (숫자는 괄호에 작게): 1.3배 미만 조금 · 1.8배 미만 꽤 · 그 이상 많이
+function sharpWords(si, who) {
+  const g = (si && si.gain) || 0;
+  if (g < 0.05) return "선명도 차이 거의 없음";
+  const r = 1 + g, lv = r < 1.3 ? "조금 더" : r < 1.8 ? "꽤" : "많이";
+  return `${who} ${si.by === "얼굴" ? "얼굴" : "인물"}이 ${lv} 흐림 (약 ${r.toFixed(1)}배)`;
+}
 function sharpCell(x, i, on) {
   const si = x.sharp_info, g = si ? (si.gain || 0) : null;
   const none = g !== null && g < 0.05 && !on;
-  const txt = g === null ? "잰 값 없음" : g < 0.05 ? "차이 거의 없음" : `${si.by === "얼굴" ? "얼굴" : "초점 맞은 곳"} 잔결 약 ${(1 + g).toFixed(1)}배 차이`;
+  const txt = g === null ? "잰 값 없음" : sharpWords(si, "뒤 컷");
   return `<label><input type="checkbox" data-i="${i}" data-k="sharp"${on ? " checked" : ""}${x.busy || none ? " disabled" : ""}> 맞춤</label>
     <div class="dim">${esc(txt)}</div>`;
 }
@@ -96,7 +103,7 @@ function info() {                         // 누른 줄 하나만 쉽게 풀어�
   const p = pick(x), out = [`<b>${i + 1}번 · ${esc(x.names[0])} → ${esc(x.names[1])}</b>${x.why ? ": " + esc(x.why) : ""}`];
   out.push(p.kind === "cont" ? "이어짐: 이어지는 자리를 찾아 바로 붙입니다" + (p.color ? " (색 맞춤: 색도 이어지게)." : ".")
     : `${KIND_NAME[p.kind]}: 자르지 않고 그냥 붙입니다` + (p.color ? " (색 맞춤: 색감만 맞춤)." : "."));
-  if (p.sharp) out.push("선명도 맞춤: 뒤 영상의 잔결을 앞 영상만큼 살립니다" + (p.kind === "cont" ? " (처리 구간이 끝난 뒤 1초 동안 서서히)." : "."));
+  if (p.sharp) out.push("선명도 맞춤: 뒤 컷을 앞 컷만큼 또렷하게 맞춥니다" + (p.kind === "cont" ? " (처리 구간이 끝난 뒤 1초 동안 서서히)." : "."));
   if (x.still && (x.still.a || x.still.b)) out.push("정지 구간: '줄이기'면 멈춘 부분을 겹쳐 줄이고, '그대로'면 정지 화면을 남기고 이어지는 자리에서 바로 붙입니다.");
   const w = seamWarn(x, p.kind, p.color);
   if (w) out.push(`<span class="w">${esc(w)}</span>`);

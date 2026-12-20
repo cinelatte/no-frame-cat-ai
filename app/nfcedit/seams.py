@@ -802,10 +802,10 @@ class SeamDesk:
         why = ""
         if top and top.get("check"):
             ck = top["check"]
-            why = (f"가장 나은 방법({top['label']})도 컷 순간 화면이 한 장 사이에 툭 바뀝니다 (앞뒤의 {ck['spike']:.1f}배 · "
+            why = (f"가장 나은 방법({top['label']})도 컷 순간 화면이 한 장 사이에 갑자기 바뀝니다 (평소보다 약 {ck['spike']:.1f}배 · "
                    "그려진 얼굴·모양 차이가 커서 편집으로는 다 맞출 수 없습니다. 다시 생성하면 나아질 수 있습니다)"
                    if ck.get("spike", 0) > sc_spike() else
-                   f"가장 나은 방법({top['label']})도 컷 순간 화면 변화가 평소 움직임의 {ck['ratio']:.1f}배입니다")
+                   f"가장 나은 방법({top['label']})도 컷 순간 변화가 평소 움직임보다 큽니다 (약 {ck['ratio']:.1f}배)")
         reps = [v for v in (data.get("sync") or {}).values() if v.get("repeat")]
         if reps:
             r = reps[0]
@@ -904,9 +904,9 @@ class SeamDesk:
             if hard and v["key"] == "hardcut":
                 why = "서로 다른 숏이라 끊어 잇고 색감만 맞춥니다 (이어지는 화면이 아니므로 점수보다 앞에 둠)"
             if v.get("check") and not ok(v):
-                why += (f" · 한 장 사이에 툭 바뀜 (앞뒤의 {v['check']['spike']:.1f}배, 검사 통과 못 함)"
+                why += (f" · 컷 순간 화면이 한 장 사이에 갑자기 바뀜 (평소보다 약 {v['check']['spike']:.1f}배, 검사 통과 못 함)"
                         if v["check"].get("spike", 0) > sc.SPIKE_X else
-                        f" · 컷 변화 평소의 {v['check']['ratio']:.1f}배 (검사 통과 못 함)")
+                        f" · 컷 순간 변화가 평소 움직임보다 큼 (약 {v['check']['ratio']:.1f}배, 검사 통과 못 함)")
             out.append({"vi": i, "key": v["key"], "pick": v.get("pick"), "opts": v["opts"], "label": v["label"],
                         "score": v["score"]["total"], "desc": desc, "why": why, "best": r == 0,
                         "pinned": hard and v["key"] == "hardcut", "check": v.get("check"), "ok": ok(v)})
