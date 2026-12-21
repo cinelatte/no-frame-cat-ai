@@ -1015,7 +1015,7 @@ function renderInspector0() {
     <button class="small" data-act="logo">로고 선: ${(S.settings.logo || "red") === "red" ? "빨강" : "하양"}</button></div>
     <h4>Claude API</h4>
     <div class="prop"><span class="k">사용</span><span class="v">${S.settings.claude_on ? "켜짐" : "꺼짐"}</span></div>
-    <div class="row" style="display:flex;gap:6px"><button class="small" data-act="claude">Claude API 설정…</button></div>`;
+    <div class="row" style="display:flex;gap:6px"><button class="small primary" data-act="claude">Claude API 설정…</button></div>`;
 }
 
 // ── Claude API 설정 (중간본 39) — 키는 가려진 칸에서 바로 Windows 자격 증명 관리자로 ──
