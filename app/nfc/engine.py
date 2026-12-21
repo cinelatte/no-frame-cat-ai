@@ -289,8 +289,10 @@ class Job:
         p.fps = float(self.fps)
         if o.get("sharp", True):
             a_fr = [get_a(i) for i in range(max(0, p.a - 2), p.a + 1)]
-            b_fr = [p.correct_b(get_b(i), i) for i in range(p.b + 1, min(B.last, p.b + 3) + 1)]
-            amt, ea, eb = texture.sharp_amount(a_fr, b_fr)
+            # 뒤 영상은 컷 직후 여러 장으로 잰다 (중간본 38: 첫 장만 재면, 다음 장들이 원래 더 또렷한 컷(scene4→5)에서 앞 영상을 넘어섰다)
+            b_at = [i for i in (p.b + 1, p.b + 3, p.b + 5, p.b + 8) if i <= B.last]
+            b_fr = [p.correct_b(get_b(i), i) for i in b_at]
+            amt, ea, eb = texture.sharp_amount(a_fr, b_fr, [texture.fade_weight(i - p.b, float(self.fps)) for i in b_at])
             p.sharp = amt
             p.info["sharp"] = {"amount": round(amt, 3), "a": round(ea, 2), "b": round(eb, 2)}
         if o.get("sharp", True):     # 인물 밝기 맞춤 (중간본 34: 손으로 한 장면 10 컷1→2-1 방식) — 선명도 맞춤과 같은 길이로 서서히

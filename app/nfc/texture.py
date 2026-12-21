@@ -72,27 +72,39 @@ def lap_var(frame, mask):
     return float(cv2.Laplacian(g, cv2.CV_64F)[mask].var())
 
 
-def sharp_amount(a_frames, b_frames):
+def sharp_amount(a_frames, b_frames, weights=None):
     """뒤 영상에 줄 선명도 보정량. 양수: 선명하게(언샤프 강도), 음수: 부드럽게, 0: 그대로.
-    손으로 한 장면 10 컷1→2-1과 같게 (중간본 36): 잴 곳은 앞 영상의 초점 맞은 곳(focus_mask), 잔결은 라플라시안 분산,
-    강도는 SEAM_SIGMA 언샤프를 0.1씩 걸어 보며 앞 영상과 가장 같아지는 값."""
-    fa, fb = a_frames[-1], b_frames[0]
+    잴 곳은 앞 영상의 초점 맞은 곳(focus_mask), 잔결은 라플라시안 분산, 강도는 SEAM_SIGMA 언샤프를 0.1씩 걸어 보며 고른다.
+    뒤 영상은 여러 장(b_frames, 각 장에 실제로 걸릴 비율 weights)을 재서, 어느 장도 앞 영상을 넘지 않는 강도를 고른다
+    (장마다 앞 영상과 가장 같아지는 강도 중 0에 가장 가까운 값 — 중간본 38)."""
+    fa = a_frames[-1]
     mask = focus_mask(fa)
     if int(mask.sum()) < 2000:
         mask = np.ones(fa.shape[:2], bool)
-    ea, eb = lap_var(fa, mask), lap_var(fb, mask)
+    ea = lap_var(fa, mask)
+    weights = list(weights) if weights else [1.0] * len(b_frames)
+    ebs = [lap_var(f, mask) for f in b_frames]
+    eb = ebs[0] if ebs else 0.0
     if eb <= 1e-6:
         return 0.0, ea, eb
     r = ea / eb
     if abs(r - 1) < MIN_DIFF:
         return 0.0, ea, eb
-    steps = np.arange(0.1, MAX_SHARPEN + 1e-6, 0.1) if r > 1 else -np.arange(0.1, MAX_SOFTEN + 1e-6, 0.1)
-    best = (abs(eb - ea), 0.0)
-    for amt in steps:
-        e = lap_var(apply_sharp(fb, float(amt), SEAM_SIGMA), mask)
-        if abs(e - ea) < best[0]:
-            best = (abs(e - ea), float(amt))
-    return round(best[1], 2), ea, eb
+    sign = 1 if r > 1 else -1
+    steps = np.arange(0.1, (MAX_SHARPEN if sign > 0 else MAX_SOFTEN) + 1e-6, 0.1) * sign
+    picks = []
+    for f, w, e0 in zip(b_frames, weights, ebs):
+        if (e0 - ea) * sign >= 0:          # 이 장은 이미 앞 영상만큼(또는 넘게) — 더하면 넘친다
+            picks.append(0.0)
+            continue
+        best = (abs(e0 - ea), 0.0)
+        for amt in steps:
+            e = lap_var(apply_sharp(f, float(amt) * max(w, 1e-3), SEAM_SIGMA), mask)
+            if abs(e - ea) < best[0]:
+                best = (abs(e - ea), float(amt))
+        picks.append(best[1])
+    amt = min(picks, key=abs) if picks else 0.0
+    return round(amt, 2), ea, eb
 
 
 def apply_sharp(frame, amt, sigma=None):
