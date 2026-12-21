@@ -101,7 +101,7 @@ class Api:
         self._diag = DiagDesk(self)
         self._cmp = None                     # 비교 화면: {"mode": diag|ba|ref, …} — diag: 진단 제안 하나 적용 · ba: 처리 전 · ref: 기준 한 장
         self._refs = RefDesk(self)
-        self._claude_obj = None              # Claude API (쓸 때만 불러온다 — 꺼 두면 아무 영향 없음)
+        self._ai_objs = {}                   # AI API (Claude·ChatGPT) — 쓸 때만 불러온다 (꺼 두면 아무 영향 없음)
         self._cl_edits, self._cl_wait = {}, {}   # 컷 체크리스트: 고친 칸(창을 닫아도 남게) · 새 창이 열면서 고를 줄
         self._clwin = None                   # 컷 체크리스트 창 (main.py · 시험 서버가 넣어 준다): show() · hide() · is_open()
         self._cmpv = None                    # 비교 화면 재생 엔진 (켤 때 만든다)
@@ -166,76 +166,101 @@ class Api:
     def _public_settings(self):
         s = self._settings
         return {"theme": s["theme"], "fps": s["fps"], "compare": s["compare"], "logo": s.get("logo", "red"),
-                "claude_on": bool((s.get("claude") or {}).get("on")),
+                "claude_on": bool((s.get("claude") or {}).get("on")), "openai_on": bool((s.get("openai") or {}).get("on")),
+                "ai_use": self.ai_use(),
                 "cache_root": self._cache,
                 "recent": [r for r in s["recent"] if os.path.exists(r)][:8]}
 
-    # ── Claude API (중간본 39) ───────────────────────────────
-    def claude(self):
-        """Claude API 기반 (처음 부를 때 불러온다). 키는 Windows 자격 증명 관리자에만."""
-        if self._claude_obj is None:
-            from . import claude as cl
-            self._claude_obj = cl.Claude(self._data, self._settings.setdefault("claude", {}), self._save_settings,
+    # ── AI API: Claude · ChatGPT (중간본 39) ────────────────────
+    def ai(self, pv):
+        """API 하나 (처음 부를 때 불러온다). 키는 Windows 자격 증명 관리자에만."""
+        if pv not in ("claude", "openai"):
+            raise ValueError("알 수 없는 AI입니다")
+        if pv not in self._ai_objs:
+            from . import aiapi
+            self._ai_objs[pv] = aiapi.AI(pv, self._data, self._settings.setdefault(pv, {}), self._save_settings,
                                          lambda: self._cache, self._log)
-        return self._claude_obj
+        return self._ai_objs[pv]
 
-    def claude_ok(self):
-        """API 기능이 지금 보낼 수 있는지 (꺼져 있으면 모듈도 불러오지 않는다)."""
-        if not (self._settings.get("claude") or {}).get("on"):
-            return False
-        return self.claude().ready() is None
+    def ai_use(self):
+        """기능 ①~④에 쓸 AI: claude | openai | both."""
+        u = self._settings.get("ai_use") or "claude"
+        return u if u in ("claude", "openai", "both") else "claude"
 
-    def _claude_err(self, e):
-        from . import claude as cl
-        if isinstance(e, cl.ClaudeError):
-            return {"ok": False, "error": str(e), "claude": self.claude().view()}
+    def ai_ok(self):
+        """지금 고른 AI로 보낼 수 있는지 (켜 둔 것이 없으면 모듈도 불러오지 않는다)."""
+        want = ["claude", "openai"] if self.ai_use() == "both" else [self.ai_use()]
+        want = [pv for pv in want if (self._settings.get(pv) or {}).get("on")]
+        return any(self.ai(pv).ready() is None for pv in want)
+
+    def ai_ask(self, task, text, images=(), max_tokens=800, system=None, ctx=None):
+        """기능 ①~④가 부르는 한 곳 (net 작업 안에서). → 받은 답 목록. 못 보내면 aiapi.AIError."""
+        from . import aiapi
+        use = self.ai_use()
+        ais = {pv: self.ai(pv) for pv in (["claude", "openai"] if use == "both" else [use])}
+        return aiapi.ask(ais, use, task, text, images, max_tokens, system, ctx)
+
+    def _ai_err(self, pv, e):
+        from . import aiapi
+        if isinstance(e, aiapi.AIError):
+            return {"ok": False, "error": str(e), "ai": self.ai(pv).view()}
         raise e
 
     @safe
-    def claude_state(self):
-        return {"claude": self.claude().view()}
+    def ai_state(self, pv):
+        return {"ai": self.ai(pv).view()}
 
     @safe
-    def claude_set(self, opts):
+    def ai_set(self, pv, opts):
         try:
-            self.claude().set(**{k: opts[k] for k in ("on", "model", "limit", "notice") if k in (opts or {})})
+            self.ai(pv).set(**{k: opts[k] for k in ("on", "model", "limit", "notice") if k in (opts or {})})
         except Exception as e:     # noqa: BLE001
-            return self._claude_err(e)
-        self._log.info("Claude API 설정: 사용 %s · 모델 %s · 한도 $%.2f", self._settings["claude"].get("on"),
-                       self._settings["claude"].get("model"), float(self._settings["claude"].get("limit", 0)))
-        return {"claude": self.claude().view(), "settings": self._public_settings()}
+            return self._ai_err(pv, e)
+        c = self._settings[pv]
+        self._log.info("%s API 설정: 사용 %s · 모델 %s · 한도 $%.2f", self.ai(pv).name, c.get("on"), c.get("model"),
+                       float(c.get("limit", 0)))
+        return {"ai": self.ai(pv).view(), "settings": self._public_settings()}
 
     @safe
-    def claude_key(self, key, remember=True):
+    def ai_key(self, pv, key, remember=True):
         """키 넣기 (가려진 칸에서 바로 온다). 키는 기록·설정 파일에 남기지 않는다."""
         try:
-            self.claude().keys.set(key, remember=bool(remember))
+            self.ai(pv).keys.set(key, remember=bool(remember))
         except Exception as e:     # noqa: BLE001
-            return self._claude_err(e)
-        self._log.info("Claude API 키를 넣었습니다 (%s)", "이 PC에 기억" if remember else "켜 둔 동안만")
-        return {"claude": self.claude().view()}
+            return self._ai_err(pv, e)
+        self._log.info("%s API 키를 넣었습니다 (%s)", self.ai(pv).name, "이 PC에 기억" if remember else "켜 둔 동안만")
+        return {"ai": self.ai(pv).view()}
 
     @safe
-    def claude_forget(self):
-        self.claude().keys.clear()
-        self._log.info("Claude API 키를 지웠습니다")
-        return {"claude": self.claude().view()}
+    def ai_forget(self, pv):
+        self.ai(pv).keys.clear()
+        self._log.info("%s API 키를 지웠습니다", self.ai(pv).name)
+        return {"ai": self.ai(pv).view()}
 
     @safe
-    def claude_test(self):
-        """연결 확인 (net 작업). 끝나면 'claude' 알림으로 결과를 보낸다."""
-        c = self.claude()
+    def ai_test(self, pv):
+        """연결 확인 (net 작업). 끝나면 'ai' 알림으로 결과를 보낸다."""
+        c = self.ai(pv)
 
         def run(ctx):
-            from . import claude as cl
+            from . import aiapi
             try:
                 r = c.test(ctx)
                 txt = "연결됐습니다." + (f" (약 ${r['usd']:.4f})" if r.get("usd") else "")
-                self._notify({"type": "claude", "ok": True, "text": txt})
-            except cl.ClaudeError as e:
-                self._notify({"type": "claude", "ok": False, "text": str(e)})
-        self._q.add("claude", run, lane="net", prio=5, key="claude:test", label="Claude 연결 확인")
+                self._notify({"type": "ai", "ok": True, "text": f"{c.name} API: {txt}"})
+            except aiapi.AIError as e:
+                self._notify({"type": "ai", "ok": False, "text": f"{c.name} API: {e}"})
+        self._q.add("ai", run, lane="net", prio=5, key=f"ai:test:{pv}", label=f"{c.name} 연결 확인")
         return {}
+
+    @safe
+    def ai_set_use(self, use):
+        if use not in ("claude", "openai", "both"):
+            raise ValueError("알 수 없는 선택입니다")
+        self._settings["ai_use"] = use
+        self._save_settings()
+        self._log.info("검사에 쓸 AI: %s", use)
+        return {"settings": self._public_settings()}
 
     # ── 상태 ──────────────────────────────────────────────
     def _view(self):
@@ -1110,7 +1135,7 @@ class Api:
                 self._notify({"type": "error", "text": f"가벼운 사본을 만들지 못했습니다 ({job.label}). 원본으로 재생합니다."})
             elif job.kind in ("tr", "comp"):
                 self._notify({"type": "error", "text": f"{'전환' if job.kind == 'tr' else '이미지'}을(를) 준비하지 못했습니다 ({job.label}). 기록 폴더의 editor.log를 봐 주세요."})
-        if what == "done" and job.kind == "claude":
+        if what == "done" and job.kind == "ai":
             pass                                 # 화면 다시 넣기가 필요 없는 일
         elif what == "done":
             if job.kind == "wave":

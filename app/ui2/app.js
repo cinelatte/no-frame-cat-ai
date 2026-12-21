@@ -1013,29 +1013,41 @@ function renderInspector0() {
     <div class="prop"><span class="k">위치</span><span class="v">${esc(S.settings.cache_root || "")}</span></div>
     <div class="row" style="display:flex;gap:6px"><button class="small" data-act="cache">위치 바꾸기</button>
     <button class="small" data-act="logo">로고 선: ${(S.settings.logo || "red") === "red" ? "빨강" : "하양"}</button></div>
-    <h4>Claude API</h4>
-    <div class="prop"><span class="k">사용</span><span class="v">${S.settings.claude_on ? "켜짐" : "꺼짐"}</span></div>
-    <div class="row" style="display:flex;gap:6px"><button class="small primary" data-act="claude">Claude API 설정…</button></div>`;
+    <h4>AI API</h4>
+    <div class="prop"><span class="k">Claude</span><span class="v">${S.settings.claude_on ? "켜짐" : "꺼짐"}</span>
+    <span class="k">ChatGPT</span><span class="v">${S.settings.openai_on ? "켜짐" : "꺼짐"}</span>
+    <span class="k">검사에 쓸 AI</span><span class="v"><select id="aiUse" title="컷 검사·애매한 판단·프롬프트 쓰기·색감 추천에 쓸 AI">${Object.entries(AI_USE).map(([k, n]) => `<option value="${k}"${k === (S.settings.ai_use || "claude") ? " selected" : ""}>${n}</option>`).join("")}</select></span></div>
+    ${aiUseNote()}
+    <div class="row" style="display:flex;gap:6px"><button class="small primary" data-act="ai_claude">Claude API 설정</button>
+    <button class="small primary" data-act="ai_openai">ChatGPT API 설정</button></div>`;
 }
 
-// ── Claude API 설정 (중간본 39) — 키는 가려진 칸에서 바로 Windows 자격 증명 관리자로 ──
+// ── AI API 설정 (중간본 39) — Claude · ChatGPT. 키는 가려진 칸에서 바로 Windows 자격 증명 관리자로 ──
 const CL_KEY = { pc: "이 PC에 기억됨", session: "켜 둔 동안만" };
+const AI_USE = { claude: "Claude", openai: "ChatGPT", both: "둘 다 (Claude와 ChatGPT)" };
+const AI_NAME = { claude: "Claude", openai: "ChatGPT" };
+function aiUseNote() {
+  const u = S.settings.ai_use || "claude", on = { claude: S.settings.claude_on, openai: S.settings.openai_on };
+  const off = (u === "both" ? ["claude", "openai"] : [u]).filter(k => !on[k]).map(k => AI_NAME[k]);
+  if (!off.length) return "";
+  return `<div class="note" style="margin:6px 0">${off.join("·")} API가 꺼져 있어 ${u === "both" && off.length === 1 ? "켜진 쪽만 씁니다" : "AI 기능을 쓰지 않습니다"}.</div>`;
+}
 function clUsage(c) {
   const u = c.usage || {};
   return `이번 달 ${u.calls || 0}회 · 약 $${(u.usd || 0).toFixed(2)} / 한도 $${(+c.limit).toFixed(2)}`
     + (u.cached ? ` · 기억해 둔 답 ${u.cached}회` : "") + (u.fail ? ` · 실패 ${u.fail}회` : "");
 }
-async function claudeDialog() {
-  let r = await api.claude_state();
-  if (!r || !r.ok) { toast((r && r.error) || "Claude API 설정을 열지 못했습니다", { err: true }); return; }
+async function aiDialog(pv) {
+  let r = await api.ai_state(pv);
+  if (!r || !r.ok) { toast((r && r.error) || "API 설정을 열지 못했습니다", { err: true }); return; }
   for (;;) {
-    const c = r.claude;
+    const c = r.ai;
     const keyTxt = c.key ? `${CL_KEY[c.key]} <span class="mono">····${esc(c.tail)}</span>` : "없음";
-    const html = `<h3>Claude API</h3>
+    const html = `<h3>${esc(c.name)} API</h3>
       <div class="prop"><span class="k">키</span><span class="v">${keyTxt}</span>
-      <span class="k">새 키</span><span class="v"><input id="clKey" type="password" autocomplete="off" spellcheck="false" placeholder="${c.key ? "바꿀 때만 넣으세요" : "Anthropic 콘솔에서 복사한 키"}" style="width:100%"></span>
+      <span class="k">새 키</span><span class="v"><input id="clKey" type="password" autocomplete="off" spellcheck="false" placeholder="${c.key ? "바꿀 때만 넣으세요" : "발급받은 키를 붙여 넣으세요"}" style="width:100%"></span>
       <span class="k"></span><span class="v"><label><input id="clRem" type="checkbox" ${c.remember_ok ? "checked" : "disabled"}> 이 PC에 기억하기 (Windows 자격 증명 관리자)</label></span>
-      <span class="k">사용</span><span class="v"><label><input id="clOn" type="checkbox" ${c.on ? "checked" : ""}> Claude API 사용</label></span>
+      <span class="k">사용</span><span class="v"><label><input id="clOn" type="checkbox" ${c.on ? "checked" : ""}> ${esc(c.name)} API 사용</label></span>
       <span class="k">모델</span><span class="v"><select id="clModel">${c.models.map(([k, n]) => `<option value="${k}"${k === c.model ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></span>
       <span class="k">한 달 한도</span><span class="v">$ <input id="clLimit" type="number" min="0" max="1000" step="0.5" value="${c.limit}" style="width:80px"></span>
       <span class="k">사용량</span><span class="v">${esc(clUsage(c))}</span></div>
@@ -1046,29 +1058,34 @@ async function claudeDialog() {
     $("mBody").innerHTML = "";                       // 가려진 칸의 키를 화면에서 바로 지운다
     if (act === null) return;
     if (act === "forget") {
-      if (!c.key || !(await ask("<h3>Claude API 키를 지울까요?</h3><div class=\"note\">Windows 자격 증명 관리자에서도 지웁니다. 다시 쓰려면 키를 새로 넣어야 합니다.</div>", [["취소", false], ["지우기", true, "primary"]]))) continue;
-      r = await api.claude_forget(); if (r.ok) status("Claude API 키를 지웠습니다"); continue; }
+      if (!c.key || !(await ask(`<h3>${esc(c.name)} API 키를 지울까요?</h3><div class="note">Windows 자격 증명 관리자에서도 지웁니다. 다시 쓰려면 키를 새로 넣어야 합니다.</div>`, [["취소", false], ["지우기", true, "primary"]]))) continue;
+      r = await api.ai_forget(pv); if (r.ok) status(`${c.name} API 키를 지웠습니다`); continue;
+    }
     if (key) {
-      const k = await api.claude_key(key, rem);
-      if (!k.ok) { toast(k.error, { err: true }); r = k.claude ? { ok: true, claude: k.claude } : r; continue; }
+      const k = await api.ai_key(pv, key, rem);
+      if (!k.ok) { toast(k.error, { err: true }); r = k.ai ? { ok: true, ai: k.ai } : r; continue; }
       r = k;
     }
     if (act === "test") {
-      if (!r.claude.key) { toast("키를 먼저 넣어 주세요", { err: true }); continue; }
-      api.claude_test(); status("Claude 연결을 확인하는 중…"); return;
+      if (!r.ai.key) { toast("키를 먼저 넣어 주세요", { err: true }); continue; }
+      api.ai_test(pv); status(`${c.name} 연결을 확인하는 중…`); return;
     }
     let notice = c.notice;
     if (on && !c.notice) {
       notice = await ask(`<h3>보내는 내용 안내</h3><div class="note">${esc(c.notice_text)}</div>`, [["켜지 않기", false], ["확인하고 켜기", true, "primary"]]);
     }
-    const s = await api.claude_set({ on: on && notice, model, limit, notice });
-    if (!s.ok) { toast(s.error, { err: true }); r = s.claude ? { ok: true, claude: s.claude } : r; continue; }
+    const s = await api.ai_set(pv, { on: on && notice, model, limit, notice });
+    if (!s.ok) { toast(s.error, { err: true }); r = s.ai ? { ok: true, ai: s.ai } : r; continue; }
     S.settings = s.settings; renderInspector();
-    if (S.ptab === "diag") renderDiag();
-    status(S.settings.claude_on ? "Claude API를 켰습니다" : "Claude API 설정을 저장했습니다");
+    if (S.ptab === "diag") loadDiag();
+    status(S.settings[pv + "_on"] ? `${c.name} API를 켰습니다` : `${c.name} API 설정을 저장했습니다`);
     return;
   }
 }
+document.addEventListener("change", e => {
+  if (e.target.id !== "aiUse") return;
+  api.ai_set_use(e.target.value).then(r => { if (r.ok) { S.settings = r.settings; renderInspector(); if (S.ptab === "diag") loadDiag(); status(`검사에 쓸 AI: ${AI_USE[S.settings.ai_use]}`); } });
+});
 
 function renderWelcome() {
   const w = $("welcome");
@@ -1252,7 +1269,7 @@ window.nfc = {
     else if (e.type === "status") status(e.text);
     else if (e.type === "toast") toast(e.text, { undo: true });
     else if (e.type === "notice") toast(e.text, { long: true });
-    else if (e.type === "claude") { toast("Claude API: " + e.text, { err: !e.ok }); if (S.ptab === "diag") loadDiag(); }
+    else if (e.type === "ai") { toast(e.text, { err: !e.ok }); if (S.ptab === "diag") loadDiag(); }
     else if (e.type === "seam_still") stillToast(e);
     else if (e.type === "seam_table") openChecklistSoon();        // 분석이 끝나면 체크리스트 창을 저절로 (첫 확인 전 줄을 골라)
     else if (e.type === "cl") { if (S.v) { S.v.cl_open = !!e.open; renderTop(); } }
@@ -1948,7 +1965,8 @@ document.addEventListener("click", e => {
     else if (act === "open") openProject();
     else if (act === "toggleMute") { const [, c] = findClip([...S.sel][0]); doOp("set_clip", { clip_id: c.id, mute: !c.mute }); }
     else if (act === "log") api.reveal_log();
-    else if (act === "claude") claudeDialog();
+    else if (act === "ai_claude") aiDialog("claude");
+    else if (act === "ai_openai") aiDialog("openai");
     else if (act === "cache") api.change_cache().then(r => { if (r.ok && r.settings) { S.settings = r.settings; renderInspector(); status("캐시 위치를 바꿨습니다. 준비물을 새 위치에 다시 만듭니다"); } });
     else if (act === "logo") { S.settings.logo = (S.settings.logo || "red") === "red" ? "white" : "red"; api.set_setting("logo", S.settings.logo); renderTop(); renderInspector(); }
     else if (act === "unlink") doOp("unlink", { clip_ids: [...partners(S.sel)] });
@@ -2731,7 +2749,8 @@ function loadDiag() {
     if (!r || !r.ok) return;
     const d = S.v.diag || {};
     S.diag = { rows: r.rows, key: `${S.v.rev}|${d.count}|${d.busy}|${S.v.seam_total}|${S.v.seam_pending}`, busy: r.busy, settings: r.settings };
-    if (S.settings.claude_on) { const c = await api.claude_state(); S.claudeView = c && c.ok ? c.claude : null; } else S.claudeView = null;
+    S.aiViews = [];
+    for (const pv of ["claude", "openai"]) if (S.settings[pv + "_on"]) { const c = await api.ai_state(pv); if (c && c.ok) S.aiViews.push(c.ai); }
     if (S.diagSel && !r.rows.some(x => x.id === S.diagSel)) S.diagSel = null;
     renderDiag(); renderInspector();
   }, 60);
@@ -2751,7 +2770,7 @@ function renderDiag() {
       : busy ? `살펴보는 중입니다 (${busy}개 남음)…` : (v.diag && v.diag.waiting) ? "불러오기 창에서 진단할 것을 고르면 시작합니다."
       : "찾은 문제가 없습니다."}</div>`;
   }
-  if (S.claudeView) h += `<div class="dnote mute" style="font-size:11px;padding:6px 10px">Claude API · ${esc(clUsage(S.claudeView))}</div>`;
+  for (const c of S.aiViews || []) h += `<div class="dnote mute" style="font-size:11px;padding:6px 10px">${esc(c.name)} API · ${esc(clUsage(c))}</div>`;
   if (hasClips()) h += `<div class="dfoot"><button class="small" data-dset="1" title="진단할 것·큰 영상 편집 방식·다음부터 묻지 않기를 바꿉니다">진단 설정…</button></div>`;
   $("diagList").innerHTML = h;
 }

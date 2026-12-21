@@ -1,4 +1,4 @@
-"""중간본 39: Claude API 설정 창 시험. 시험용 서버(devserver2)를 먼저 띄운다.
+"""중간본 39: AI API(Claude·ChatGPT) 설정 창 시험. 시험용 서버(devserver2)를 먼저 띄운다.
 
     python lab/75_claude_ui.py [주소] [자료 폴더] [그림 폴더]
 키는 가짜 값 — 보내기는 하지 않는다(연결 확인 제외). 자료 폴더 어디에도 키가 남지 않는지 본다.
@@ -31,8 +31,12 @@ with sync_playwright() as p:
     page.goto(URL)
     page.wait_for_function("window.__nfcState && window.__nfcState.v")
     time.sleep(1)
-    btn = page.locator('button[data-act="claude"]')
-    check("프로젝트 칸에 'Claude API 설정…'", btn.count() == 1)
+    btn = page.locator('button[data-act="ai_claude"]')
+    check("프로젝트 칸에 'Claude API 설정'", btn.count() == 1 and btn.inner_text() == "Claude API 설정")
+    gb = page.locator('button[data-act="ai_openai"]')
+    check("옆에 'ChatGPT API 설정'", gb.count() == 1 and gb.inner_text() == "ChatGPT API 설정")
+    check("두 버튼 노캣 빨강", page.eval_on_selector('button[data-act="ai_openai"]', "e=>getComputedStyle(e).backgroundColor") == "rgb(238, 43, 63)")
+    page.screenshot(path=f"{OUT}/00_panel.png", clip={"x": 1140, "y": 330, "width": 300, "height": 280})
     check("처음엔 꺼짐", "꺼짐" in page.locator("#insBody, .ins, body").first.inner_text())
     btn.click()
     page.wait_for_selector("#clKey")
@@ -64,6 +68,20 @@ with sync_playwright() as p:
     page.screenshot(path=f"{OUT}/03_on.png")
     check("화면에 키 원문 없음", KEY not in page.content())
     page.keyboard.press("Escape")
+    time.sleep(0.3)
+    # ChatGPT: 키는 따로, 둘 다 묻기 고르기
+    gb.click()
+    page.wait_for_selector("#clKey")
+    t = page.inner_text("#mBody")
+    check("ChatGPT 창: 키는 따로(없음)", "ChatGPT API" in t and "없음" in t and "OpenAI" in t)
+    check("ChatGPT 모델 기본 Sol", page.input_value("#clModel") == "sol")
+    page.keyboard.press("Escape")
+    time.sleep(0.3)
+    page.select_option("#aiUse", "both")
+    page.wait_for_function("window.__nfcState.settings.ai_use === 'both'", timeout=5000)
+    time.sleep(0.3)
+    check("둘 다 + ChatGPT 꺼짐 안내", "켜진 쪽만" in page.inner_text("body"))
+    page.screenshot(path=f"{OUT}/05_both.png", clip={"x": 1140, "y": 330, "width": 300, "height": 330})
     check("화면 오류 없음", not errors, str(errors[:3]))
     b.close()
 

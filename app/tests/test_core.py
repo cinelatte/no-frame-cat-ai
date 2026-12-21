@@ -1585,8 +1585,8 @@ class SeamManualPort2Test(unittest.TestCase):
         self.assertIs(Job._prep_fx(p, "b", 5, f), f)                       # 다른 쪽은 그대로
 
 
-class ClaudeBaseTest(unittest.TestCase):
-    """중간본 39: Claude API 기반 — 키는 파일에 남지 않고, 꺼짐·한도·기억해 둔 답·다시 보내기가 맞게."""
+class AIBaseTest(unittest.TestCase):
+    """중간본 39: AI API 기반 (Claude·ChatGPT) — 키는 파일에 남지 않고, 꺼짐·한도·기억해 둔 답·다시 보내기·둘 다 묻기가 맞게."""
 
     class FakeCred:
         def __init__(self):
@@ -1612,12 +1612,11 @@ class ClaudeBaseTest(unittest.TestCase):
 
     KEY = "sk-ant-test-0123456789abcdefSECRET"
 
-    def make(self, post, limit=1.0, on=True):
-        from nfcedit import claude as cl
-        d = tempfile.mkdtemp()
-        st = {}
+    def make(self, post, limit=1.0, on=True, pv="claude", d=None):
+        from nfcedit import aiapi
+        d = d or tempfile.mkdtemp()
         self.cred, self.log = self.FakeCred(), self.Log()
-        c = cl.Claude(d, st, lambda: None, lambda: d, self.log, keys=cl.KeyStore(self.FakeCred and self.cred), post=post)
+        c = aiapi.AI(pv, d, {}, lambda: None, lambda: d, self.log, keys=aiapi.KeyStore(self.cred), post=post)
         c.set(notice=True, limit=limit)
         c.set(on=on)
         c.keys.set(self.KEY, remember=True)
@@ -1628,11 +1627,16 @@ class ClaudeBaseTest(unittest.TestCase):
         return {"content": [{"type": "text", "text": text}], "usage": {"input_tokens": tin, "output_tokens": tout},
                 "stop_reason": "end_turn"}
 
+    @staticmethod
+    def ok_oa(text="OK", tin=1000, tout=50):
+        return {"status": "completed", "output": [{"type": "reasoning"}, {"type": "message", "content": [
+            {"type": "output_text", "text": text}]}], "usage": {"input_tokens": tin, "output_tokens": tout}}
+
     def test_key_store(self):
-        from nfcedit import claude as cl
+        from nfcedit import aiapi
         cred = self.FakeCred()
-        k = cl.KeyStore(cred)
-        with self.assertRaises(cl.ClaudeError):
+        k = aiapi.KeyStore(cred)
+        with self.assertRaises(aiapi.AIError):
             k.set("짧음")
         k.set(self.KEY, remember=True)
         self.assertEqual(k.where(), {"where": "pc", "tail": "CRET"})
@@ -1641,22 +1645,24 @@ class ClaudeBaseTest(unittest.TestCase):
         self.assertEqual(k.where()["where"], "session")
         k.clear()
         self.assertEqual(k.where()["where"], "")
-        self.assertFalse(cl.KeyStore(None).can_remember() and os.name != "nt")
+        self.assertEqual(aiapi.PROVIDERS["openai"]["cred"] != aiapi.PROVIDERS["claude"]["cred"], True)   # 키는 따로
 
     def test_off_limit_and_notice(self):
-        from nfcedit import claude as cl
+        from nfcedit import aiapi
         calls = []
         c, _ = self.make(lambda b, k, t: calls.append(1) or self.ok(), on=False)
-        with self.assertRaises(cl.ClaudeOff):
+        with self.assertRaises(aiapi.AIOff):
             c.send("t", "hi")
         self.assertEqual(calls, [])                                       # 꺼져 있으면 보내지 않는다
-        c2 = cl.Claude(tempfile.mkdtemp(), {}, lambda: None, lambda: "", self.Log(), keys=cl.KeyStore(self.FakeCred()))
-        with self.assertRaises(cl.ClaudeError):
+        c2 = aiapi.AI("openai", tempfile.mkdtemp(), {}, lambda: None, lambda: "", self.Log(), keys=aiapi.KeyStore(self.FakeCred()))
+        with self.assertRaises(aiapi.AIError):
             c2.set(on=True)                                               # 안내 확인 전에는 켜지지 않는다
         c.set(on=True, limit=0.0001)
-        with self.assertRaises(cl.ClaudeLimit):
+        with self.assertRaises(aiapi.AILimit):
             c.send("t", "hi", max_tokens=800)                             # 남은 한도보다 비싸면 보내지 않음
         self.assertEqual(calls, [])
+        c.set(limit=100)
+        self.assertEqual(c.view()["limit"], 100.0)
 
     def test_send_cache_usage_and_key_not_logged(self):
         seen = []
@@ -1684,55 +1690,104 @@ class ClaudeBaseTest(unittest.TestCase):
                     self.assertNotIn(self.KEY.encode(), fh.read())
         self.assertFalse(any(self.KEY in x for x in self.log.lines))
 
+    def test_openai_body_and_reply(self):
+        seen = []
+
+        def post(body, key, timeout):
+            seen.append(body)
+            return self.ok_oa("{\"a\": 1}", 800, 300)
+        c, _ = self.make(post, pv="openai")
+        img = (b"\xff\xd8jpeg", "image/jpeg", 1024, 576)
+        r = c.send("검사", "look", images=[img], max_tokens=500, system="sys")
+        b = seen[0]
+        self.assertEqual(b["model"], "gpt-6.2-sol")
+        self.assertTrue(b["input"][0]["content"][0]["image_url"].startswith("data:image/jpeg;base64,"))
+        self.assertEqual(b["input"][0]["content"][-1], {"type": "input_text", "text": "look"})
+        self.assertEqual(b["instructions"], "sys")
+        self.assertGreaterEqual(b["max_output_tokens"], 1000)            # 생각하는 토큰 몫
+        self.assertEqual((r["who"], r["text"]), ("openai", "{\"a\": 1}"))
+        self.assertAlmostEqual(r["usd"], (800 * 2.0 + 300 * 10.0) / 1e6)
+
+    def test_ask_both_and_fallback(self):
+        from nfcedit import aiapi
+        cl_, _ = self.make(lambda b, k, t: self.ok("claude"))
+        oa, _ = self.make(lambda b, k, t: self.ok_oa("gpt"), pv="openai")
+        r = aiapi.ask({"claude": cl_, "openai": oa}, "both", "t", "hi")
+        self.assertEqual([x["who"] for x in r], ["claude", "openai"])
+        oa.set(on=False)                                                   # 둘 다인데 한쪽이 꺼짐 → 켜진 쪽만
+        r = aiapi.ask({"claude": cl_, "openai": oa}, "both", "t2", "hi")
+        self.assertEqual([x["who"] for x in r], ["claude"])
+        self.assertTrue(r[0]["skip"] and "ChatGPT" in r[0]["skip"][0])
+        cl_.set(on=False)
+        with self.assertRaises(aiapi.AIError):
+            aiapi.ask({"claude": cl_, "openai": oa}, "both", "t3", "hi")
+
     def test_retry_then_fail_text(self):
         import io
         import urllib.error
-        from nfcedit import claude as cl
-        cl.RETRY, old = (0, 0), cl.RETRY
+        from nfcedit import aiapi
+        aiapi.RETRY, old = (0, 0), aiapi.RETRY
         try:
             n = []
 
             def busy(body, key, timeout):
                 n.append(1)
                 if len(n) < 3:
-                    raise urllib.error.HTTPError(cl.API_URL, 529, "x", {}, io.BytesIO(b'{"error":{"type":"overloaded"}}'))
+                    raise urllib.error.HTTPError("u", 529, "x", {}, io.BytesIO(b'{"error":{"type":"overloaded"}}'))
                 return self.ok()
             c, _ = self.make(busy)
             self.assertEqual(c.send("t", "hi", use_cache=False)["text"], "OK")
             self.assertEqual(len(n), 3)
 
+            def quota(body, key, timeout):
+                n.append(1)
+                raise urllib.error.HTTPError("u", 429, "x", {}, io.BytesIO(b'{"error":{"type":"x","code":"insufficient_quota"}}'))
+            n.clear()
+            c, _ = self.make(quota, pv="openai")
+            with self.assertRaises(aiapi.AIError) as e:
+                c.send("t", "hi")
+            self.assertEqual(len(n), 1)                                    # 결제 한도는 다시 보내지 않음
+            self.assertIn("OpenAI 계정", str(e.exception))
+
             def bad(body, key, timeout):
-                raise urllib.error.HTTPError(cl.API_URL, 401, "x", {}, io.BytesIO(b"{}"))
+                raise urllib.error.HTTPError("u", 401, "x", {}, io.BytesIO(b"{}"))
             c, _ = self.make(bad)
-            with self.assertRaises(cl.ClaudeError) as e:
+            with self.assertRaises(aiapi.AIError) as e:
                 c.send("t", "hi")
             self.assertIn("키가 맞지 않습니다", str(e.exception))
             self.assertNotIn(self.KEY, str(e.exception))
         finally:
-            cl.RETRY = old
+            aiapi.RETRY = old
 
     def test_parse_json_and_image(self):
         import numpy as np
-        from nfcedit import claude as cl
-        self.assertEqual(cl.parse_json('설명 {"a": "x}y", "b": [1, {"c": 2}]} 끝'), {"a": "x}y", "b": [1, {"c": 2}]})
-        b, mime, w, h = cl.make_image(np.zeros((1080, 1920, 3), np.uint8))
+        from nfcedit import aiapi
+        self.assertEqual(aiapi.parse_json('설명 {"a": "x}y", "b": [1, {"c": 2}]} 끝'), {"a": "x}y", "b": [1, {"c": 2}]})
+        b, mime, w, h = aiapi.make_image(np.zeros((1080, 1920, 3), np.uint8))
         self.assertEqual((mime, w, h), ("image/jpeg", 1024, 576))
-        self.assertEqual(cl.image_tokens(w, h), 37 * 21)
+        self.assertEqual(aiapi.image_tokens(w, h), 37 * 21)
 
     def test_api_off_does_not_load(self):
-        """꺼 두면 claude 모듈을 불러오지 않고, 설정 파일에는 키가 없다."""
+        """꺼 두면 aiapi 모듈을 불러오지 않고, 설정 파일에는 키가 없다. 검사에 쓸 AI 고르기."""
         from nfcedit.api import Api
+        from nfcedit import aiapi
         d = tempfile.mkdtemp()
         a = Api(d)
-        self.assertFalse(a.claude_ok())
-        self.assertIsNone(a._claude_obj)
-        from nfcedit import claude as cl
-        a._claude_obj = cl.Claude(d, a._settings.setdefault("claude", {}), a._save_settings, lambda: d, a._log,
-                                  keys=cl.KeyStore(self.FakeCred()))
-        self.assertTrue(a.claude_key(self.KEY, True)["ok"])
-        self.assertFalse(a.claude_set({"on": True})["ok"])                # 안내 확인 먼저
-        r = a.claude_set({"on": True, "notice": True, "limit": 3})
-        self.assertTrue(r["ok"] and r["settings"]["claude_on"])
+        self.assertFalse(a.ai_ok())
+        self.assertEqual(a._ai_objs, {})
+        for pv in ("claude", "openai"):
+            a._ai_objs[pv] = aiapi.AI(pv, d, a._settings.setdefault(pv, {}), a._save_settings, lambda: d, a._log,
+                                      keys=aiapi.KeyStore(self.FakeCred()))
+            self.assertTrue(a.ai_key(pv, self.KEY, True)["ok"])
+        self.assertFalse(a.ai_set("claude", {"on": True})["ok"])          # 안내 확인 먼저
+        r = a.ai_set("claude", {"on": True, "notice": True, "limit": 100})
+        self.assertTrue(r["ok"] and r["settings"]["claude_on"] and not r["settings"]["openai_on"])
+        self.assertTrue(a.ai_ok())
+        self.assertEqual(a.ai_set_use("openai")["settings"]["ai_use"], "openai")
+        self.assertFalse(a.ai_ok())                                        # ChatGPT는 꺼져 있음
+        a.ai_set_use("both")
+        self.assertTrue(a.ai_ok())
+        self.assertFalse(a.ai_set_use("x")["ok"])
         for root, _ds, fs in os.walk(d):                                  # 설정·기록 어디에도 키가 없다
             for f in fs:
                 with open(os.path.join(root, f), "rb") as fh:
