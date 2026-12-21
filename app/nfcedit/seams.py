@@ -583,6 +583,14 @@ class SeamDesk:
         def done(job):
             self.sharp_wait.discard(pair)
             res = job.result
+            shp = res["info"].get("sharp") or {}
+            if (shp.get("gain") or 0) < SHARP_NONE:
+                # 잰 차이가 없으면 효과를 붙이지 않는다 — 붙이면 뒤 클립 모습이 바뀐 것으로 보여 처리 화면을 다시 만든다 (중간본 37)
+                api._log.info("선명도 맞춤 %s: %s %s → 차이가 없어 그대로", pair, shp.get("by"), shp.get("gain"))
+                if not self.after.get(pair) and pair not in self.go:
+                    self.flow.pop(pair, None)
+                api._changed_async()
+                return
             with api._lock:
                 tl = api._ed.timeline
                 try:
@@ -827,6 +835,11 @@ class SeamDesk:
         # (깔끔하게 자를 수 있으면 섞지 않음 — 패널에서 '다른 방법도 시험'을 누르면 전부, data["full"])
         cheap = [v for v in vs if v["key"] in ("cut", "hardcut", "plain")]
         rest = [v for v in vs if v["key"] not in ("cut", "hardcut", "plain")]
+        # 카메라 따라가기 겹치기를 섞는 방법 중 맨 먼저 (중간본 37): 검사를 통과하고 매끄러우면 모핑·디졸브는 시험하지 않는다
+        # — 한쪽만 카메라가 움직이는 자리는 손 작업에서도 따라가기 겹치기가 가장 나았고, 나머지 시험이 2분 넘게 걸렸다
+        fol = [v for v in rest if v["key"] == "overlap" and
+               ((data.get("cands") or [{}] * (v.get("pick", 0) + 1))[v.get("pick", 0)] or {}).get("follow")]
+        rest = fol + [v for v in rest if v not in fol]
         data["skipped"] = []
         vs = cheap + rest
         for i, v in enumerate(vs):
@@ -835,6 +848,13 @@ class SeamDesk:
                          or any(o["key"] == "cut" and (o.get("check") or {}).get("pass") for o in out))):
                 data["skipped"] = [x["label"] for x in rest]
                 data["skip_why"] = "override" if data.get("no_blend") else "cut_ok"
+                break
+            fol_picks = [f.get("pick") for f in fol]
+            if (fol and i == len(cheap) + len(fol) and not data.get("full")
+                    and any(x["key"] == "overlap" and x.get("pick") in fol_picks and (x.get("check") or {}).get("pass")
+                            and x["score"]["total"] <= FOLLOW_OK for x in out)):
+                data["skipped"] = [x["label"] for x in vs[i:]]
+                data["skip_why"] = "follow_ok"
                 break
             ctx.progress(0.25 + 0.7 * i / len(vs), f"잇기 방법 시험 중 ({i + 1}/{len(vs)})")
             try:
@@ -1689,6 +1709,8 @@ class SeamDesk:
             sj.close()
 
 
+FOLLOW_OK = 0.5      # 카메라 따라가기 겹치기 점수가 이 아래이고 검사를 통과하면 섞는 다른 방법은 시험하지 않음
+SHARP_NONE = 0.02    # 선명도 맞춤 결과가 이만큼도 안 되면 효과를 붙이지 않음 (다시 만들 일만 생김)
 SHARP_ON = 0.10      # 컷 체크리스트 '선명도 맞춤' 기본 켬: 잰 차이가 이만큼(잔결 약 1.1배) 넘을 때
 
 

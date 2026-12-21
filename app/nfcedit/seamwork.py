@@ -530,7 +530,21 @@ def _encoder(out, w, h, n, audio_src=None, color=None):
     return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **NOWIN)
 
 
+_OUT_LOCKS, _OUT_LG = {}, threading.Lock()
+
+
+def _out_lock(out):
+    with _OUT_LG:
+        return _OUT_LOCKS.setdefault(os.path.abspath(out), threading.Lock())
+
+
 def _write_all(out, size, n, gen, ctx=None, audio_src=None, color=None):
+    """같은 조각을 두 일이 동시에 만들지 않게 (중간본 37: 미리보기와 내보내기가 같은 조각을 두 번 만들었다) — 뒤에 온 일은 기다렸다가 만든 것을 쓴다."""
+    with _out_lock(out):
+        return _write_all1(out, size, n, gen, ctx, audio_src, color)
+
+
+def _write_all1(out, size, n, gen, ctx=None, audio_src=None, color=None):
     import cv2
     if os.path.exists(out):
         return out

@@ -28,6 +28,9 @@ import uuid
 
 import copy
 
+import hashlib
+import json
+
 import cv2
 import numpy as np
 
@@ -48,6 +51,7 @@ CUT_FADE = 0.01       # 중간을 잘라낸 자리에서 소리를 겹치는 길
 SUFFIX = "NoFrameCat"
 MORPH_LENS = (0.25, 0.5, 1.0)   # 고를 수 있는 보간 길이(초)
 CUT_MORPH = 0.25      # 보통 후보의 기본 보간 길이
+_FS_CACHE = {}         # 겹치기 따라가기·질감 계산 결과 (중간본 37: 시험·처리 화면마다 같은 계산을 처음부터 했다)
 OVERLAP_MAX = 1.0     # 멈춘 구간 겹치기의 최대(기본) 보간 길이
 OVERLAP_FOLLOW = 1.25 # 카메라 따라가기 겹치기 길이 (손으로 한 장면 10 컷2-1→2-2: 1.25초 디졸브, 중간본 36)
 PREP_LEAD = 1.0       # 따라가기 겹치기: 섞기 이만큼 앞부터 또렷한 쪽을 서서히 흐리게·밝기를 맞춤 (손 작업: 1초 + 섞는 1.25초)
@@ -262,7 +266,22 @@ class Job:
             p.info.update(kind="overlap", morph_window=list(p.window), overlap_frames=L,
                           morph_method=method if (method != "rife" or morph.rife_ready()) else "opencv")
             p.fps = float(self.fps)
+            key = self._fs_key(k, p, c, get_a, get_b)
+            hit = _FS_CACHE.get(key) if key else None
+            if hit is not None:                  # 같은 자리·같은 모습이면 다시 계산하지 않는다 (시험·처리 화면·다시 만들기마다 같았다)
+                for name, v in hit.items():
+                    setattr(p, name, v)
+                p.info.update({n: dict(v) for n, v in hit.items() if n in ("soft", "prep") and v})
+                if hit.get("follow"):
+                    p.info["follow"] = {"side": hit["follow"]["side"], "frames": len(hit["follow"]["M"])}
+                    p.info["blend"] = hit["blend"]
+                return p
             self._follow_soft(p, c, get_a, get_b)
+            if key:
+                _FS_CACHE[key] = {"follow": p.follow, "soft": p.soft, "prep": getattr(p, "prep", None),
+                                  "blend": p.blend, "ease": p.ease}
+                while len(_FS_CACHE) > 64:
+                    _FS_CACHE.pop(next(iter(_FS_CACHE)))
             return p
         p = make_plan(get_a, get_b, c["a"], c["b"], A.last, B.last, do_color=o["color"], do_align=o["align"],
                       do_morph=o["morph"], fade=self.fade, half=max(1, L // 2), method=method)
@@ -304,6 +323,25 @@ class Job:
                     p.ramp = r
                     p.info["ramp"] = {k: r[k] for k in ("side", "sec", "r0", "va", "vb")}
         return p
+
+    def _fs_key(self, k, p, c, get_a, get_b):
+        """따라가기·질감 계산을 다시 쓸 열쇠: 두 영상(파일·구간)·자를 자리·보간 구간·색 맞춤·뒤 영상 위치 보정,
+        그리고 보간 구간 양 끝 화면의 작은 지문 (앞 클립에 걸린 효과가 바뀌면 다시 계산되게)."""
+        try:
+            d0, d1 = p.window
+            fp = []
+            for f in (get_a(p.a + d1), get_b(p.b + d0)):
+                t = cv2.resize(f, (32, 18), interpolation=cv2.INTER_AREA)
+                fp.append(hashlib.md5(t.tobytes()).hexdigest()[:12])
+            A, B = self.sources[k], self.sources[k + 1]
+            def src(S):
+                return (getattr(S, "path", None), int(S.real(0)) if hasattr(S, "real") else 0, int(S.n))
+            owner = getattr(get_b, "__self__", None)
+            fit = getattr(owner, "fit", None) if owner is not None else None
+            fk = json.dumps(fit, sort_keys=True, default=str) if fit else ""
+            return (src(A), src(B), int(p.a), int(p.b), tuple(p.window), c.get("follow"), p.grade is not None, fk, tuple(fp))
+        except Exception:      # noqa: BLE001  열쇠를 못 만들면 늘 새로 계산
+            return None
 
     @staticmethod
     def _follow_soft(p, c, get_a, get_b):

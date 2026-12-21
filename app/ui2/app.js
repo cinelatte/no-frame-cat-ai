@@ -306,6 +306,8 @@ function nfcInspector(body) {
   }).join("") + `</div><div class="note">점수는 컷 연결 부분이 그 영상의 평소 모습보다 얼마나 어색한지입니다 (낮을수록 매끄러움). 화면이 갑자기 바뀜·모양이 흐물흐물 일그러짐·움직임이 멈칫하거나 빨라짐·두 화면이 겹쳐 흐려 보임·밝기가 갑자기 바뀜을 재고, 정도는 조금·눈에 띔·심함으로 보여 줍니다. 점수가 비슷하면 화면을 덜 건드리는 바로 붙이기를 먼저 둡니다.</div>`;
   if (skipped.length) h += `<div class="note">${d.skip_why === "override"
       ? `앱은 다른 숏으로 봤는데 컷 체크리스트에서 '이어짐'으로 고른 자리라, 섞는 방법(${esc(skipped.join(", "))})은 자동으로 쓰지 않았습니다.`
+      : d.skip_why === "follow_ok"
+      ? `카메라 따라가기 겹치기가 검사를 통과하고 매끄러워 다른 방법(${esc(skipped.join(", "))})은 시험하지 않았습니다.`
       : `바로 붙이기가 검사를 통과해 섞는 방법(${esc(skipped.join(", "))})은 시험하지 않았습니다 — 깔끔하게 자를 수 있으면 섞지 않습니다.`}</div>
     <div class="btnCol"><button data-nfc="more">다른 방법도 시험해 보기</button></div>`;
   const o = (cur && cur.opts) || {};
