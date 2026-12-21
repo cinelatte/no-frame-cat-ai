@@ -268,6 +268,15 @@ Project   프로젝트 하나
 - 28.3 진짜 원인: `sendLayout`의 `free = !S.modal || S.modalDock`가 질문 창이 열렸을 때 `undefined`가 되어 `show` 값이 빠진 채 갔고,
   `place`가 빠진 값을 '보이기'로 읽었다. → JS는 `!!`로 참·거짓만, `place`는 `show is True`일 때만 보인다.
 
+### 9.17 중간본 39 (Claude API 기반 — 기능은 아직 없음)
+- `nfcedit/claude.py`: 키는 Windows 자격 증명 관리자(`NoFrameCat/ClaudeAPI`, advapi32 CredWriteW/CredReadW를 ctypes로)에만. '이 PC에 기억하기'를 끄면 메모리에만. 설정·프로젝트·기록 파일에는 키를 쓰지 않는다 (기록에는 상태 번호·토큰 수·비용만).
+- 추가 설치 없음: urllib로 `POST https://api.anthropic.com/v1/messages` (Authorization: Bearer, anthropic-version 2026-10-21 — 2026-12 확인, 가짜 키로 401 응답까지 확인).
+- 설정(editor_settings.json의 `claude`): 사용 켬·끔(처음 켤 때 보내는 내용 안내 확인), 모델 haiku/sonnet(기본)/opus, 한 달 한도(기본 $5). 사용량은 `claude_usage.json` (달마다 횟수·토큰·추정 비용·기억해 둔 답·실패).
+- send(): 꺼짐·키 없음·한도 → 보내지 않음. 보내기 전 추정 비용(이미지 ⌈w/28⌉×⌈h/28⌉ 토큰 + 최대 출력)이 남은 한도보다 크면 보내지 않음. 429·5xx·529·연결 끊김은 두 번 다시 보내기(retry-after 따름, 최대 20초). 같은 요청은 캐시 폴더 `claude/`의 답을 쓴다. 장면은 make_image()로 긴 변 1024px JPEG.
+- 꺼 두면 모듈을 불러오지 않는다 (`Api.claude_ok()`가 설정만 본다). 요청은 net 작업(kind "claude")에서 — 끝나도 화면 다시 넣기 없음.
+- 화면: 프로젝트 칸 'Claude API 설정…' 창(가려진 키 칸, 이 PC에 기억하기, 사용, 모델, 한도, 사용량, 연결 확인, 키 지우기 — Esc는 닫기), 진단 탭 아래 사용량 한 줄.
+- 시험: test_core ClaudeBaseTest 6개, lab/75_claude_ui.py.
+
 ### 9.16 중간본 38
 - 컷 연결 선명도 맞춤 강도: 뒤 영상 컷 직후 여러 장(1·3·5·8번째, 실제로 걸릴 비율까지)으로 재고, 어느 장도 앞 영상을 넘지 않는 강도(`texture.sharp_amount` weights). SEAM_VER 10.
   31컷 묶음: 22번 강도 1.5 → 1.3 (얼굴 25 → 20, 손 작업 22 → 20), 13번 87 → 87, 01번 컷 직후 51 → 45 (scene2가 원본에서 첫 8장 동안 빠르게 흐려짐).

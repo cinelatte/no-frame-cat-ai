@@ -361,7 +361,7 @@ button.toggle.on, button[aria-pressed="true"] { background: var(--accentSoft); c
 button.on { border-color: transparent; }
 :focus-visible { outline: 2px solid rgba(238,43,63,.55); outline-offset: 2px; }
 kbd { border: 0; padding: 0; margin: 0 0 0 6px; font: 600 10px ui-monospace, Consolas, monospace; color: var(--faint); }
-select, input[type=text] { background: var(--field); color: var(--text); border: 1px solid var(--line2); border-radius: 5px; }
+select, input[type=text], input[type=password], input[type=number] { background: var(--field); color: var(--text); border: 1px solid var(--line2); border-radius: 5px; }
 
 /* 구역: 1px 틈으로 나눔 */
 #app { background: var(--bg); gap: 0; }

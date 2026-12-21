@@ -101,6 +101,7 @@ class Api:
         self._diag = DiagDesk(self)
         self._cmp = None                     # 비교 화면: {"mode": diag|ba|ref, …} — diag: 진단 제안 하나 적용 · ba: 처리 전 · ref: 기준 한 장
         self._refs = RefDesk(self)
+        self._claude_obj = None              # Claude API (쓸 때만 불러온다 — 꺼 두면 아무 영향 없음)
         self._cl_edits, self._cl_wait = {}, {}   # 컷 체크리스트: 고친 칸(창을 닫아도 남게) · 새 창이 열면서 고를 줄
         self._clwin = None                   # 컷 체크리스트 창 (main.py · 시험 서버가 넣어 준다): show() · hide() · is_open()
         self._cmpv = None                    # 비교 화면 재생 엔진 (켤 때 만든다)
@@ -165,8 +166,76 @@ class Api:
     def _public_settings(self):
         s = self._settings
         return {"theme": s["theme"], "fps": s["fps"], "compare": s["compare"], "logo": s.get("logo", "red"),
+                "claude_on": bool((s.get("claude") or {}).get("on")),
                 "cache_root": self._cache,
                 "recent": [r for r in s["recent"] if os.path.exists(r)][:8]}
+
+    # ── Claude API (중간본 39) ───────────────────────────────
+    def claude(self):
+        """Claude API 기반 (처음 부를 때 불러온다). 키는 Windows 자격 증명 관리자에만."""
+        if self._claude_obj is None:
+            from . import claude as cl
+            self._claude_obj = cl.Claude(self._data, self._settings.setdefault("claude", {}), self._save_settings,
+                                         lambda: self._cache, self._log)
+        return self._claude_obj
+
+    def claude_ok(self):
+        """API 기능이 지금 보낼 수 있는지 (꺼져 있으면 모듈도 불러오지 않는다)."""
+        if not (self._settings.get("claude") or {}).get("on"):
+            return False
+        return self.claude().ready() is None
+
+    def _claude_err(self, e):
+        from . import claude as cl
+        if isinstance(e, cl.ClaudeError):
+            return {"ok": False, "error": str(e), "claude": self.claude().view()}
+        raise e
+
+    @safe
+    def claude_state(self):
+        return {"claude": self.claude().view()}
+
+    @safe
+    def claude_set(self, opts):
+        try:
+            self.claude().set(**{k: opts[k] for k in ("on", "model", "limit", "notice") if k in (opts or {})})
+        except Exception as e:     # noqa: BLE001
+            return self._claude_err(e)
+        self._log.info("Claude API 설정: 사용 %s · 모델 %s · 한도 $%.2f", self._settings["claude"].get("on"),
+                       self._settings["claude"].get("model"), float(self._settings["claude"].get("limit", 0)))
+        return {"claude": self.claude().view(), "settings": self._public_settings()}
+
+    @safe
+    def claude_key(self, key, remember=True):
+        """키 넣기 (가려진 칸에서 바로 온다). 키는 기록·설정 파일에 남기지 않는다."""
+        try:
+            self.claude().keys.set(key, remember=bool(remember))
+        except Exception as e:     # noqa: BLE001
+            return self._claude_err(e)
+        self._log.info("Claude API 키를 넣었습니다 (%s)", "이 PC에 기억" if remember else "켜 둔 동안만")
+        return {"claude": self.claude().view()}
+
+    @safe
+    def claude_forget(self):
+        self.claude().keys.clear()
+        self._log.info("Claude API 키를 지웠습니다")
+        return {"claude": self.claude().view()}
+
+    @safe
+    def claude_test(self):
+        """연결 확인 (net 작업). 끝나면 'claude' 알림으로 결과를 보낸다."""
+        c = self.claude()
+
+        def run(ctx):
+            from . import claude as cl
+            try:
+                r = c.test(ctx)
+                txt = "연결됐습니다." + (f" (약 ${r['usd']:.4f})" if r.get("usd") else "")
+                self._notify({"type": "claude", "ok": True, "text": txt})
+            except cl.ClaudeError as e:
+                self._notify({"type": "claude", "ok": False, "text": str(e)})
+        self._q.add("claude", run, lane="net", prio=5, key="claude:test", label="Claude 연결 확인")
+        return {}
 
     # ── 상태 ──────────────────────────────────────────────
     def _view(self):
@@ -1041,7 +1110,9 @@ class Api:
                 self._notify({"type": "error", "text": f"가벼운 사본을 만들지 못했습니다 ({job.label}). 원본으로 재생합니다."})
             elif job.kind in ("tr", "comp"):
                 self._notify({"type": "error", "text": f"{'전환' if job.kind == 'tr' else '이미지'}을(를) 준비하지 못했습니다 ({job.label}). 기록 폴더의 editor.log를 봐 주세요."})
-        if what == "done":
+        if what == "done" and job.kind == "claude":
+            pass                                 # 화면 다시 넣기가 필요 없는 일
+        elif what == "done":
             if job.kind == "wave":
                 sig, data = job.result
                 self._waves[sig] = prep.wave_b64(data)

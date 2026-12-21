@@ -26,6 +26,7 @@ SMALL = [   # 말풍선에만: (일 종류, 영어 문구)
     ({"tr", "comp"}, "Preparing transitions"),
     ({"colormatch"}, "Matching color"),
     ({"mix"}, "Mixing audio"),
+    ({"claude"}, "Asking Claude"),
 ]
 
 

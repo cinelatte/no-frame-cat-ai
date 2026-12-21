@@ -1583,3 +1583,157 @@ class SeamManualPort2Test(unittest.TestCase):
         mid, end = L(Job._prep_fx(p, "a", 95, f)), L(Job._prep_fx(p, "a", 120, f))
         self.assertTrue(L(f) < mid < end)
         self.assertIs(Job._prep_fx(p, "b", 5, f), f)                       # 다른 쪽은 그대로
+
+
+class ClaudeBaseTest(unittest.TestCase):
+    """중간본 39: Claude API 기반 — 키는 파일에 남지 않고, 꺼짐·한도·기억해 둔 답·다시 보내기가 맞게."""
+
+    class FakeCred:
+        def __init__(self):
+            self.v = None
+
+        def get(self):
+            return self.v
+
+        def set(self, k):
+            self.v = k
+
+        def delete(self):
+            self.v = None
+
+    class Log:
+        def __init__(self):
+            self.lines = []
+
+        def info(self, *a):
+            self.lines.append(a[0] % a[1:] if len(a) > 1 else a[0])
+
+        warning = info
+
+    KEY = "sk-ant-test-0123456789abcdefSECRET"
+
+    def make(self, post, limit=1.0, on=True):
+        from nfcedit import claude as cl
+        d = tempfile.mkdtemp()
+        st = {}
+        self.cred, self.log = self.FakeCred(), self.Log()
+        c = cl.Claude(d, st, lambda: None, lambda: d, self.log, keys=cl.KeyStore(self.FakeCred and self.cred), post=post)
+        c.set(notice=True, limit=limit)
+        c.set(on=on)
+        c.keys.set(self.KEY, remember=True)
+        return c, d
+
+    @staticmethod
+    def ok(text="OK", tin=1000, tout=50):
+        return {"content": [{"type": "text", "text": text}], "usage": {"input_tokens": tin, "output_tokens": tout},
+                "stop_reason": "end_turn"}
+
+    def test_key_store(self):
+        from nfcedit import claude as cl
+        cred = self.FakeCred()
+        k = cl.KeyStore(cred)
+        with self.assertRaises(cl.ClaudeError):
+            k.set("짧음")
+        k.set(self.KEY, remember=True)
+        self.assertEqual(k.where(), {"where": "pc", "tail": "CRET"})
+        k.set(self.KEY + "2", remember=False)              # 켜 둔 동안만: PC에 둔 것은 지운다
+        self.assertIsNone(cred.v)
+        self.assertEqual(k.where()["where"], "session")
+        k.clear()
+        self.assertEqual(k.where()["where"], "")
+        self.assertFalse(cl.KeyStore(None).can_remember() and os.name != "nt")
+
+    def test_off_limit_and_notice(self):
+        from nfcedit import claude as cl
+        calls = []
+        c, _ = self.make(lambda b, k, t: calls.append(1) or self.ok(), on=False)
+        with self.assertRaises(cl.ClaudeOff):
+            c.send("t", "hi")
+        self.assertEqual(calls, [])                                       # 꺼져 있으면 보내지 않는다
+        c2 = cl.Claude(tempfile.mkdtemp(), {}, lambda: None, lambda: "", self.Log(), keys=cl.KeyStore(self.FakeCred()))
+        with self.assertRaises(cl.ClaudeError):
+            c2.set(on=True)                                               # 안내 확인 전에는 켜지지 않는다
+        c.set(on=True, limit=0.0001)
+        with self.assertRaises(cl.ClaudeLimit):
+            c.send("t", "hi", max_tokens=800)                             # 남은 한도보다 비싸면 보내지 않음
+        self.assertEqual(calls, [])
+
+    def test_send_cache_usage_and_key_not_logged(self):
+        seen = []
+
+        def post(body, key, timeout):
+            seen.append((body, key))
+            return self.ok("{\"ok\": true}", 1000, 100)
+        c, d = self.make(post)
+        img = (b"\xff\xd8jpeg", "image/jpeg", 1024, 576)
+        r = c.send("검사", "look", images=[img])
+        self.assertFalse(r["cached"])
+        self.assertAlmostEqual(r["usd"], (1000 * 2.0 + 100 * 10.0) / 1e6)
+        body, key = seen[0]
+        self.assertEqual(key, self.KEY)
+        self.assertEqual(body["model"], "claude-sonnet-5-5")
+        self.assertEqual(body["messages"][0]["content"][0]["source"]["media_type"], "image/jpeg")
+        r2 = c.send("검사", "look", images=[img])                        # 같은 요청 → 다시 보내지 않음
+        self.assertTrue(r2["cached"])
+        self.assertEqual(len(seen), 1)
+        u = c.usage.now()
+        self.assertEqual((u["calls"], u["cached"]), (1, 1))
+        for root, _ds, fs in os.walk(d):                                  # 키는 어떤 파일에도 없다
+            for f in fs:
+                with open(os.path.join(root, f), "rb") as fh:
+                    self.assertNotIn(self.KEY.encode(), fh.read())
+        self.assertFalse(any(self.KEY in x for x in self.log.lines))
+
+    def test_retry_then_fail_text(self):
+        import io
+        import urllib.error
+        from nfcedit import claude as cl
+        cl.RETRY, old = (0, 0), cl.RETRY
+        try:
+            n = []
+
+            def busy(body, key, timeout):
+                n.append(1)
+                if len(n) < 3:
+                    raise urllib.error.HTTPError(cl.API_URL, 529, "x", {}, io.BytesIO(b'{"error":{"type":"overloaded"}}'))
+                return self.ok()
+            c, _ = self.make(busy)
+            self.assertEqual(c.send("t", "hi", use_cache=False)["text"], "OK")
+            self.assertEqual(len(n), 3)
+
+            def bad(body, key, timeout):
+                raise urllib.error.HTTPError(cl.API_URL, 401, "x", {}, io.BytesIO(b"{}"))
+            c, _ = self.make(bad)
+            with self.assertRaises(cl.ClaudeError) as e:
+                c.send("t", "hi")
+            self.assertIn("키가 맞지 않습니다", str(e.exception))
+            self.assertNotIn(self.KEY, str(e.exception))
+        finally:
+            cl.RETRY = old
+
+    def test_parse_json_and_image(self):
+        import numpy as np
+        from nfcedit import claude as cl
+        self.assertEqual(cl.parse_json('설명 {"a": "x}y", "b": [1, {"c": 2}]} 끝'), {"a": "x}y", "b": [1, {"c": 2}]})
+        b, mime, w, h = cl.make_image(np.zeros((1080, 1920, 3), np.uint8))
+        self.assertEqual((mime, w, h), ("image/jpeg", 1024, 576))
+        self.assertEqual(cl.image_tokens(w, h), 37 * 21)
+
+    def test_api_off_does_not_load(self):
+        """꺼 두면 claude 모듈을 불러오지 않고, 설정 파일에는 키가 없다."""
+        from nfcedit.api import Api
+        d = tempfile.mkdtemp()
+        a = Api(d)
+        self.assertFalse(a.claude_ok())
+        self.assertIsNone(a._claude_obj)
+        from nfcedit import claude as cl
+        a._claude_obj = cl.Claude(d, a._settings.setdefault("claude", {}), a._save_settings, lambda: d, a._log,
+                                  keys=cl.KeyStore(self.FakeCred()))
+        self.assertTrue(a.claude_key(self.KEY, True)["ok"])
+        self.assertFalse(a.claude_set({"on": True})["ok"])                # 안내 확인 먼저
+        r = a.claude_set({"on": True, "notice": True, "limit": 3})
+        self.assertTrue(r["ok"] and r["settings"]["claude_on"])
+        for root, _ds, fs in os.walk(d):                                  # 설정·기록 어디에도 키가 없다
+            for f in fs:
+                with open(os.path.join(root, f), "rb") as fh:
+                    self.assertNotIn(self.KEY.encode(), fh.read())
