@@ -1541,3 +1541,45 @@ class SeamManualPortTest(unittest.TestCase):
         self.assertNotIn("overlap", [v["key"] for v in sw.variants(r)])
         r = {"cands": [dict(base, follow="b"), cut], "keep_still": True}
         self.assertIn("overlap", [v["key"] for v in sw.variants(r)])
+
+
+class SeamManualPort2Test(unittest.TestCase):
+    """중간본 36: 손 작업 그대로 — 틀을 1.5초에 걸쳐 원래대로, 넘어가기 준비(흐림·밝기), 언샤프 크기."""
+
+    def test_fit_eases_back(self):
+        import numpy as np
+        from nfcedit import seamfit
+        fit = seamfit.eased({"m": [1.02, 0, -0.01, 0, 1.02, -0.01]}, 10, 24)
+        self.assertEqual(fit["ease"], 36)
+        self.assertEqual(seamfit.weight(fit, 5), 1.0)
+        self.assertEqual(seamfit.weight(fit, 10), 1.0)
+        self.assertTrue(0 < seamfit.weight(fit, 28) < 1)
+        self.assertEqual(seamfit.weight(fit, 46), 0.0)
+        self.assertEqual(seamfit.weight({"m": fit["m"]}, 999), 1.0)          # 예전 보정은 늘 1
+        f = (np.random.default_rng(1).integers(0, 255, (108, 192, 3))).astype(np.uint8)
+        self.assertIs(seamfit.apply(f, fit["m"], None, 0.0), f)
+
+    def test_match_sigma(self):
+        import cv2
+        import numpy as np
+        from nfc import follow
+        rng = np.random.default_rng(4)
+        a = rng.integers(0, 255, (540, 960, 3)).astype(np.uint8)
+        b = cv2.GaussianBlur(a, (0, 0), 0.9)
+        s = follow.match_sigma(a, b)
+        self.assertGreater(s, 0.5)
+        self.assertLess(s, 1.4)
+        self.assertEqual(follow.match_sigma(a, a), 0.0)
+
+    def test_prep_weight_ramps_to_edge(self):
+        import numpy as np
+        from nfc.engine import Job
+        from nfc.seam import SeamPlan
+        p = SeamPlan(100, 10, 120, 80)
+        p.prep = {"side": "a", "n": 54, "edge": 120, "sigma": 0.0, "dl": 6.0}
+        f = np.full((20, 20, 3), 100, np.uint8)
+        L = lambda x: float(__import__("cv2").cvtColor(x, __import__("cv2").COLOR_BGR2LAB)[..., 0].mean())
+        self.assertEqual(L(Job._prep_fx(p, "a", 60, f)), L(f))            # 준비 전
+        mid, end = L(Job._prep_fx(p, "a", 95, f)), L(Job._prep_fx(p, "a", 120, f))
+        self.assertTrue(L(f) < mid < end)
+        self.assertIs(Job._prep_fx(p, "b", 5, f), f)                       # 다른 쪽은 그대로

@@ -17,9 +17,10 @@ import numpy as np
 from .flowutil import flow, gray_norm
 
 SIGMA = 1.2            # 세부 질감을 가르는 흐림 정도 (1080p 기준)
-SHARP_FADE = 2.0       # 원래 선명도로 돌아가는 시간(초)
+SHARP_FADE = 1.5       # 원래 선명도·밝기로 돌아가는 시간(초) — 손으로 한 장면 10 컷1→2-1과 같게 (중간본 36, 전 2.0)
+SEAM_SIGMA = 1.6       # 컷 연결 선명도 맞춤 언샤프의 흐림 크기 (1080p 기준) — 1.2는 가는 결만 세게 살려 얼굴이 거칠었다
 MIN_DIFF = 0.06        # 선명도 차이가 6% 안쪽이면 손대지 않음
-MAX_SHARPEN = 1.6      # 언샤프 강도 상한 (초점 맞은 곳 기준으로 재면서 1.0 → 1.6, 중간본 34)
+MAX_SHARPEN = 2.0      # 언샤프 강도 상한 (손 작업과 같은 범위)
 MAX_SOFTEN = 0.6       # 부드럽게 하는 강도 상한
 GHOST_PX = 4.0         # 같은 순간의 앞·뒤 영상 모양 차이(화면 폭 1920 기준 픽셀)가 이보다 크면 모핑 추천
                        # — 디졸브는 두 영상을 반투명하게 겹치므로, 모양이 어긋나 있으면 인물이 두 겹으로 비친다
@@ -66,38 +67,45 @@ def region_energy(frames, mask):
     return float(np.mean(vals)) if vals else 0.0
 
 
+def lap_var(frame, mask):
+    g = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    return float(cv2.Laplacian(g, cv2.CV_64F)[mask].var())
+
+
 def sharp_amount(a_frames, b_frames):
     """뒤 영상에 줄 선명도 보정량. 양수: 선명하게(언샤프 강도), 음수: 부드럽게, 0: 그대로.
-    잴 곳은 앞 영상의 얼굴 둘레 또는 초점 맞은 곳(focus_mask). 강도는 실제로 걸어 보며 앞 영상과 같아지는 값을 찾는다."""
-    mask = focus_mask(a_frames[-1])
+    손으로 한 장면 10 컷1→2-1과 같게 (중간본 36): 잴 곳은 앞 영상의 초점 맞은 곳(focus_mask), 잔결은 라플라시안 분산,
+    강도는 SEAM_SIGMA 언샤프를 0.1씩 걸어 보며 앞 영상과 가장 같아지는 값."""
+    fa, fb = a_frames[-1], b_frames[0]
+    mask = focus_mask(fa)
     if int(mask.sum()) < 2000:
-        mask = np.ones(a_frames[-1].shape[:2], bool)
-    ea, eb = region_energy(a_frames, mask), region_energy(b_frames, mask)
+        mask = np.ones(fa.shape[:2], bool)
+    ea, eb = lap_var(fa, mask), lap_var(fb, mask)
     if eb <= 1e-6:
         return 0.0, ea, eb
     r = ea / eb
     if abs(r - 1) < MIN_DIFF:
         return 0.0, ea, eb
-    probe = b_frames[0]
     steps = np.arange(0.1, MAX_SHARPEN + 1e-6, 0.1) if r > 1 else -np.arange(0.1, MAX_SOFTEN + 1e-6, 0.1)
     best = (abs(eb - ea), 0.0)
     for amt in steps:
-        e = float(np.std(_hf_all(apply_sharp(probe, float(amt)))[mask]))
+        e = lap_var(apply_sharp(fb, float(amt), SEAM_SIGMA), mask)
         if abs(e - ea) < best[0]:
             best = (abs(e - ea), float(amt))
     return round(best[1], 2), ea, eb
 
 
-def apply_sharp(frame, amt):
-    """amt > 0 이면 언샤프, < 0 이면 고주파를 그만큼 줄인다."""
+def apply_sharp(frame, amt, sigma=None):
+    """amt > 0 이면 언샤프, < 0 이면 고주파를 그만큼 줄인다. sigma: 1080p 기준 흐림 크기 (없으면 SIGMA)."""
     if abs(amt) < 1e-3:
         return frame
     f = frame.astype(np.float32)
-    blur = cv2.GaussianBlur(f, (0, 0), _sigma(frame))
+    s = (sigma if sigma else SIGMA) * frame.shape[1] / 1920.0
+    blur = cv2.GaussianBlur(f, (0, 0), s)
     return np.clip(f + amt * (f - blur), 0, 255).astype(np.uint8)
 
 
-L_MIN, L_MAX = 0.8, 6.0       # 인물 밝기 차이(8비트 L)가 이 안일 때만 맞춤 (색감 맞춤 뒤 남은 차이 — 크면 다른 것을 재고 있는 것)
+L_MIN, L_MAX = 0.25, 6.0      # 인물 밝기 차이(8비트 L)가 이 안일 때만 맞춤 — 작은 차이도 맞춤 (손 작업처럼, 중간본 36) (색감 맞춤 뒤 남은 차이 — 크면 다른 것을 재고 있는 것)
 
 
 def shift_l(frame, dl):

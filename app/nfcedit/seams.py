@@ -21,7 +21,7 @@ from . import prep
 from . import seamwork as sw
 from . import seamfit, seamkind, stillcut
 
-SEAM_VER = 8            # 8: 인물 선명도·밝기 맞춤, 카메라 따라가기 겹치기(정지 그대로여도) · 7: 검은 띠 안만 고정 보정 · 가벼운 판단 대비 기준 (6: 바로 붙이기가 통과하면 섞는 방법 건너뜀·검사 범위 (5: 컷 체크리스트·클립 안 장면 전환 빼고 재기) (4: 이어진 시점·고정 보정·자체 검사)
+SEAM_VER = 9            # 9: 틀을 1.5초에 걸쳐 원래대로, 손 작업과 같은 선명도·안개 넘기기 · 8           # 8: 인물 선명도·밝기 맞춤, 카메라 따라가기 겹치기(정지 그대로여도) · 7: 검은 띠 안만 고정 보정 · 가벼운 판단 대비 기준 (6: 바로 붙이기가 통과하면 섞는 방법 건너뜀·검사 범위 (5: 컷 체크리스트·클립 안 장면 전환 빼고 재기) (4: 이어진 시점·고정 보정·자체 검사)
 # 점수가 거의 같으면 화면을 덜 건드리는 방법을 먼저: 디졸브·모핑은 이만큼 더한 것처럼 견준다
 # (사용자 판단: 깔끔하게 이을 수 있으면 모핑·디졸브로 물컹하게 잇지 않는다)
 PRIOR = {"dissolve": 0.3, "morph": 0.4, "overlap": 0.2}
@@ -762,7 +762,7 @@ class SeamDesk:
                 rep = loc["clear"] and abs(loc["delta"]) >= sf.REPEAT_MIN
                 data["sync"][str(i)] = dict(loc, repeat=rep)
                 if not rep:
-                    data["fits"][str(i)] = sf.estimate(sj.get_a(a), fb)
+                    data["fits"][str(i)] = sf.eased(sf.estimate(sj.get_a(a), fb), sj.B.real(b) if hasattr(sj.B, "real") else b, sw.FPS)
             except Exception as e:      # noqa: BLE001  찾지 못하면 이 후보는 전처럼 (보정 없이)
                 self.api._log.warning("이어진 시점 찾기 실패 후보%d: %s", i, e)
                 continue
@@ -774,7 +774,7 @@ class SeamDesk:
         if any(int(c.get("a", -9)) == at and int(c.get("b", -9)) == b for c in data["raw"]):
             return
         try:
-            fit = sf.estimate(sj.get_a(at), sj.B.get(b))
+            fit = sf.eased(sf.estimate(sj.get_a(at), sj.B.get(b)), sj.B.real(b) if hasattr(sj.B, "real") else b, sw.FPS)
         except Exception as e:      # noqa: BLE001
             self.api._log.warning("이어진 시점 후보 보정 실패: %s", e)
             fit = None

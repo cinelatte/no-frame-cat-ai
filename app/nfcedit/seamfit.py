@@ -69,8 +69,33 @@ def _bar_px(bars, H, W):
     return int(round(t * H)), H - int(round(b * H)), int(round(l * W)), W - int(round(r * W))
 
 
-def apply(frame, m, bars=None):
-    """고정 보정을 건다. bars가 있으면 검은 띠는 그대로 두고 그 안의 화면에만 (띠 가장자리가 움직이지 않게)."""
+EASE_SEC = 1.5           # 컷 순간에 맞춘 틀을 이만큼에 걸쳐 뒤 영상 원래 틀로 서서히 (중간본 36: 손으로 한 장면 10 컷1→2-1)
+
+
+def weight(fit, n):
+    """소재 n 번 프레임에 걸 보정 비율 — 컷 자리(at)까지 1, 그 뒤 ease 장에 걸쳐 0 (at 이 없는 예전 보정은 늘 1)."""
+    at = (fit or {}).get("at")
+    if at is None:
+        return 1.0
+    if n <= at:
+        return 1.0
+    x = min(1.0, (n - at) / max(1.0, float(fit.get("ease") or 1)))
+    return 1.0 - x * x * (3 - 2 * x)
+
+
+def eased(fit, at, fps):
+    """고정 보정에 서서히 풀기를 붙인다 (컷 자리 소재 번호 at)."""
+    if not fit:
+        return fit
+    return dict(fit, at=int(at), ease=int(round(EASE_SEC * fps)))
+
+
+def apply(frame, m, bars=None, w=1.0):
+    """보정을 건다 (w: 비율, 1 = 다 걸기, 0 = 원래 틀). bars가 있으면 검은 띠는 그대로 두고 그 안의 화면에만."""
+    if w < 0.002:
+        return frame
+    if w < 0.999:
+        m = [(1 - w) * i + w * float(x) for i, x in zip((1, 0, 0, 0, 1, 0), m)]
     H, W = frame.shape[:2]
     if bars:
         y0, y1, x0, x1 = _bar_px(bars, H, W)

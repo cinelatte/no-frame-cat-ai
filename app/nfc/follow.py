@@ -96,5 +96,25 @@ def soft_sigma(sharp_frame, soft_frame):
     return round(best[1], 2)
 
 
+PREP_RATIO = 1.15       # 따라가기 겹치기: 선명도가 이만큼 넘게 다르면 넘어가기 전에 맞춤 (손 작업 장면 10: 약 1.5배)
+
+
+def match_sigma(sharp_frame, soft_frame):
+    """또렷한 화면을 흐린 화면만큼 흐리게 할 가우스 크기 — 원래 크기에서 라플라시안 분산을 0.1씩 견줘 (손 작업과 같게).
+    차이가 PREP_RATIO 안쪽이면 0."""
+    ga = cv2.cvtColor(sharp_frame, cv2.COLOR_BGR2GRAY)
+    gb = cv2.cvtColor(soft_frame, cv2.COLOR_BGR2GRAY)
+    lap = lambda g: float(cv2.Laplacian(g, cv2.CV_64F).var())      # noqa: E731
+    va, vb = lap(ga), lap(gb)
+    if vb <= 0 or va < PREP_RATIO * vb:
+        return 0.0
+    best = (abs(va - vb), 0.0)
+    for sig in np.arange(0.1, 3.01, 0.1):
+        v = lap(cv2.GaussianBlur(ga, (0, 0), float(sig)))
+        if abs(v - vb) < best[0]:
+            best = (abs(v - vb), float(sig))
+    return round(best[1], 2)
+
+
 def blur(frame, sigma):
     return cv2.GaussianBlur(frame, (0, 0), sigma) if sigma > 0.05 else frame

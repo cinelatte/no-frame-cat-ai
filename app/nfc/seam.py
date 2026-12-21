@@ -36,6 +36,7 @@ class SeamPlan:
     ramp: dict = None              # 속도 맞춤 (ramp.decide), 없으면 None
     follow: dict = None            # 겹치기 카메라 따라가기: {"side": 멈춘 쪽 "a"|"b", "M": {d: 2x3}} (follow.py)
     soft: dict = None              # 겹치기 질감 맞춤: {"side": 또렷한 쪽 "a"|"b", "sigma": 원래 크기 가우스}
+    prep: dict = None              # 따라가기 겹치기 넘어가기 준비 {"side","n","edge","sigma","dl"} (engine._prep)
     lshift: float = 0.0            # 뒤 영상 밝기 맞춤 (Lab L, 8비트 단위): 초점 맞은 곳(인물) 밝기를 앞 영상에 — 이음매 뒤 서서히 0 으로
     info: dict = field(default_factory=dict)
 
@@ -55,7 +56,7 @@ class SeamPlan:
         if self.sharp:
             w = texture.fade_weight(k, self.fps)
             if w > 0:
-                frame = texture.apply_sharp(frame, self.sharp * w)
+                frame = texture.apply_sharp(frame, self.sharp * w, texture.SEAM_SIGMA)
         if self.lshift:
             w = texture.fade_weight(k, self.fps)
             if w > 0:

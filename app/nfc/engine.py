@@ -49,6 +49,8 @@ SUFFIX = "NoFrameCat"
 MORPH_LENS = (0.25, 0.5, 1.0)   # 고를 수 있는 보간 길이(초)
 CUT_MORPH = 0.25      # 보통 후보의 기본 보간 길이
 OVERLAP_MAX = 1.0     # 멈춘 구간 겹치기의 최대(기본) 보간 길이
+OVERLAP_FOLLOW = 1.25 # 카메라 따라가기 겹치기 길이 (손으로 한 장면 10 컷2-1→2-2: 1.25초 디졸브, 중간본 36)
+PREP_LEAD = 1.0       # 따라가기 겹치기: 섞기 이만큼 앞부터 또렷한 쪽을 서서히 흐리게·밝기를 맞춤 (손 작업: 1초 + 섞는 1.25초)
 OVERLAP_MIN = 0.25    # 두 영상 모두 이만큼은 멈춰 있어야 겹치기 후보를 만든다
 OVERLAP_SPILL = 0.25  # 멈춘 구간 뒤 움직임이 막 시작되는 부분도 이만큼은 겹치기에 넣을 수 있다
 
@@ -193,10 +195,11 @@ class Job:
         lmax = min(mx, min(sa, sb) + spill, room_a - 1, room_b - 1) if min(sa, sb) >= round(f * OVERLAP_MIN) else 0
         # 카메라 따라가기 (중간본 33): 한쪽은 멈춰 있고 다른 쪽은 카메라만 움직이면(화면 전체가 함께), 멈춘 쪽을
         # 그 움직임에 맞춰 같이 움직이며 겹친다 → 멈춘 구간 길이에 묶이지 않고 길게 (생김새 차이를 천천히 넘김)
+        mxf = max(2, round(f * OVERLAP_FOLLOW))
         for side, s_still, s_move in (("b", sb, sa), ("a", sa, sb)):
             if s_still < mx or s_move >= mx:
                 continue
-            L = min(mx, room_a - 1, room_b - 1)
+            L = min(mxf, room_a - 1, room_b - 1)
             if L <= lmax:
                 continue
             if side == "b":              # 앞 영상이 움직임: 끝 L장 동안 화면 전체가 함께 움직였는지
@@ -227,7 +230,8 @@ class Job:
     def morph_len(self, c, o):
         """이 후보에 실제로 쓸 보간 길이(프레임)."""
         f = float(self.fps)
-        sec = (o or {}).get("morph_len") or (OVERLAP_MAX if c.get("kind") == "overlap" else CUT_MORPH)
+        sec = (o or {}).get("morph_len") or ((OVERLAP_FOLLOW if c.get("follow") else OVERLAP_MAX)
+                                             if c.get("kind") == "overlap" else CUT_MORPH)
         n = max(2, round(f * float(sec)))
         if c.get("kind") == "overlap":
             n = min(n, c["lmax"])
@@ -257,6 +261,7 @@ class Job:
             p.window, p.ease = (-cc, L - 1 - cc), True
             p.info.update(kind="overlap", morph_window=list(p.window), overlap_frames=L,
                           morph_method=method if (method != "rife" or morph.rife_ready()) else "opencv")
+            p.fps = float(self.fps)
             self._follow_soft(p, c, get_a, get_b)
             return p
         p = make_plan(get_a, get_b, c["a"], c["b"], A.last, B.last, do_color=o["color"], do_align=o["align"],
@@ -322,24 +327,61 @@ class Job:
             if Ms:
                 p.follow = {"side": side, "M": Ms}
                 p.info["follow"] = {"side": side, "frames": len(Ms)}
-                # 카메라를 이미 맞췄으니 섞기는 디졸브로 (중간본 34: 모핑은 흐름으로 또 끌어 가운데가 흐려지고
-                # 화면 가장자리 줄을 안쪽으로 끌어들였다 — 손으로 한 장면 10 컷2-1→2-2는 따라가기 + 디졸브)
+                # 카메라를 이미 맞췄으니 섞기는 디졸브로 (모핑은 흐름으로 또 끌어 가운데가 흐려지고 가장자리 줄을 끌어들였다)
                 p.blend = "dissolve"
                 p.info["blend"] = "dissolve"
-                # 질감 지키기: 서로 다른 잔결(안개·얼음 무늬)을 반씩 섞으면 가운데에서 잔결이 줄어 흐려 보인다 → 섞은 만큼 되살린다
-                fa0, fb1 = get_a(p.a + d0), get_b(p.b + d1)
-                m = texture.focus_mask(fa0)
-                if int(m.sum()) < 2000:
-                    m = None
-                ea = texture.region_energy([fa0], m) if m is not None else texture.energy([fa0])
-                eb = texture.region_energy([fb1], m) if m is not None else texture.energy([fb1])
-                if ea > 1e-6 and eb > 1e-6:
-                    p.info["texkeep"] = {"a": round(ea, 3), "b": round(eb, 3)}
+                p.ease = True
+                Job._prep(p, get_a, get_b)
+                return
         fa, fb = get_a(p.a + d0), get_b(p.b + d1)
         sa, sb = follow.soft_sigma(fa, fb), follow.soft_sigma(fb, fa)
         if sa or sb:
             p.soft = {"side": "a" if sa else "b", "sigma": sa or sb}
             p.info["soft"] = dict(p.soft)
+
+    @staticmethod
+    def _prep(p, get_a, get_b):
+        """따라가기 겹치기의 넘어가기 준비 (손으로 한 장면 10 컷2-1→2-2와 같게, 중간본 36):
+        섞기 PREP_LEAD 초 앞부터 섞기 끝까지, 또렷한 쪽을 서서히 흐리게 해 다른 쪽 질감에, 밝기도 다른 쪽에 맞춘다.
+        (섞는 동안 또렷한 두 안개 무늬가 함께 보이면 두 겹으로 보인다 — 먼저 한쪽을 부드럽게 해 두고 섞는다)"""
+        d0, d1 = p.window
+        L = d1 - d0 + 1
+        fa = get_a(p.a + d1)                               # 앞 영상 마지막 장
+        fb = p.correct_b(get_b(p.b + d0), p.b + d0)        # 뒤 영상 첫 장 (보이는 모습)
+        sa, sb = follow.match_sigma(fa, fb), follow.match_sigma(fb, fa)
+        if sa:
+            side, sig = "a", sa
+        elif sb:
+            side, sig = "b", sb
+        else:                                              # 질감이 같으면 밝기만 — 움직이는 쪽을
+            side, sig = ("a" if p.follow["side"] == "b" else "b"), 0.0
+        la = float(cv2.cvtColor(fa, cv2.COLOR_BGR2LAB)[..., 0].mean())
+        lb = float(cv2.cvtColor(fb, cv2.COLOR_BGR2LAB)[..., 0].mean())
+        dl = (lb - la) if side == "a" else (la - lb)
+        dl = float(np.clip(dl, -12, 12)) if abs(dl) >= 0.25 else 0.0
+        if not sig and not dl:
+            return
+        n = L + max(1, round(float(p.fps or 24) * PREP_LEAD))
+        edge = (p.a + d1) if side == "a" else (p.b + d0)
+        p.prep = {"side": side, "n": int(n), "edge": int(edge), "sigma": round(sig, 2), "dl": round(dl, 2)}
+        p.info["prep"] = dict(p.prep)
+
+    @staticmethod
+    def _prep_fx(p, side, n, frame):
+        pr = getattr(p, "prep", None)
+        if not pr or pr["side"] != side:
+            return frame
+        N, e = pr["n"], pr["edge"]
+        t = (n - (e + 1 - N)) / N if side == "a" else (e + N - n) / N
+        if t <= 0:
+            return frame
+        t = min(1.0, t)
+        w = t * t * (3 - 2 * t)
+        if pr["sigma"] * w > 0.05:
+            frame = follow.blur(frame, pr["sigma"] * w)
+        if pr["dl"]:
+            frame = texture.shift_l(frame, pr["dl"] * w)
+        return frame
 
     @staticmethod
     def _overlap_fx(p, d, fa, fb, mix):
@@ -397,34 +439,30 @@ class Job:
             mix = p.mix_at(n - p.a)
             if mix is not None:
                 d = n - p.a
-                fa, fb = Job._overlap_fx(p, d, proc(k, n), proc(k + 1, p.b + d), mix)
+                fa = Job._prep_fx(p, "a", n, proc(k, n))
+                fb = Job._prep_fx(p, "b", p.b + d, proc(k + 1, p.b + d))
+                fa, fb = Job._overlap_fx(p, d, fa, fb, mix)
                 return Job._blend(p, fa, fb, mix)
         if k > 0:                               # 앞 이음매의 보간 구간 (뒤쪽)
             p = plans[k - 1]
             d = n - p.b
             mix = p.mix_at(d)
             if mix is not None and d > 0:
-                fa, fb = Job._overlap_fx(p, d, proc(k - 1, p.a + d), proc(k, n), mix)
+                fa = Job._prep_fx(p, "a", p.a + d, proc(k - 1, p.a + d))
+                fb = Job._prep_fx(p, "b", n, proc(k, n))
+                fa, fb = Job._overlap_fx(p, d, fa, fb, mix)
                 return Job._blend(p, fa, fb, mix)
-        return proc(k, n)
+        f = proc(k, n)
+        if k < len(plans):                      # 넘어가기 준비 (보간 구간 밖)
+            f = Job._prep_fx(plans[k], "a", n, f)
+        if k > 0:
+            f = Job._prep_fx(plans[k - 1], "b", n, f)
+        return f
 
     @staticmethod
     def _blend(p, fa, fb, mix):
         if p.blend == "dissolve":
             out = cv2.addWeighted(fa, 1.0 - mix, fb, mix, 0)
-            tk = p.info.get("texkeep") if p.info else None
-            if tk:
-                ea, eb = tk["a"], tk["b"]
-                if p.soft:                     # 또렷한 쪽은 넘어가는 만큼 흐리게 하므로 그만큼 잔결이 줄어 있다
-                    if p.soft["side"] == "a":
-                        ea = ea + (eb - ea) * mix
-                    else:
-                        eb = eb + (ea - eb) * (1 - mix)
-                mixed = ((1 - mix) ** 2 * ea * ea + mix * mix * eb * eb) ** 0.5
-                want = (1 - mix) * ea + mix * eb
-                amt = min(0.6, max(0.0, want / max(mixed, 1e-6) - 1.0))
-                if amt > 0.02:
-                    out = texture.apply_sharp(out, amt)
             return out
         return morph.between(fa, fb, mix, p.method)
 

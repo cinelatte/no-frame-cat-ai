@@ -294,8 +294,9 @@ class Export:
         from . import seamwork
         vids = [m for m in p.media if m.kind == "video" and os.path.exists(m.path)]
         tags = nio.color_tags(seamwork.color_of(vids[0].path)) if vids else []   # 원본의 색 정보 태그를 결과에도
+        # 넘기는 화면(-i -)에도 같은 태그를 붙인다: 결과에만 붙이면 FFmpeg 9.1은 넘긴 화면을 다른 색 방식으로 보고 영상 전체 색을 한 번 더 바꾼다(중간본 34 → 어두워짐)
         enc = subprocess.Popen([ff, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{W}x{H}", "-r", rate,
-                                "-i", "-", "-i", wav, "-map", "0:v", "-map", "1:a", *vf, "-c:v", "libx264", "-preset", "medium",
+                                *tags, "-i", "-", "-i", wav, "-map", "0:v", "-map", "1:a", *vf, "-c:v", "libx264", "-preset", "medium",
                                 "-crf", FINAL_CRF, "-pix_fmt", "yuv420p", *tags, "-c:a", "aac", "-b:a", "320k",
                                 "-frames:v", str(total), "-movflags", "+faststart", path + ".part.mp4"],
                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **NOWIN)
