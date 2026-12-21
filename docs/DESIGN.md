@@ -268,6 +268,17 @@ Project   프로젝트 하나
 - 28.3 진짜 원인: `sendLayout`의 `free = !S.modal || S.modalDock`가 질문 창이 열렸을 때 `undefined`가 되어 `show` 값이 빠진 채 갔고,
   `place`가 빠진 값을 '보이기'로 읽었다. → JS는 `!!`로 참·거짓만, `place`는 `show is True`일 때만 보인다.
 
+### 9.18 중간본 40 (AI 검사 공통 부품 · 정확도 시험)
+- `nfcedit/aicheck.py`: 기능 ①(컷 연결 눈 검사)·A(생성 결함)·②(이어진 컷인지)의 항목(code)·묻는 글(영어, 답은 JSON 하나·설명은 한국어)·장면 고르기·답 읽기.
+  - ①: REF_A·REF_B(처리 전 원본) + 처리 뒤 t=-12,-4,-1,0,+1,+4,+12,+24 (긴 변 1024) + 확대 3장(t=-1,+1,+12, 같은 자리). 확대 자리는 처리 뒤와 원본의 윤곽 차이가 '한곳에 튀는' 곳(가장 큰 값÷평균, 가장자리 5% 뺌) — 겹치기·따라가기는 화면 전체가 조금씩 바뀌므로 합이 아니라 튀는 곳. 원본이 없으면 초점 맞은 곳.
+  - 이어진 곳(cont)·다른 숏(shot)을 묻는 글에 밝힌다: 다른 숏에서는 위치·색 튐을 묻지 않는다. 겹침·일그러짐·과선명·줄·흐려짐은 원본에 이미 있으면 처리 문제가 아니다.
+  - A: 고르게 6장 + 끝 1초·0.25초 앞 (맨 끝 장은 못 읽는 영상이 있음). desc 칸은 나중 '컷 설명' 자리.
+  - 답 검사: 모르는 항목·범위 밖 값은 버림, severity 1~3·sure 0~1로 자름. '문제'는 severity 2 이상.
+- `aiapi`: 글과 장면을 순서대로 섞어 보낼 수 있게(parts, 장면마다 이름표). ask()는 둘 다일 때 취소를 스레드 밖으로 넘김. estimate().
+- `nfcedit/aieval.py` + 프로젝트 칸 'AI 검사 시험': 시험 묶음(truth.json + cases/<id>/NN.jpg, lab/76_aieval_build.py로 만듦)을 실제 기능과 같은 장면·묻는 글로 묻고 판정(맞힘·놓침·잘못 찾음·항목 다름·틀림·모르겠음·읽지 못함). 사례 3개씩 함께. 둘 다면 같게 판단한 수. 보고서 .txt(사례 이름·정답·AI 답 글·숫자 — 장면·키·경로 없음).
+- 시험 묶음 79곳: ① 33 (실제: 장면 10 중간본 34 나쁨 2·36 좋음 2, 31컷 이어진 곳 9·다른 숏 6 좋음 / 흉내 낸 실패 14: 겹침·과선명·위치 튐·색 튐·가장자리 줄·흐려짐·일그러짐 각 2), A 16 (깨끗 7·애매 5·흉내 낸 결함 4: 생김·반투명·무너짐·얼굴), ② 30 (truth30, 13번 애매). 애매한 것은 점수 밖.
+- 시험: test_core AIEvalTest, lab/77_aieval_ui.py (devserver2 NFC_DEV_FAKE_AI=1).
+
 ### 9.17 중간본 39 (AI API 기반: Claude·ChatGPT — 기능은 아직 없음)
 - `nfcedit/aiapi.py`: PROVIDERS = claude(`/v1/messages`, Bearer + anthropic-version 2026-10-21) · openai(`/v1/responses`, Bearer, input_image data URL detail high, max_output_tokens는 생각 토큰 몫으로 2배). 2026-12 가격표·이름, 가짜 키로 두 곳 모두 401 응답까지 확인.
 - 키는 Windows 자격 증명 관리자에만(`NoFrameCat/ClaudeAPI`, `NoFrameCat/OpenAIAPI` 따로, advapi32 CredWriteW/CredReadW를 ctypes로). '이 PC에 기억하기'를 끄면 메모리에만. 설정·프로젝트·기록 파일에는 키를 쓰지 않는다.

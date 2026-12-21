@@ -1019,7 +1019,8 @@ function renderInspector0() {
     <span class="k">검사에 쓸 AI</span><span class="v"><select id="aiUse" title="컷 검사·애매한 판단·프롬프트 쓰기·색감 추천에 쓸 AI">${Object.entries(AI_USE).map(([k, n]) => `<option value="${k}"${k === (S.settings.ai_use || "claude") ? " selected" : ""}>${n}</option>`).join("")}</select></span></div>
     ${aiUseNote()}
     <div class="row" style="display:flex;gap:6px"><button class="small primary" data-act="ai_claude">Claude API 설정</button>
-    <button class="small primary" data-act="ai_openai">ChatGPT API 설정</button></div>`;
+    <button class="small primary" data-act="ai_openai">ChatGPT API 설정</button></div>
+    <div class="row" style="display:flex;gap:6px;margin-top:6px"><button class="small" data-act="ai_eval">AI 검사 시험</button></div>`;
 }
 
 // ── AI API 설정 (중간본 39) — Claude · ChatGPT. 키는 가려진 칸에서 바로 Windows 자격 증명 관리자로 ──
@@ -1081,6 +1082,59 @@ async function aiDialog(pv) {
     status(S.settings[pv + "_on"] ? `${c.name} API를 켰습니다` : `${c.name} API 설정을 저장했습니다`);
     return;
   }
+}
+// ── AI 검사 시험 (중간본 40) — 시험 묶음으로 AI가 문제를 얼마나 잡는지 재 본다 ──
+const EVAL_GROUP = { seam: "① 컷 연결 눈 검사", gen: "A 생성 결함 찾기", kind: "② 이어진 컷인지" };
+async function aiEvalDialog() {
+  for (;;) {
+    const r = await api.aieval_info();
+    if (!r || !r.ok) { toast((r && r.error) || "AI 검사 시험을 열지 못했습니다", { err: true }); return; }
+    if (!r.loaded) {
+      const act = await ask(`<h3>AI 검사 시험</h3><div class="note">받으신 시험 묶음을 푼 폴더(NFC_AI시험묶음)를 골라 주세요.${r.why ? "<br>" + esc(r.why) : ""}</div>`,
+        [["닫기", null], ["폴더 고르기", "pick", "primary"]]);
+      if (act !== "pick") return;
+      const p = await api.aieval_pick();
+      if (!p.ok) toast(p.error, { err: true });
+      if (!p.ok || p.picked) continue;
+      return;
+    }
+    const est = Object.values(r.est);
+    const can = est.filter(x => !x.why);
+    const total = can.reduce((a, x) => a + x.usd, 0);
+    const html = `<h3>AI 검사 시험</h3>
+      <div class="prop" style="grid-template-columns:150px 1fr">${Object.entries(r.counts).map(([g, n]) => `<span class="k">${EVAL_GROUP[g]}</span><span class="v">${n}곳</span>`).join("")}
+      <span class="k">검사에 쓸 AI</span><span class="v">${AI_USE[r.use]}</span>
+      ${est.map(x => `<span class="k">${esc(x.name)}</span><span class="v">${x.why ? esc(x.why) : `${esc(x.model)} · 예상 약 $${x.usd.toFixed(2)} (남은 한도 $${x.left.toFixed(2)})`}</span>`).join("")}</div>
+      <div class="note" style="margin-top:8px">시험 묶음의 장면을 실제 기능과 같은 방법으로 AI에게 보내 정답과 맞춰 봅니다. 몇 분 걸립니다.
+      끝나면 결과를 보여 드리고, '보고서 저장'으로 파일을 저장할 수 있습니다 (장면·키는 들어가지 않습니다).</div>`;
+    const btns = [["닫기", null], ["폴더 바꾸기", "pick"]];
+    if (r.last) btns.push(["지난 결과", "last"]);
+    if (can.length) btns.push([`시험 시작 (약 $${total.toFixed(2)})`, "run", "primary"]);
+    const act = await ask(html, btns);
+    if (act === "pick") { const p = await api.aieval_pick(); if (!p.ok) toast(p.error, { err: true }); continue; }
+    if (act === "last") return aiEvalResult();
+    if (act !== "run") return;
+    const g = await api.aieval_run();
+    if (!g.ok) { toast(g.error, { err: true }); return; }
+    status("AI 검사 시험을 시작했습니다 — 끝나면 결과를 보여 드립니다");
+    return;
+  }
+}
+async function aiEvalResult() {
+  const r = await api.aieval_result();
+  if (!r || !r.ok || !r.has) { toast("시험 결과가 없습니다", { err: true }); return; }
+  const html = `<h3>AI 검사 시험 결과</h3>
+    <div class="note">${esc(r.when)} · ${Object.entries(r.models).map(([n, m]) => `${esc(n)} ${esc(m)}`).join(", ")} · 든 비용 약 $${r.usd.toFixed(3)} · ${Math.round(r.sec)}초</div>
+    <div class="prop" style="margin-top:8px;grid-template-columns:240px 1fr">${r.table.map(([t, x]) => `<span class="k">${esc(t)}</span><span class="v">${esc(x)}</span>`).join("")}</div>
+    <h4 style="margin:10px 0 4px">틀린 곳</h4>
+    <div class="mono" style="max-height:260px;overflow:auto;font-size:11.5px;line-height:1.5">${r.misses.length ? r.misses.map(esc).join("<br>") : "없음"}</div>`;
+  $("modal").classList.add("wide");
+  const act = await ask(html, [["닫기", null], ["보고서 저장", "save", "primary"]]);
+  $("modal").classList.remove("wide");
+  if (act !== "save") return;
+  const s = await api.aieval_save();
+  if (!s.ok) toast(s.error, { err: true });
+  else if (s.saved) status(`보고서를 저장했습니다 (${s.name})`);
 }
 document.addEventListener("change", e => {
   if (e.target.id !== "aiUse") return;
@@ -1270,6 +1324,7 @@ window.nfc = {
     else if (e.type === "toast") toast(e.text, { undo: true });
     else if (e.type === "notice") toast(e.text, { long: true });
     else if (e.type === "ai") { toast(e.text, { err: !e.ok }); if (S.ptab === "diag") loadDiag(); }
+    else if (e.type === "aieval") { if (e.ok) aiEvalResult(); else toast("AI 검사 시험: " + e.text, { err: true, long: true }); }
     else if (e.type === "seam_still") stillToast(e);
     else if (e.type === "seam_table") openChecklistSoon();        // 분석이 끝나면 체크리스트 창을 저절로 (첫 확인 전 줄을 골라)
     else if (e.type === "cl") { if (S.v) { S.v.cl_open = !!e.open; renderTop(); } }
@@ -1967,6 +2022,7 @@ document.addEventListener("click", e => {
     else if (act === "log") api.reveal_log();
     else if (act === "ai_claude") aiDialog("claude");
     else if (act === "ai_openai") aiDialog("openai");
+    else if (act === "ai_eval") aiEvalDialog();
     else if (act === "cache") api.change_cache().then(r => { if (r.ok && r.settings) { S.settings = r.settings; renderInspector(); status("캐시 위치를 바꿨습니다. 준비물을 새 위치에 다시 만듭니다"); } });
     else if (act === "logo") { S.settings.logo = (S.settings.logo || "red") === "red" ? "white" : "red"; api.set_setting("logo", S.settings.logo); renderTop(); renderInspector(); }
     else if (act === "unlink") doOp("unlink", { clip_ids: [...partners(S.sel)] });

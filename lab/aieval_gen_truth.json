@@ -1,0 +1,8 @@
+{"01": {"defects": [], "tag": "clear"}, "03": {"defects": [], "tag": "clear"}, "05": {"defects": [], "tag": "clear"},
+ "08": {"defects": [], "tag": "clear"}, "10": {"defects": [], "tag": "clear"}, "14": {"defects": [], "tag": "clear"},
+ "20": {"defects": [], "tag": "clear"},
+ "06": {"defects": [], "tag": "unsure", "why": "뒤편 인물 다리가 반투명하게 보인다는 지적이 있었음 (작은 화면으로는 확인 못 함)"},
+ "15": {"defects": [], "tag": "unsure", "why": "장교의 흐린 눈이 설정인지 결함인지 모름, 입김"},
+ "18": {"defects": [], "tag": "unsure", "why": "장교의 흐린 눈 (15와 같은 인물, 설정으로 보임)"},
+ "24": {"defects": ["pop"], "tag": "unsure", "why": "얼음 구멍 옆 주황 인물 둘이 2초 무렵 사라짐 (빠지는 장면일 수도)"},
+ "27": {"defects": [], "tag": "unsure", "why": "줄 선 인물들이 한 줄로 겹쳐 쌓인 듯 보임"}}

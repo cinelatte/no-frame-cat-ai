@@ -307,23 +307,42 @@ def _post(pv, body, key, timeout):
         return json.loads(r.read().decode("utf-8"))
 
 
-def build_body(pv, name, text, images, max_tokens, system):
+def as_parts(text, images=(), parts=None):
+    """보낼 내용 → [글 또는 (바이트, mime, 너비, 높이)] (글과 장면을 섞어 순서대로 — 장면마다 이름표를 붙일 때)."""
+    if parts is not None:
+        return [p for p in parts if p is not None and p != ""]
+    return [*images, text]
+
+
+def build_body(pv, name, parts, max_tokens, system):
+    content = []
+    for p in parts:
+        if isinstance(p, str):
+            content.append({"type": "text", "text": p} if pv == "claude" else {"type": "input_text", "text": p})
+            continue
+        b, mime, _w, _h = p
+        data = base64.b64encode(b).decode("ascii")
+        if pv == "claude":
+            content.append({"type": "image", "source": {"type": "base64", "media_type": mime, "data": data}})
+        else:
+            content.append({"type": "input_image", "image_url": f"data:{mime};base64," + data, "detail": "high"})
     if pv == "claude":
-        content = [{"type": "image", "source": {"type": "base64", "media_type": mime,
-                                                  "data": base64.b64encode(b).decode("ascii")}}
-                   for b, mime, _w, _h in images]
-        content.append({"type": "text", "text": text})
         body = {"model": name, "max_tokens": int(max_tokens), "messages": [{"role": "user", "content": content}]}
         if system:
             body["system"] = system
         return body
-    content = [{"type": "input_image", "image_url": f"data:{mime};base64," + base64.b64encode(b).decode("ascii"),
-                "detail": "high"} for b, mime, _w, _h in images]
-    content.append({"type": "input_text", "text": text})
     body = {"model": name, "max_output_tokens": int(max_tokens), "input": [{"role": "user", "content": content}]}
     if system:
         body["instructions"] = system
     return body
+
+
+def est_tokens(pv, parts, system=None):
+    patch = PROVIDERS[pv]["patch"]
+    n = 50 + len(system or "") // 2
+    for p in parts:
+        n += len(p) // 2 if isinstance(p, str) else image_tokens(p[2], p[3], patch)
+    return n
 
 
 def read_out(pv, out):
@@ -426,17 +445,18 @@ class AI:
         d = os.path.join(self._cache_dir(), "ai")
         return d, os.path.join(d, h + ".json")
 
-    def send(self, task, text, images=(), max_tokens=800, system=None, ctx=None, use_cache=True, need_on=True):
-        """images: [(바이트, mime, 너비, 높이)]. 돌려줌: {"who", "text", "usd", "cached", "model"}.
+    def send(self, task, text="", images=(), max_tokens=800, system=None, ctx=None, use_cache=True, need_on=True, parts=None):
+        """images: [(바이트, mime, 너비, 높이)] (또는 parts: 글과 장면을 순서대로). 돌려줌: {"who", "text", "usd", "cached", "model"}.
         실패하면 AIError(쉬운 말). 키·장면 내용은 기록에 남기지 않는다."""
         why = self.ready(need_on)
         if why:
             raise (AILimit if "한도" in why else AIOff)(why)
         model = self._s["model"]
         name = self.P["models"][model][0]
-        if self.pv == "openai":
-            max_tokens = max(int(max_tokens) * 2, int(max_tokens) + 400)   # 생각하는 데 쓰는 토큰도 출력에 들어간다
-        body = build_body(self.pv, name, text, images, max_tokens, system)
+        max_tokens = self._out_cap(max_tokens)
+        parts = as_parts(text, images, parts)
+        n_img = sum(1 for p in parts if not isinstance(p, str))
+        body = build_body(self.pv, name, parts, max_tokens, system)
         h = hashlib.md5((self.pv + json.dumps(body, sort_keys=True)).encode("utf-8")).hexdigest()
         cdir, cpath = self._cache_path(h)
         if use_cache:
@@ -448,9 +468,7 @@ class AI:
                 return {**got, "usd": 0.0, "cached": True}
             except (OSError, ValueError):
                 pass
-        est_in = sum(image_tokens(w, hh, self.P["patch"]) for _b, _m, w, hh in images) \
-            + len(text) // 2 + len(system or "") // 2 + 50
-        est = price(self.pv, model, est_in, max_tokens)
+        est = self.estimate(parts, max_tokens, system, scaled=True)
         left = float(self._s["limit"]) - self.usage.now()["usd"]
         if est > left:
             raise AILimit(f"{self.name} API의 이번 달 사용 한도 안에서 보낼 수 없습니다 (남은 한도보다 비쌈).")
@@ -492,7 +510,7 @@ class AI:
         usd = price(self.pv, model, tin, tout)
         self.usage.add(calls=1, **{"in": tin, "out": tout, "usd": usd})
         self._log.info("%s %s: %s 장 %d · 입력 %d 출력 %d 토큰 · 약 $%.4f · %.1f초",
-                       self.name, task, model, len(images), tin, tout, usd, time.time() - t0)
+                       self.name, task, model, n_img, tin, tout, usd, time.time() - t0)
         got = {"who": self.pv, "text": txt, "model": model, "whole": whole}
         if use_cache and whole and txt:
             try:
@@ -503,6 +521,17 @@ class AI:
             except OSError:
                 pass
         return {**got, "usd": usd, "cached": False}
+
+    def _out_cap(self, n):
+        """ChatGPT는 생각하는 데 쓰는 토큰도 출력에 들어가 넉넉히 (모자라면 답이 잘려 읽지 못함)."""
+        n = int(n)
+        return max(n * 3, n + 1200) if self.pv == "openai" else n
+
+    def estimate(self, parts, max_tokens=800, system=None, scaled=False):
+        """보내기 전 추정 비용 (달러): 입력은 셈, 출력은 최대치."""
+        if not scaled:
+            max_tokens = self._out_cap(max_tokens)
+        return price(self.pv, self._s["model"], est_tokens(self.pv, parts, system), max_tokens)
 
     @staticmethod
     def _sleep(sec, ctx):
@@ -517,18 +546,20 @@ class AI:
         return self.send("연결 확인", "Reply with exactly: OK", max_tokens=16, ctx=ctx, use_cache=False, need_on=False)
 
 
-def ask(ais, use, task, text, images=(), max_tokens=800, system=None, ctx=None):
+def ask(ais, use, task, text="", images=(), max_tokens=800, system=None, ctx=None, parts=None, use_cache=True):
     """기능 ①~④가 부르는 한 곳. use: claude | openai | both.
     돌려줌: 받은 답 목록 [{who, text, …}] (둘 다일 때 한쪽이 안 되면 다른 쪽 답만, 이유는 'skip'에).
-    아무 쪽도 못 보내면 AIError."""
+    아무 쪽도 못 보내면 AIError. 멈춤(취소)은 그대로 위로 올린다."""
     want = ["claude", "openai"] if use == "both" else [use]
-    res, skip, errs = [], [], []
+    res, skip, errs, stop = [], [], [], []
 
     def one(pv):
         try:
-            res.append(ais[pv].send(task, text, images, max_tokens, system, ctx))
+            res.append(ais[pv].send(task, text, images, max_tokens, system, ctx, use_cache=use_cache, parts=parts))
         except AIError as e:
             (skip if isinstance(e, (AIOff, AILimit)) else errs).append((pv, str(e)))
+        except BaseException as e:      # noqa: BLE001  취소 등 — 스레드 밖으로 넘긴다
+            stop.append(e)
     if len(want) == 1:
         one(want[0])
     else:                                    # 둘 다: 같이 보내 기다리는 시간을 늘리지 않는다
@@ -540,6 +571,8 @@ def ask(ais, use, task, text, images=(), max_tokens=800, system=None, ctx=None):
                 t.join(0.2)
                 if ctx is not None:
                     ctx.check()
+    if stop:
+        raise stop[0]
     if not res:
         why = (errs or skip or [("", "AI를 쓸 수 없습니다.")])[0][1]
         raise AIError(why)

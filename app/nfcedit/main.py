@@ -171,7 +171,8 @@ def main():
 
         def save_file(self, start, name, kind):
             types = {"mp4": "MP4 영상 (*.mp4)", "wav": "WAV 소리 (*.wav)", "mp3": "MP3 소리 (*.mp3)",
-                     "mov": "MOV 영상 (*.mov)", "mkv": "MKV 영상 (*.mkv)", "webm": "WebM 영상 (*.webm)", "m4v": "M4V 영상 (*.m4v)"}
+                     "mov": "MOV 영상 (*.mov)", "mkv": "MKV 영상 (*.mkv)", "webm": "WebM 영상 (*.webm)", "m4v": "M4V 영상 (*.m4v)",
+                     "txt": "글 파일 (*.txt)"}
             r = holder["w"].create_file_dialog(webview.FileDialog.SAVE, directory=start or "",
                                                save_filename=f"{name}.{kind}", file_types=(types.get(kind, "모든 파일 (*.*)"),))
             if not r:

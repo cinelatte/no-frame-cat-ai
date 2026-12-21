@@ -253,6 +253,107 @@ class Api:
         self._q.add("ai", run, lane="net", prio=5, key=f"ai:test:{pv}", label=f"{c.name} 연결 확인")
         return {}
 
+    # ── AI 검사 시험 (중간본 40) ───────────────────────────
+    def _eval_load(self, folder=None):
+        from . import aieval
+        return aieval.load(folder or self._settings.get("aieval_dir", ""))
+
+    @safe
+    def aieval_info(self):
+        """시험 묶음 상태와 켜진 AI별 추정 비용."""
+        from . import aieval
+        folder = self._settings.get("aieval_dir", "")
+        out = {"folder": folder, "ok": True, "loaded": False, "use": self.ai_use(), "est": {}, "why": "",
+               "last": bool(getattr(self, "_aieval_last", None))}
+        if not folder:
+            return out
+        try:
+            ev = self._eval_load()
+        except aieval.EvalError as e:
+            out["why"] = str(e)
+            return out
+        out.update(loaded=True, name=ev["name"], counts=aieval.counts(ev),
+                   groups={g: n for g, n in aieval.GROUPS.items()})
+        for pv in (["claude", "openai"] if self.ai_use() == "both" else [self.ai_use()]):
+            a = self.ai(pv)
+            out["est"][pv] = {"usd": aieval.estimate(ev, a), "why": a.ready() or "", "name": a.name,
+                              "model": a.view()["model"], "left": a.view()["left"]}
+        return out
+
+    @safe
+    def aieval_pick(self):
+        from . import aieval
+        got = self._dialogs.pick_folder(self._settings.get("aieval_dir", "")) if self._dialogs else None
+        if not got:
+            return {"picked": False}
+        try:
+            self._eval_load(got)
+        except aieval.EvalError as e:
+            return {"ok": False, "error": str(e)}
+        self._settings["aieval_dir"] = got
+        self._save_settings()
+        return {"picked": True}
+
+    @safe
+    def aieval_run(self):
+        """AI 검사 시험 (net 작업). 끝나면 'aieval' 알림."""
+        from . import aieval
+        ev = self._eval_load()
+        use = self.ai_use()
+        whos = ["claude", "openai"] if use == "both" else [use]
+        ok = [w for w in whos if self.ai(w).ready() is None]
+        if not ok:
+            raise ValueError(self.ai(whos[0]).ready())
+        if len(ok) < len(whos):
+            use = ok[0]
+        ais = {w: self.ai(w) for w in (["claude", "openai"] if use == "both" else [use])}
+
+        def run(ctx):
+            from . import aiapi
+
+            def prog(i, n):
+                ctx.progress(i / n, f"AI 검사 시험 중 ({i} / {n})")
+            try:
+                res = aieval.run(ev, ais, use, ctx=ctx, progress=prog)
+            except (aiapi.AIError, aieval.EvalError, OSError) as e:
+                self._notify({"type": "aieval", "ok": False, "text": str(e)})
+                return
+            self._aieval_last = res
+            self._log.info("AI 검사 시험: %s · 약 $%.3f · %.0f초", ", ".join(f"{t} {x}" for t, x in aieval.table(res)),
+                           res["usd"], res["sec"])
+            self._notify({"type": "aieval", "ok": True})
+        self._q.add("ai", run, lane="net", prio=3, key="ai:eval", label="AI 검사 시험")
+        self._push_jobs()
+        return {"use": use}
+
+    @safe
+    def aieval_result(self):
+        from . import aieval
+        res = getattr(self, "_aieval_last", None)
+        if not res:
+            return {"has": False}
+        return {"has": True, "when": res["when"], "usd": res["usd"], "sec": res["sec"],
+                "models": {aieval.NAME[w]: self.ai(w).P["models"].get(res["models"][w], ("", 0, 0, res["models"][w]))[3]
+                           for w in res["whos"]},
+                "table": aieval.table(res), "misses": aieval.misses(res)[:60]}
+
+    @safe
+    def aieval_save(self):
+        from . import aieval
+        res = getattr(self, "_aieval_last", None)
+        if not res:
+            raise ValueError("저장할 시험 결과가 없습니다")
+        if not self._dialogs or not hasattr(self._dialogs, "save_file"):
+            raise ValueError("저장 창을 열 수 없습니다")
+        name = "NFC_AI검사시험_" + res["when"].replace("-", "").replace(" ", "_").replace(":", "")
+        got = self._dialogs.save_file(self._settings.get("last_dir", ""), name, "txt")
+        if not got:
+            return {"saved": False}
+        with open(got, "w", encoding="utf-8") as f:
+            f.write(aieval.report_text(res))
+        self._log.info("AI 검사 시험 보고서 저장")
+        return {"saved": True, "name": os.path.basename(got)}
+
     @safe
     def ai_set_use(self, use):
         if use not in ("claude", "openai", "both"):

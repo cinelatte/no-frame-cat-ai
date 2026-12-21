@@ -1792,3 +1792,193 @@ class AIBaseTest(unittest.TestCase):
             for f in fs:
                 with open(os.path.join(root, f), "rb") as fh:
                     self.assertNotIn(self.KEY.encode(), fh.read())
+
+
+class AIEvalTest(unittest.TestCase):
+    """중간본 40: AI 검사 공통 부품과 정확도 시험 — 답 읽기·판정·두 AI·보고서(장면·키·경로 없음)."""
+
+    def ev_folder(self):
+        import cv2
+        import numpy as np
+        d = tempfile.mkdtemp()
+        cases = []
+        for cid, g, truth, kind in (("s_bad", "seam", {"bad": True, "codes": ["double"]}, "cont"),
+                                    ("s_ok", "seam", {"bad": False, "codes": []}, "shot"),
+                                    ("g_ok", "gen", {"defects": [], "tag": "clear"}, None),
+                                    ("g_un", "gen", {"defects": [], "tag": "unsure"}, None),
+                                    ("k_c", "kind", {"kind": "cont", "amb": False}, None),
+                                    ("k_amb", "kind", {"kind": "cont", "amb": True}, None)):
+            os.makedirs(os.path.join(d, "cases", cid))
+            cv2.imwrite(os.path.join(d, "cases", cid, "01.jpg"), np.full((64, 96, 3), 90, np.uint8))
+            c = {"id": cid, "group": g, "truth": truth, "note": cid, "layout": [{"text": "t=+0"}, {"img": "01.jpg", "w": 96, "h": 64}]}
+            if kind:
+                c["kind"] = kind
+            cases.append(c)
+        with open(os.path.join(d, "truth.json"), "w", encoding="utf-8") as f:
+            json.dump({"ver": 1, "name": "시험", "cases": cases}, f, ensure_ascii=False)
+        return d
+
+    @staticmethod
+    def answer(body):
+        """가짜 AI: 사례에 따라 정해진 답."""
+        s = json.dumps(body)
+        if "This join is a CONTINUOUS join" in s:
+            return '{"issues": [{"code": "double", "t": [0, 1], "where": "안개", "severity": 3, "sure": 0.9}], "note": "겹침"}'
+        if "This join is a SHOT CHANGE" in s:
+            return '앞 설명 {"issues": [{"code": "nope", "severity": 2}, {"code": "sharp", "t": [1], "severity": 1, "sure": 0.4}]}'
+        if "defects" in s:
+            return '{"defects": [], "note": "깨끗"}'
+        return '{"kind": "shot", "sure": 0.7, "why": "다른 각도"}'
+
+    def ais(self, d):
+        from nfcedit import aiapi
+        out = {}
+        for pv in ("claude", "openai"):
+            def post(body, key, timeout, pv=pv):
+                t = self.answer(body)
+                if pv == "claude":
+                    return {"content": [{"type": "text", "text": t}], "usage": {"input_tokens": 500, "output_tokens": 60}}
+                return {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": t}]}],
+                        "usage": {"input_tokens": 500, "output_tokens": 60}}
+            a = aiapi.AI(pv, d, {}, lambda: None, lambda: d, AIBaseTest.Log(), keys=aiapi.KeyStore(AIBaseTest.FakeCred()), post=post)
+            a.set(notice=True, limit=10)
+            a.set(on=True)
+            a.keys.set(AIBaseTest.KEY)
+            out[pv] = a
+        return out
+
+    def test_read_and_judge(self):
+        from nfcedit import aicheck as ac, aieval
+        r = ac.read_seam('x {"issues": [{"code": "warp", "t": [0, "a", 1], "severity": 9, "sure": 2}, {"code": "zzz"}]}')
+        self.assertEqual(r["issues"], [{"code": "warp", "t": [0, 1], "where": "", "severity": 3, "sure": 1.0}])
+        bad = {"group": "seam", "truth": {"bad": True, "codes": ["double"]}}
+        ok = {"group": "seam", "truth": {"bad": False, "codes": []}}
+        j = aieval.judge
+        self.assertEqual(j(bad, '{"issues": [{"code": "double", "severity": 2}]}')["verdict"], "right")
+        self.assertEqual(j(bad, '{"issues": [{"code": "sharp", "severity": 2}]}')["verdict"], "code")
+        self.assertEqual(j(bad, '{"issues": [{"code": "double", "severity": 1}]}')["verdict"], "miss")
+        v = j(ok, '{"issues": [{"code": "sharp", "severity": 1}]}')
+        self.assertEqual((v["verdict"], v["verdict1"]), ("right", "false"))
+        self.assertEqual(j(ok, "읽을 수 없는 답")["verdict"], "unread")
+        k = j({"group": "kind", "truth": {"kind": "cont", "amb": True}}, '{"kind": "shot"}')
+        self.assertEqual((k["verdict"], k["scored"]), ("wrong", False))
+        g = j({"group": "gen", "truth": {"defects": ["pop"], "tag": "clear"}}, '{"defects": [{"code": "pop", "severity": 2}]}')
+        self.assertEqual(g["verdict"], "right")
+        with self.assertRaises(Exception):
+            ac.read_kind('{"kind": "maybe"}')
+
+    def test_focus_box_and_times(self):
+        import cv2
+        import numpy as np
+        from nfcedit import aicheck as ac
+        f = np.full((1080, 1920, 3), 60, np.uint8)
+        f[300:700, 1200:1600] = (np.indices((400, 400)).sum(0) % 2 * 255)[..., None]   # 잔결이 많은 곳
+        x, y, s = ac.focus_box(f)
+        self.assertTrue(x <= 1300 and x + s >= 1500 and y <= 400 and y + s >= 600, (x, y, s))
+        g = f.copy()                                                         # 처리로 바뀐 곳 (왼쪽 위만 겹침)
+        g[100:400, 100:400] = cv2.addWeighted(f[100:400, 100:400], 0.5, np.roll(f, 40, 1)[100:400, 100:400], 0.5, 0)
+        g[100:400, 100:400] = cv2.GaussianBlur(g[100:400, 100:400], (0, 0), 0.1)
+        g[150:350, 150:350] = (np.indices((200, 200)).sum(0) % 3 * 120)[..., None]
+        box, peak = ac.change_box([(g, f)])
+        self.assertIsNotNone(box)
+        self.assertTrue(box[0] <= 200 and box[1] <= 200, box)
+        self.assertEqual(ac.change_box([(f, f)])[0], None)                  # 바뀐 곳 없음 → 초점 맞은 곳으로
+        t = ac.gen_times(10.0)
+        self.assertEqual(len(t), 8)
+        self.assertTrue(max(t) <= 9.75 and min(t) > 0)
+
+    def test_seam_layout(self):
+        import numpy as np
+        from nfcedit import aicheck as ac
+        rng = np.random.default_rng(1)
+        base = [np.clip(rng.normal(100, 40, (270, 480, 3)), 0, 255).astype(np.uint8) for _ in range(40)]
+        proc = [f.copy() for f in base]
+        for f in proc[12:20]:
+            f[20:90, 20:90] = 255 - f[20:90, 20:90]            # 왼쪽 위만 처리로 바뀜
+        parts = ac.seam_layout(lambda i: proc[i], 12, 40, base[11], base[12], orig=lambda i: base[i])
+        labels = [p for p in parts if isinstance(p, str)]
+        self.assertEqual(labels[:2], [labels[0], labels[1]])
+        self.assertIn("t=-12", labels)
+        self.assertIn("t=+24", labels)
+        self.assertEqual(sum(1 for x in labels if x.startswith("CROP t=")), 3)
+        self.assertEqual(len([p for p in parts if not isinstance(p, str)]), len(labels))   # 이름표마다 장면 하나
+        self.assertEqual(ac.seam_ask("shot")[0][:30], "This join is a SHOT CHANGE: cl"[:30])
+
+    def test_run_both_and_report(self):
+        from nfcedit import aieval
+        d = self.ev_folder()
+        ev = aieval.load(d)
+        self.assertEqual(aieval.counts(ev), {"seam": 2, "gen": 2, "kind": 2})
+        ais = self.ais(tempfile.mkdtemp())
+        self.assertGreater(aieval.estimate(ev, ais["claude"]), 0)
+        res = aieval.run(ev, ais, "both")
+        s = res["summary"]
+        self.assertEqual((s["claude:seam"]["right"], s["claude:seam"]["scored"]), (2, 2))   # 쉬운 쪽 1단계 답은 무시
+        self.assertEqual(s["claude:seam"]["by_code"], {"double": [1, 1]})
+        self.assertEqual((s["openai:gen"]["scored"], s["openai:gen"]["right"]), (1, 1))      # unsure는 점수 밖
+        self.assertEqual((s["claude:kind"]["scored"], s["claude:kind"]["wrong"]), (1, 1))
+        self.assertEqual(s["both:seam"], {"cases": 2, "agree": 2, "agree_right": 2})
+        txt = aieval.report_text(res)
+        self.assertIn("맞힘 2/2", txt)
+        self.assertNotIn(AIBaseTest.KEY, txt)
+        self.assertNotIn(d, txt)                                            # 폴더 경로 없음
+        self.assertNotIn("base64", txt)
+        self.assertTrue(aieval.misses(res))                                  # kind 틀린 곳
+
+    def test_cancel_and_missing_files(self):
+        from nfcedit import aieval
+
+        class Stop(Exception):
+            pass
+
+        class Ctx:
+            n = 0
+
+            def check(self):
+                self.n += 1
+                if self.n > 3:
+                    raise Stop()
+
+            def progress(self, *a):
+                pass
+        d = self.ev_folder()
+        ev = aieval.load(d)
+        with self.assertRaises(Stop):
+            aieval.run(ev, self.ais(tempfile.mkdtemp()), "claude", ctx=Ctx())
+        os.remove(os.path.join(d, "cases", "s_ok", "01.jpg"))
+        with self.assertRaises(aieval.EvalError):
+            aieval.load(d)
+        with self.assertRaises(aieval.EvalError):
+            aieval.load(tempfile.mkdtemp())
+
+    def test_api_flow(self):
+        from nfcedit.api import Api
+        d = tempfile.mkdtemp()
+        ev = self.ev_folder()
+
+        class Dlg:
+            out = os.path.join(tempfile.mkdtemp(), "보고서.txt")
+
+            def pick_folder(self, start):
+                return ev
+
+            def save_file(self, start, name, kind):
+                return self.out
+        a = Api(d, dialogs=Dlg())
+        a._ai_objs.update(self.ais(d))
+        a._settings["claude"], a._settings["openai"] = a._ai_objs["claude"]._s, a._ai_objs["openai"]._s
+        self.assertFalse(a.aieval_info()["loaded"])
+        self.assertTrue(a.aieval_pick()["picked"])
+        info = a.aieval_info()
+        self.assertTrue(info["loaded"] and info["est"]["claude"]["usd"] > 0)
+        done = threading.Event()
+        a._notify = lambda e: e.get("type") == "aieval" and done.set()
+        self.assertTrue(a.aieval_run()["ok"])
+        self.assertTrue(done.wait(30))
+        r = a.aieval_result()
+        self.assertTrue(r["has"] and r["table"])
+        self.assertTrue(a.aieval_save()["saved"])
+        with open(Dlg.out, encoding="utf-8") as f:
+            t = f.read()
+        self.assertIn("AI 검사 시험 보고서", t)
+        self.assertNotIn(AIBaseTest.KEY, t)

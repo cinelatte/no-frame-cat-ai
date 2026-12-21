@@ -6,6 +6,7 @@
 """
 import json
 import os
+import time
 import queue
 import sys
 import tempfile
@@ -45,6 +46,46 @@ class Dialogs:
 
 data = sys.argv[2] if len(sys.argv) > 2 else tempfile.mkdtemp(prefix="nfcdev_")
 api = Api(data, notify=push, dialogs=Dialogs())
+if os.environ.get("NFC_DEV_FAKE_AI"):            # 시험: 진짜 API 대신 가짜 답 (키는 메모리에만)
+    import json as _json
+    from nfcedit import aiapi as _aa
+
+    class _Mem:
+        v = None
+
+        def get(self):
+            return self.v
+
+        def set(self, k):
+            self.v = k
+
+        def delete(self):
+            self.v = None
+
+    def _fake(pv):
+        def post(body, key, timeout):
+            time.sleep(0.3)
+            s = _json.dumps(body)
+            if "This join is a CONTINUOUS join" in s:
+                t = '{"issues": [{"code": "double", "t": [0], "where": "안개", "severity": 2, "sure": 0.8}], "note": ""}'
+            elif "This join is a SHOT CHANGE" in s:
+                t = '{"issues": [], "note": ""}'
+            elif "defects" in s:
+                t = '{"defects": [], "note": ""}'
+            else:
+                t = '{"kind": "cont", "sure": 0.6, "why": ""}'
+            u = {"input_tokens": 9000, "output_tokens": 120}
+            return ({"content": [{"type": "text", "text": t}], "usage": u} if pv == "claude" else
+                    {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": t}]}], "usage": u})
+        return post
+    _orig_ai = api.ai
+
+    def _ai(pv, _o=_orig_ai):
+        if pv not in api._ai_objs:
+            api._ai_objs[pv] = _aa.AI(pv, api._data, api._settings.setdefault(pv, {}), api._save_settings,
+                                      lambda: api._cache, api._log, keys=_aa.KeyStore(_Mem()), post=_fake(pv))
+        return api._ai_objs[pv]
+    api.ai = _ai
 
 
 class DevChecklist:
