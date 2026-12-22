@@ -393,5 +393,5 @@ if __name__ == "__main__":
     order = {"seam": 0, "gen": 1, "kind": 2}
     cases.sort(key=lambda c: (order[c["group"]], c["id"]))
     with open(tp, "w", encoding="utf-8") as f:
-        json.dump({"ver": 1, "name": "NO FRAME CAT AI 검사 시험 묶음", "cases": cases}, f, ensure_ascii=False, indent=1)
+        json.dump({"ver": 3, "name": "NO FRAME CAT AI 검사 시험 묶음", "cases": cases}, f, ensure_ascii=False, indent=1)
     print("사례", len(cases))

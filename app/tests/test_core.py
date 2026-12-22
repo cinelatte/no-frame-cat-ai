@@ -2041,7 +2041,7 @@ class AIEvalTest(unittest.TestCase):
                 c["kind"] = kind
             cases.append(c)
         with open(os.path.join(d, "truth.json"), "w", encoding="utf-8") as f:
-            json.dump({"ver": 1, "name": "시험", "cases": cases}, f, ensure_ascii=False)
+            json.dump({"ver": 3, "name": "시험", "cases": cases}, f, ensure_ascii=False)
         return d
 
     @staticmethod

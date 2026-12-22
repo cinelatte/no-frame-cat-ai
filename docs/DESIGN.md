@@ -281,6 +281,9 @@ Project   프로젝트 하나
   - 화면: 컷 체크리스트 줄과 패널(aisay), 패널 'AI로 검사'(look: 보기만), 다 끝나면 `aiseam` 알림 한 번.
 - 기능별 켬·끔과 모델: settings.ai_feat[기능] = {on, model{pv}}, aiapi.FEATURES에 추천 모델(①은 Opus 5.6, A·②는 Sonnet 5.6). ready인 기능만 화면에. 모델: 고른 것 → 추천 → API 설정의 모델. claude 기본 모델은 Sonnet 5.6.
 - seamsharp 일이 실패하면 sharp_wait에 자리가 남아 뒤 자리를 막을 수 있던 것 고침.
+- 도중에 AI를 못 쓰게 되면(한도·끔): 확인하지 못한 다시 고치기는 남기지 않고 처음 결과로, 이유를 적음(_no_more). 다시 고치는 화면을 만드는 동안 되돌리기를 하면 적용하지 않음(sent·stopped).
+- 시험 묶음3(truth ver 3, 82장면): 정상은 중간본 42 결과, 중간본 37의 띠 3곳은 실제 실패로. 예전 묶음은 열지 않음.
+- 31컷 전체(lab/56 + 가짜 AI): 이어진 9곳 방법·자르기·처리 구간 모두 중간본 37과 같음, 띠 0줄(전: 12번 23줄·15번 18줄), AI가 볼 곳 16곳, 막히는 곳 없음.
 - 시험: test_core EdgeBandTest·AISeamTest, lab/78_aiseam_flow.py(가짜 AI + 진짜 이음매 계산: fix·worse·undo·limit·shot).
 
 ### 9.19 중간본 41 (AI API 설정 고침 · 켜짐 표시 · 모델 목록 · AI 검사 고침 · 모델 비교)

@@ -38,8 +38,8 @@ def load(folder):
             if "img" in it and not os.path.exists(os.path.join(folder, "cases", c["id"], it["img"])):
                 raise EvalError(f"시험 묶음 파일이 빠져 있습니다 ({c['id']}). 묶음을 다시 풀어 주세요.")
     gen = [c for c in cases if c["group"] == "gen"]
-    if gen and not any(c.get("dense") for c in gen):
-        raise EvalError("예전 시험 묶음입니다. 새로 받으신 시험 묶음을 푼 폴더(NFC_AI시험묶음2)를 골라 주세요.")
+    if (gen and not any(c.get("dense") for c in gen)) or int(d.get("ver") or 1) < 3:      # 3: 정답을 바로잡은 판
+        raise EvalError("예전 시험 묶음입니다. 새로 받으신 시험 묶음을 푼 폴더(NFC_AI시험묶음3)를 골라 주세요.")
     return {"name": d.get("name", ""), "cases": cases, "folder": folder}
 
 
@@ -128,7 +128,7 @@ def judge(c, r, over=False):
         out["verdict"] = "unsure" if r["kind"] == "unsure" else ("right" if r["kind"] == t["kind"] else "wrong")
         return out
     want = set(t.get("codes") or t.get("defects") or [])
-    f = {i["code"] for i in ac.found(r["issues"] if g == "seam" else r["defects"], MIN_SEV)}
+    f = {i["code"] for i in (ac.problems(r["issues"]) if g == "seam" else ac.found(r["defects"], MIN_SEV))}
     if over:
         f.add("sharp")
     out["codes"] = sorted(f)

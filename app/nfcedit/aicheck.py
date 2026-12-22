@@ -414,6 +414,14 @@ def found(issues, min_sev=2, min_sure=0.0):
     return [i for i in issues if i["severity"] >= min_sev and i["sure"] >= min_sure and i["code"] not in NOT_BY_AI]
 
 
+LINE_SURE = 0.55             # 가장자리 줄은 약함(1)이어도 이만큼 확신하면 문제로 (2026-12-22 시험: 약함으로 본 11·12·15번이 진짜였다)
+
+
+def problems(issues):
+    """① 답에서 문제로 볼 것: 보통 정도 이상 + 확신하는 가장자리 줄 (실제 기능과 정확도 시험이 같이 쓴다)."""
+    return found(issues) + [i for i in issues if i["code"] == "line" and i["severity"] == 1 and i["sure"] >= LINE_SURE]
+
+
 def agree(a, b, min_sev=2):
     """두 AI의 ①·A 판단이 같은지: 문제 있음/없음과 항목이 같으면 같다."""
     ca = {i["code"] for i in found(a, min_sev)}

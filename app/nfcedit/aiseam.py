@@ -23,7 +23,6 @@ from . import aicheck as ac, aiapi, prep, seamwork as sw
 
 MAX_TRY = 2                  # 다시 고치기 최대 횟수
 BEFORE, AFTER = 12, 24       # 컷 앞뒤로 볼 장 수 (aicheck.SEAM_OFFSETS 의 양 끝)
-LINE_SURE = 0.55             # 가장자리 줄은 약함(1)이어도 이만큼 확신하면 문제로 (2026-12-22 시험: 약함으로 본 11·12·15번이 진짜였다)
 RES_VER = 1
 
 # 문제마다 되도록 피할 방법과, NFC가 재어 둔 점수에서 볼 항목
@@ -33,15 +32,9 @@ PART = {"double": "blur", "warp": "wobble", "jump": "pop", "tone": "tone", "blur
 
 
 # ── 판단 ──────────────────────────────────────────────────
-def problems(issues):
-    """AI 답에서 문제로 볼 것: 보통 정도 이상 + 확신하는 가장자리 줄."""
-    got = ac.found(issues)
-    return got + [i for i in issues if i["code"] == "line" and i["severity"] == 1 and i["sure"] >= LINE_SURE]
-
-
 def combine(reads, over=(False, 0.0)):
     """받은 답들 → {"state": ok|bad|check, "issues", "by"}. reads: [(누구, read_seam 결과)], over: NFC가 잰 과선명."""
-    probs = [(w, problems(r["issues"])) for w, r in reads]
+    probs = [(w, ac.problems(r["issues"])) for w, r in reads]
     state, issues = "ok", []
     if len(probs) == 2 and not ac.agree(*[[dict(i, severity=max(2, i["severity"])) for i in p] for _w, p in probs]):
         state = "check"
