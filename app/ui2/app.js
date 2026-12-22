@@ -1187,7 +1187,7 @@ async function aiEvalDialog() {
     const r = await api.aieval_info();
     if (!r || !r.ok) { toast((r && r.error) || "AI 검사 시험을 열지 못했습니다", { err: true }); return; }
     if (!r.loaded) {
-      const act = await ask(`<h3>AI 검사 시험</h3><div class="note">받으신 시험 묶음을 푼 폴더(NFC_AI시험묶음)를 골라 주세요.${r.why ? "<br>" + esc(r.why) : ""}</div>`,
+      const act = await ask(`<h3>AI 검사 시험</h3><div class="note">받으신 시험 묶음을 푼 폴더(NFC_AI시험묶음2)를 골라 주세요.${r.why ? "<br>" + esc(r.why) : ""}</div>`,
         [["닫기", null], ["폴더 고르기", "pick", "primary"]]);
       if (act !== "pick") return;
       const p = await api.aieval_pick();

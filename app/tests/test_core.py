@@ -2083,6 +2083,15 @@ class AIEvalTest(unittest.TestCase):
         ev = aieval.load(d)
         with self.assertRaises(Stop):
             aieval.run(ev, [(self.ais(tempfile.mkdtemp())["claude"], "claude-sonnet-5-6", "S")], ctx=Ctx())
+        old = self.ev_folder()                                              # 촘촘한 장면이 없는 예전 묶음은 새 묶음을 고르라고
+        with open(os.path.join(old, "truth.json"), encoding="utf-8") as f:
+            t = json.load(f)
+        for c in t["cases"]:
+            c.pop("dense", None)
+        with open(os.path.join(old, "truth.json"), "w", encoding="utf-8") as f:
+            json.dump(t, f)
+        with self.assertRaisesRegex(aieval.EvalError, "예전"):
+            aieval.load(old)
         os.remove(os.path.join(d, "cases", "s_ok", "01.jpg"))
         with self.assertRaises(aieval.EvalError):
             aieval.load(d)
