@@ -30,6 +30,26 @@ def grid(h, w):
     return np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
 
 
+EDGE = 2                 # 생성 영상 맨 가장자리에서 어두울 수 있는 줄 수
+
+
+def clean_edge(frame):
+    """맨 가장자리 두 줄을 바로 안쪽 줄로 덮은 사본. 생성 영상은 맨 끝 한두 줄이 어두운 경우가 많아, 화면을 옮기며 빈자리를
+    가장자리로 채우면 그 어두운 줄이 넓은 띠가 된다 (중간본 42: 31컷 12·15번에서 아래 20줄)."""
+    f, n = frame.copy(), EDGE
+    f[:n], f[-n:] = frame[n], frame[-n - 1]
+    f[:, :n], f[:, -n:] = f[:, n:n + 1], f[:, -n - 1:-n]
+    return f
+
+
+def keep_edge(out, a, b, mix):
+    """맨 가장자리 두 줄은 a → b 로 섞은 원래 모습으로 되돌린다 (앞뒤 장면과 이어지게). out을 바꾼다."""
+    n = EDGE
+    for s in (np.s_[:n], np.s_[-n:], np.s_[:, :n], np.s_[:, -n:]):
+        out[s] = cv2.addWeighted(np.ascontiguousarray(a[s]), 1.0 - mix, np.ascontiguousarray(b[s]), mix, 0)
+    return out
+
+
 def warp(img, fl, border=cv2.BORDER_REPLICATE):
     """out(p) = img(p + fl(p))."""
     h, w = fl.shape[:2]

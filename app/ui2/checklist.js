@@ -64,8 +64,9 @@ function sharpCell(x, i, on) {
     <div class="dim">${esc(txt)}</div>`;
 }
 function stateOf(x) {
-  if (x.busy) return `<div class="st busy">작업 중…</div>`;
-  if (x.done) return `<div class="st done">작업 끝 · ${esc(x.state)}</div>`;
+  const ai = x.ai ? `<div class="st ai" data-st="${x.ai.state}">${esc(x.ai.text)}</div>` : "";
+  if (x.busy) return `<div class="st busy">작업 중…</div>${x.ai && x.ai.state === "fix" ? ai : ""}`;
+  if (x.done) return `<div class="st done">작업 끝 · ${esc(x.state)}</div>${ai}`;
   return `<div class="st pend">확인 전${C.cur === keyOf(x) ? " · 보는 중" : ""}</div>`;
 }
 function render() {
@@ -107,6 +108,8 @@ function info() {                         // 누른 줄 하나만 쉽게 풀어�
   if (x.still && (x.still.a || x.still.b)) out.push("정지 구간: '줄이기'면 멈춘 부분을 겹쳐 줄이고, '그대로'면 정지 화면을 남기고 이어지는 자리에서 바로 붙입니다.");
   const w = seamWarn(x, p.kind, p.color);
   if (w) out.push(`<span class="w">${esc(w)}</span>`);
+  if (x.ai && x.ai.state === "bad") out.push(`<span class="w">${esc(x.ai.text)}</span> — 편집으로 다 고치지 못한 자리입니다. 재생해 보고 그대로 둘지, 다른 방법으로 바꿀지 정하면 됩니다.`);
+  else if (x.ai && x.ai.state === "check") out.push(`<span class="w">${esc(x.ai.text)}</span>`);
   if (x.done) out.push(`지금: ${esc(x.state)} — 바꾸고 [이대로 작업]을 누르면 이 줄만 다시 작업합니다.`);
   $("clInfo").innerHTML = out.join("<br>");
 }

@@ -26,6 +26,7 @@ def cache_key(kind, *parts):
     return f"{kind}-{hashlib.sha1(raw.encode()).hexdigest()[:20]}"
 
 
+PIECE_EDGE = 1           # 컷 연결 화면의 가장자리 채우기 방식 (1: 어두운 끝줄이 띠로 늘어나지 않게) — 바뀌면 다시 만든다
 # 처리 조각을 원본과 같은 색 행렬로 싸게 된 판 (중간본 34): 예전 조각(기본 행렬)은 다시 만든다
 PIECE_COLOR = 2
 
@@ -35,7 +36,8 @@ SEAM_FX = ("grade", "fit", "color_match")  # 처리 전 비교 때 끄는 효과
 def fx_key(media_sig, fx, bypass=False):
     """소재 하나에 효과를 입힌 결과의 열쇠. 소재 전체를 한 번 만들어 두므로 잘라도 다시 만들지 않는다."""
     live = [(x.kind, x.p) for x in fx if x.on and x.kind in RENDER_FX and not (bypass and x.kind in SEAM_FX)]
-    return cache_key("fx", media_sig, live, PIECE_COLOR) if live else None
+    edge = (PIECE_EDGE,) if any(k == "fit" for k, _ in live) else ()
+    return cache_key("fx", media_sig, live, PIECE_COLOR, *edge) if live else None
 
 
 def nfc_live(s, left, right):
@@ -49,7 +51,7 @@ def seam_key(seam, left, right, sigs, look=()):
     """look: 결과 화면의 규격 (크기·초당 프레임). 바뀌면 다시 만든다."""
     def side(c, at):
         return None if c is None else (sigs.get(c.media), at, [(x.kind, x.p) for x in c.fx if x.on])
-    return cache_key("seam", PIECE_COLOR, seam.kind, seam.pre, seam.post, seam.p, list(look),
+    return cache_key("seam", PIECE_COLOR, PIECE_EDGE, seam.kind, seam.pre, seam.post, seam.p, list(look),
                      side(left, left.src_in + left.dur if left else 0), side(right, right.src_in if right else 0))
 
 

@@ -37,7 +37,7 @@ PROVIDERS = {
     "claude": {
         "name": "Claude", "url": "https://api.anthropic.com/v1/messages", "cred": "NoFrameCat/ClaudeAPI",
         "list": "https://api.anthropic.com/v1/models?limit=100",
-        "usage": "claude_usage.json", "default": "claude-sonnet-5-5", "patch": 28, "where": "Anthropic",
+        "usage": "claude_usage.json", "default": "claude-sonnet-5-6", "patch": 28, "where": "Anthropic",
         "models": {"claude-fable-5-2": (8.0, 40.0, "Fable 5.2"),
                    "claude-opus-5-6": (4.0, 20.0, "Opus 5.6"),
                    "claude-sonnet-5-6": (2.0, 10.0, "Sonnet 5.6"),
@@ -56,6 +56,14 @@ PROVIDERS = {
                    "gpt-6-luna": (0.10, 0.50, "GPT-6 Luna")},
         "old": {"luna": "gpt-6-luna", "terra": "gpt-6.1-terra", "sol": "gpt-6.2-sol", "astra": "gpt-6.3-astra"},
     },
+}
+# AI 기능과 추천 모델 (2026-12-22 정확도 시험 79장면: ①은 약한 흔적까지 문제로 본 Opus 5.6, A·②는 점수가 같고 싼 Sonnet 5.6.
+# ChatGPT는 아직 시험하지 않아 추천이 없다 → API 설정에서 고른 모델). size: 한 번에 드는 보통의 (입력, 출력) 토큰. ready: 만들어진 기능만 화면에.
+FEATURES = {
+    "seam": {"name": "컷 연결 검사 · 다시 고치기", "ready": True, "unit": "한 곳", "claude": "claude-opus-5-6", "size": (9500, 400),
+             "tip": "컷 체크리스트로 처리한 자리를 AI가 눈으로 보고, 문제가 있으면 다른 방법으로 최대 2번 다시 고칩니다"},
+    "gen": {"name": "생성 결함 찾기", "ready": False, "unit": "한 컷", "claude": "claude-sonnet-5-6", "size": (6500, 300), "tip": ""},
+    "kind": {"name": "애매한 컷 판단", "ready": False, "unit": "한 곳", "claude": "claude-sonnet-5-6", "size": (3000, 150), "tip": ""},
 }
 LIST_FILE = "ai_models.json"           # 받은 모델 목록 (키·내용 없음)
 LIST_DAY = 86400                       # 하루 지나면 켤 때 다시 받는다
@@ -785,8 +793,9 @@ class AI:
 
 
 def ask(ais, use, task, text="", images=(), max_tokens=800, system=None, ctx=None, parts=None, use_cache=True,
-        schema=None):
+        schema=None, models=None):
     """기능 ①~④가 부르는 한 곳. use: claude | openai | both.
+    models: {pv: 이번에 쓸 모델} (기능별 모델).
     돌려줌: 받은 답 목록 [{who, text, …}] (둘 다일 때 한쪽이 안 되면 다른 쪽 답만, 이유는 'skip'에).
     아무 쪽도 못 보내면 AIError. 멈춤(취소)은 그대로 위로 올린다."""
     want = ["claude", "openai"] if use == "both" else [use]
@@ -794,7 +803,8 @@ def ask(ais, use, task, text="", images=(), max_tokens=800, system=None, ctx=Non
 
     def one(pv):
         try:
-            res.append(ais[pv].send(task, text, images, max_tokens, system, ctx, use_cache=use_cache, parts=parts, schema=schema))
+            res.append(ais[pv].send(task, text, images, max_tokens, system, ctx, use_cache=use_cache, parts=parts, schema=schema,
+                                    model=(models or {}).get(pv)))
         except AIError as e:
             (skip if isinstance(e, (AIOff, AILimit)) else errs).append((pv, str(e)))
         except BaseException as e:      # noqa: BLE001  취소 등 — 스레드 밖으로 넘긴다

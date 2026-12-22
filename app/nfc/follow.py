@@ -9,6 +9,8 @@
 import cv2
 import numpy as np
 
+from .flowutil import clean_edge
+
 W = 640                 # 계산용 너비
 MIN_INLIERS = 40        # 같은 장면으로 볼 점 수
 CAM_GAIN = 0.6          # 카메라 움직임으로 맞추면 차이가 이 비율 아래로 줄어야 '카메라 움직임'
@@ -70,10 +72,7 @@ def is_camera(ref, f):
 
 def warp(frame, M):
     h, w = frame.shape[:2]
-    f = frame.copy()                 # 생성 영상 맨 가장자리 한두 줄은 어두운 경우가 많다 — 옮기면 화면 안에 선으로 보여 안쪽 줄로 덮음
-    f[:2], f[-2:] = frame[2], frame[-3]
-    f[:, :2], f[:, -2:] = f[:, 2:3], f[:, -3:-2]
-    return cv2.warpAffine(f, M.astype(np.float32), (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
+    return cv2.warpAffine(clean_edge(frame), M.astype(np.float32), (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
 
 
 def sharpness(f):

@@ -275,6 +275,8 @@ function nfcInspector(body) {
   }
   h += `</div>`;
   if (cur) h += `<div class="btnCol"><button data-nfc="table">컷 체크리스트에서 다시 고르기</button></div>`;
+  if (d.ai) h += `<div class="aisay" data-st="${d.ai.state}">${esc(d.ai.text)}</div>`;
+  if (d.ai_can && cur && cur.live && !(d.ai && ["busy", "fix"].includes(d.ai.state))) h += `<div class="btnCol"><button data-nfc="ai" title="지금 이 자리의 처리 화면을 AI가 눈으로 봅니다 (방법은 바꾸지 않음)">AI로 ${d.ai ? "다시 " : ""}검사</button></div>`;
   if (d.fail && !(cur && cur.method && cur.method !== "plain")) h += `<div class="note warn">${esc(d.fail)}</div>`;
   if (cur && !cur.live) h += `<div class="note">클립 가장자리를 손으로 옮겨서 컷 연결 처리 화면을 끄고 그 자리를 그대로 두었습니다 (색감 맞춤은 남아 있습니다).</div>
     <div class="btnCol"><button data-nfc="reanalyze">지금 자리에서 다시 분석해 정리하기</button></div>`;
@@ -395,6 +397,7 @@ function nfcClick(b) {
     return api.seam_choose(k.left, k.right, d.current.method, d.current.pick, o).then(done);
   }
   if (act === "reanalyze") return api.seam_reanalyze(k.left, k.right).then(done);
+  if (act === "ai") return api.seam_ai(k.left, k.right).then(r => { if (!r.ok) toast(r.error, { err: true }); loadNfc(); });
   if (act === "try") return api.seam_detail(k.left, k.right, true).then(() => loadNfc());
   if (act === "more") return api.seam_more(k.left, k.right).then(done);
   if (act === "table") return openChecklist({ focus: [k.left, k.right] });
@@ -1013,11 +1016,12 @@ function renderInspector0() {
     <div class="prop"><span class="k">위치</span><span class="v">${esc(S.settings.cache_root || "")}</span></div>
     <div class="row" style="display:flex;gap:6px"><button class="small" data-act="cache">위치 바꾸기</button>
     <button class="small" data-act="logo">로고 선: ${(S.settings.logo || "red") === "red" ? "빨강" : "하양"}</button></div>
-    <h4>AI API</h4>
-    <div class="prop"><span class="k">Claude</span><span class="v">${aiStatHtml("claude")}</span>
+    <h4 class="aiH">AI API</h4>
+    <div class="prop aiP"><span class="k">Claude</span><span class="v">${aiStatHtml("claude")}</span>
     <span class="k">ChatGPT</span><span class="v">${aiStatHtml("openai")}</span>
     <span class="k">검사에 쓸 AI</span><span class="v"><select id="aiUse" title="컷 검사·애매한 판단·프롬프트 쓰기·색감 추천에 쓸 AI">${Object.entries(AI_USE).map(([k, n]) => `<option value="${k}"${k === (S.settings.ai_use || "claude") ? " selected" : ""}>${n}</option>`).join("")}</select></span></div>
     ${aiUseNote()}
+    <div id="aiFeats">${aiFeatsHtml()}</div>
     <div class="row" style="display:flex;gap:6px"><button class="small primary" data-act="ai_claude">Claude API 설정</button>
     <button class="small primary" data-act="ai_openai">ChatGPT API 설정</button></div>
     <div class="row" style="display:flex;gap:6px;margin-top:6px"><button class="small" data-act="ai_eval">AI 검사 시험</button></div>`;
@@ -1033,6 +1037,26 @@ function aiUseNote() {
   if (!off.length) return "";
   return `<div class="note" style="margin:6px 0">${off.join("·")} API가 꺼져 있어 ${u === "both" && off.length === 1 ? "켜진 쪽만 씁니다" : "AI 기능을 쓰지 않습니다"}.</div>`;
 }
+// 기능별 켬·끔과 모델 (중간본 42): 만들어진 기능만 나온다. 금액은 한 번 물을 때의 보통 값
+function aiFeatsHtml() {
+  const u = S.settings.ai_use || "claude", any = (u === "both" ? ["claude", "openai"] : [u]).some(k => S.settings[k + "_on"]);
+  if (!any) return "";
+  if (!S.feats) { aiFeatsLoad(); return ""; }
+  return S.feats.map(f => `<div class="aifeat" title="${esc(f.tip)}"><label><input type="checkbox" data-featon="${f.id}"${f.on ? " checked" : ""}> ${esc(f.name)}</label>
+    ${f.on ? f.pvs.map(p => `<div class="aifm">${f.pvs.length > 1 ? `<span>${esc(p.name)}</span>` : ""}<select data-featm="${f.id}" data-pv="${p.pv}" title="이 기능에 쓸 모델 — 금액은 ${esc(f.unit)}을 한 번 검사할 때">${p.models.map(m =>
+      `<option value="${esc(m.id)}"${m.id === p.model ? " selected" : ""}>${esc(m.name)}${m.id === p.rec ? " (추천)" : ""} · ${m.usd == null ? "가격 미확인" : `약 $${m.usd < 0.01 ? m.usd.toFixed(3) : m.usd.toFixed(2)}`}</option>`).join("")}</select></div>`).join("") : ""}
+  </div>`).join("");
+}
+function aiFeatsSet(r) {
+  if (!r || !r.ok) { if (r && r.error) toast(r.error, { err: true }); return; }
+  S.feats = r.feats; const el = $("aiFeats"); if (el) el.innerHTML = aiFeatsHtml();
+}
+function aiFeatsLoad() { if (S.featsBusy) return; S.featsBusy = true; api.ai_feats().then(r => { S.featsBusy = false; aiFeatsSet(r); }); }
+document.addEventListener("change", e => {
+  const d = e.target.dataset || {};
+  if (d.featon) api.ai_feat_set(d.featon, e.target.checked).then(aiFeatsSet);
+  else if (d.featm) api.ai_feat_set(d.featm, null, d.pv, e.target.value).then(aiFeatsSet);
+});
 // 켜짐 표시: 실제로 연결된 때만 연두색 (연결 확인은 모델 목록만 받아 본다)
 S.ai = {};
 function aiStat(pv) {
@@ -1251,7 +1275,7 @@ async function aiEvalResult() {
 }
 document.addEventListener("change", e => {
   if (e.target.id !== "aiUse") return;
-  api.ai_set_use(e.target.value).then(r => { if (r.ok) { S.settings = r.settings; renderInspector(); if (S.ptab === "diag") loadDiag(); status(`검사에 쓸 AI: ${AI_USE[S.settings.ai_use]}`); } });
+  api.ai_set_use(e.target.value).then(r => { if (r.ok) { S.settings = r.settings; S.feats = null; renderInspector(); if (S.ptab === "diag") loadDiag(); status(`검사에 쓸 AI: ${AI_USE[S.settings.ai_use]}`); } });
 });
 
 function renderWelcome() {
@@ -1437,7 +1461,8 @@ window.nfc = {
     else if (e.type === "status") status(e.text);
     else if (e.type === "toast") toast(e.text, { undo: true });
     else if (e.type === "notice") toast(e.text, { long: true });
-    else if (e.type === "aistat") { S.ai[e.pv] = e.stat; aiStatPaint(e.pv); }
+    else if (e.type === "aistat") { const was = (S.ai[e.pv] || {}).state; S.ai[e.pv] = e.stat; aiStatPaint(e.pv); if (e.stat.state === "ok" && was !== "send" && was !== "ok") aiFeatsLoad(); }
+    else if (e.type === "aiseam") toast(e.text, { err: e.err, long: true, buttons: e.left ? [{ label: "컷 체크리스트 보기", fn: () => api.checklist(true) }] : undefined });
     else if (e.type === "ai" || e.type === "aitest" || e.type === "ailist") {        // 설정 창이 열려 있으면 그 안에, 아니면 알림으로
       Promise.resolve(S.aiDlg ? S.aiDlg(e) : false).then(done => { if (!done) toast((e.type === "ai" ? "" : AI_NAME[e.pv] + " API: ") + e.text, { err: !e.ok, long: true }); });
       if (S.ptab === "diag") loadDiag();

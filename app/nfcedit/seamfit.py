@@ -8,6 +8,8 @@
 import cv2
 import numpy as np
 
+from nfc.flowutil import clean_edge, keep_edge
+
 W_SMALL = 480            # 계산용 축소 너비
 MAX_SCALE = 0.04         # 크기 보정 한도 (가로·세로 각각)
 MAX_ANISO = 0.025        # 가로·세로 크기 차이 한도 (넘으면 화면이 눌려 보일 수 있어 고정 보정을 하지 않음)
@@ -101,12 +103,13 @@ def apply(frame, m, bars=None, w=1.0):
         y0, y1, x0, x1 = _bar_px(bars, H, W)
         if y1 - y0 > 8 and x1 - x0 > 8:
             out = frame.copy()
-            c = np.ascontiguousarray(frame[y0:y1, x0:x1])
+            c = clean_edge(frame[y0:y1, x0:x1])
             out[y0:y1, x0:x1] = cv2.warpAffine(c, to_px(m, x1 - x0, y1 - y0).astype(np.float32), (x1 - x0, y1 - y0),
                                                flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
             return out
-    return cv2.warpAffine(frame, to_px(m, W, H).astype(np.float32), (W, H), flags=cv2.INTER_CUBIC,
-                          borderMode=cv2.BORDER_REPLICATE)
+    out = cv2.warpAffine(clean_edge(frame), to_px(m, W, H).astype(np.float32), (W, H), flags=cv2.INTER_CUBIC,
+                         borderMode=cv2.BORDER_REPLICATE)
+    return keep_edge(out, frame, out, min(1.0, w))           # 원래 틀로 돌아가며 맨 가장자리 줄도 서서히 원래대로
 
 
 def _cover(M3, W, H):

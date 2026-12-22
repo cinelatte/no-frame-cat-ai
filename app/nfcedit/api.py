@@ -245,12 +245,63 @@ class Api:
         want = [pv for pv in want if (self._settings.get(pv) or {}).get("on")]
         return any(self.ai(pv).ready() is None for pv in want)
 
-    def ai_ask(self, task, text, images=(), max_tokens=800, system=None, ctx=None, parts=None, schema=None):
-        """기능 ①~④가 부르는 한 곳 (net 작업 안에서). → 받은 답 목록. 못 보내면 aiapi.AIError."""
+    # 기능별 설정 (중간본 42): 켬·끔과 모델. 고르지 않으면 정확도 시험으로 정한 추천 모델
+    def ai_feat_on(self, fid):
+        return (self._settings.get("ai_feat") or {}).get(fid, {}).get("on", True) and self.ai_ok()
+
+    def _feat_model(self, fid, pv):
+        """이 기능에 쓸 모델 (고른 것 → 추천 → API 설정의 모델). 목록에 없는 모델이면 다음 것."""
+        from . import aiapi
+        a = self.ai(pv)
+        ids = {m["id"] for m in a.models() if not m["gone"]}
+        for m in ((self._settings.get("ai_feat") or {}).get(fid, {}).get("model", {}).get(pv), aiapi.FEATURES[fid].get(pv)):
+            if m in ids:
+                return m
+        return a.view()["model"]
+
+    def _feats(self):
+        from . import aiapi
+        out, use = [], self.ai_use()
+        for fid, f in aiapi.FEATURES.items():
+            if not f.get("ready"):
+                continue
+            pvs = []
+            for pv in (["claude", "openai"] if use == "both" else [use]):
+                a, mid = self.ai(pv), self._feat_model(fid, pv)
+                pvs.append({"pv": pv, "name": a.name, "model": mid, "rec": f.get(pv),
+                            "models": [{"id": m["id"], "name": m["name"], "usd": round(aiapi.price(pv, m["id"], *f["size"]), 3) if m["known"] else None}
+                                       for m in a.models() if not m["gone"]]})
+            out.append({"id": fid, "name": f["name"], "tip": f["tip"], "unit": f["unit"], "pvs": pvs,
+                        "on": (self._settings.get("ai_feat") or {}).get(fid, {}).get("on", True)})
+        return out
+
+    @safe
+    def ai_feats(self):
+        return {"feats": self._feats()}
+
+    @safe
+    def ai_feat_set(self, fid, on=None, pv=None, model=None):
+        from . import aiapi
+        if fid not in aiapi.FEATURES:
+            raise ValueError("알 수 없는 기능입니다")
+        s = self._settings.setdefault("ai_feat", {}).setdefault(fid, {})
+        if on is not None:
+            s["on"] = bool(on)
+        if pv is not None:
+            if model not in {m["id"] for m in self.ai(pv).models()}:
+                raise ValueError("알 수 없는 모델입니다")
+            s.setdefault("model", {})[pv] = model
+        self._save_settings()
+        self._log.info("AI 기능 설정 %s: %s", fid, s)
+        return {"feats": self._feats()}
+
+    def ai_ask(self, task, text, images=(), max_tokens=800, system=None, ctx=None, parts=None, schema=None, feature=None):
+        """기능들이 부르는 한 곳 (net 작업 안에서). → 받은 답 목록. 못 보내면 aiapi.AIError. feature: 기능별 모델로."""
         from . import aiapi
         use = self.ai_use()
         ais = {pv: self.ai(pv) for pv in (["claude", "openai"] if use == "both" else [use])}
-        return aiapi.ask(ais, use, task, text, images, max_tokens, system, ctx, parts=parts, schema=schema)
+        models = {pv: self._feat_model(feature, pv) for pv in ais} if feature else None
+        return aiapi.ask(ais, use, task, text, images, max_tokens, system, ctx, parts=parts, schema=schema, models=models)
 
     def _ai_err(self, pv, e):
         from . import aiapi
@@ -552,15 +603,17 @@ class Api:
 
     @safe
     def undo(self):
-        before = self._seams.seam_pairs(self._ed.project.timeline)
+        before, eye = self._seams.seam_pairs(self._ed.project.timeline), self._seams.eye.keys()
         label = self._ed.undo()
+        self._seams.eye.changed(eye)
         self._seams.after_history(before, self._ed.project)      # 체크리스트로 한 작업을 되돌리면 그 자리는 다시 '확인 전'
         return self._changed({"did": f"되돌림: {label}" if label else ""})
 
     @safe
     def redo(self):
-        before = self._seams.seam_pairs(self._ed.project.timeline)
+        before, eye = self._seams.seam_pairs(self._ed.project.timeline), self._seams.eye.keys()
         label = self._ed.redo()
+        self._seams.eye.changed(eye)
         self._seams.after_history(before, self._ed.project)
         return self._changed({"did": f"다시 함: {label}" if label else ""})
 
@@ -781,6 +834,7 @@ class Api:
         self._seams.done_once.clear()
         self._seams.announce = False
         self._seams.analyzing.clear()
+        self._seams.eye.drop()
         self.media_rev += 1
         self.pos = 0
         c = self._cmp
@@ -1278,6 +1332,10 @@ class Api:
         self._tasks.on_job(job, what)
         if job.kind == "diag":
             self._diag.on_job_end(job, what)
+        if what in ("error", "cancel") and job.kind == "seamsharp" and job.tag:
+            self._seams.sharp_wait.discard(tuple(job.tag.split("-")))        # 기다리는 자리가 막히지 않게
+        if what in ("error", "cancel") and str(job.key or "").startswith("aiseam-"):
+            self._seams.eye.on_fail(job)
         if job.key in self._after and what in ("done", "error", "cancel"):
             fn = self._after.pop(job.key)
             if what == "done":
@@ -1311,6 +1369,7 @@ class Api:
                     else:
                         self._seams.busy = None
                         self._seams.note.clear()
+                        self._seams.eye.sent.clear()
                 self._schedule_reload(0.3, bg=True)
         if what == "error":
             self._log.warning("준비 작업 실패 %s %s: %s", job.kind, job.label, job.error)
@@ -1689,16 +1748,19 @@ class Api:
 
     @safe
     def seam_choose(self, left, right, method, pick=None, opts=None, vi=None):
+        self._seams.eye.drop((left, right))
         r = self._seams.choose(left, right, method, pick, opts, vi)
         return self._changed(r)
 
     @safe
     def seam_reanalyze(self, left, right):
+        self._seams.eye.drop((left, right))
         r = self._seams.reanalyze(left, right)
         return self._changed(r)
 
     @safe
     def seam_more(self, left, right):
+        self._seams.eye.drop((left, right))
         r = self._seams.more(left, right)
         return self._changed(r)
 
@@ -1710,8 +1772,15 @@ class Api:
     @safe
     def seam_still(self, left, right, side, act):
         """정지 구간: act = cut(줄이기) · force(소리가 있어도) · keep(그대로 두기) · undo(되돌리기)."""
+        self._seams.eye.drop((left, right))
         r = self._seams.still_act(left, right, side, act)
         return self._changed(r)
+
+    @safe
+    def seam_ai(self, left, right):
+        """컷 연결 패널의 'AI로 검사' — 지금 화면만 보고 알려 준다 (바꾸지 않음)."""
+        self._seams.eye.look(left, right)
+        return {}
 
     @safe
     def set_bypass(self, on):

@@ -17,6 +17,7 @@ from nfcore.model import Fx
 from nfcore.resolve import cache_key
 from nfcore.time import TPS
 
+from . import aiseam
 from . import prep
 from . import seamwork as sw
 from . import seamfit, seamkind, stillcut
@@ -77,6 +78,7 @@ class SeamDesk:
         self.labels = {}         # 컷 연결 자리·적용 상태 → 이번에 남긴 느낌 (good/bad)
         self.tag_info = {}       # 클립 쪽 자리 열쇠 → 찾은 정지 (다른 쪽을 줄여 다시 찾는 동안에도 답을 기록하게)
         self._answers = None     # 알린 것·답한 것 (cache/seam/still_answers.json)
+        self.eye = aiseam.SeamEye(self)       # AI 눈 검사와 다시 고치기 (꺼져 있으면 아무 일도 하지 않음)
         self.ok = sw.ready()
         self.auto = os.environ.get("NFC_SEAM_AUTO", "1") != "0"     # 시험할 때 끌 수 있게
         self.rife = False
@@ -409,6 +411,7 @@ class SeamDesk:
                     still = self._still_row(tl, by, a, b)
                     row.update(kind=prog, color=prog == "cont", still={sd: dict(v, choice="keep") for sd, v in still.items()},
                                state="", sharp=bool(si and (si.get("gain") or 0) >= SHARP_ON))
+                row["ai"] = self.eye.view((a.id, b.id)) if s or (a.id, b.id) in self.eye.want else None
                 self._rows_info[(a.id, b.id)] = row["still"]
                 rows.append(row)
         return {"rows": rows}
@@ -420,6 +423,7 @@ class SeamDesk:
         n = {"cont": 0, "plain": 0, "hard": 0, "still": 0, "redo": 0, "override": 0, "sharp": 0}
         self._flow_n += 1
         mk = f"seamtable-{self._flow_n}"
+        look = self.eye.on()
         for row in rows:
             pair = (row["left"], row["right"])
             if pair in self.watch:           # 보낸 자리: 이제 체크리스트 대상이 아님 (뒤 편집으로 처리가 풀려도 다시 확인 전이 되지 않게)
@@ -434,6 +438,8 @@ class SeamDesk:
                     continue
                 if pair in self.go or pair in self.note:
                     continue
+                self.eye.drop(pair)
+                self.eye.sent.pop(pair, None)
                 s = self.seam_of(tl, a, b)
                 k = self.kind_at(tl, by, a, b) if s else self.kind_of(by, a, b)
                 if s:
@@ -477,11 +483,15 @@ class SeamDesk:
                     self.sharp_req[pair] = True
                     self.sharp_wait.add(pair)
                 n["cont"] += 1
+                if look:
+                    self.eye.add(pair, "cont", merge=mk)
                 continue
             n["still"] += sum(1 for _, x in acts if x == "cut")
             self.after[pair] = acts
             if (color and kind == "shot") or sharp:
                 self._queue_simple(pair, ranges, color=color and kind == "shot", sharp=sharp, tkind=kind)
+                if look:
+                    self.eye.add(pair, "shot", merge=mk)
                 n["hard"] += int(color and kind == "shot")
                 n["plain"] += int(not (color and kind == "shot"))
             else:
@@ -635,13 +645,21 @@ class SeamDesk:
             self._queue_kinds(tl, by)
         except Exception:      # noqa: BLE001  가벼운 분석 때문에 다른 일이 막히지 않게
             self.api._log.exception("컷 연결 판단 넣기 실패")
+        try:
+            self.eye.scan()
+        except Exception:      # noqa: BLE001  AI 검사 때문에 컷 연결 일이 막히지 않게
+            self.api._log.exception("AI 컷 연결 검사 넣기 실패")
         if self.busy or self.analyzing:
             return                           # 무거운 분석은 한 번에 하나 (다른 일이 busy를 풀어도 같은 자리를 또 넣지 않게)
+        if self.eye.step():
+            return
         for a, b in (self.boundaries(tl, by) if self.auto else []):
             if (a.id, b.id) not in self.go or self.seam_of(tl, a, b):
                 continue          # 컷 체크리스트에서 '이어짐'으로 확인한 자리만 무거운 시험을 한다
             if not (os.path.exists(by[a.media].path) and os.path.exists(by[b.media].path)):
                 continue
+            if self.eye.waits(a.id):
+                continue          # 앞 이음매를 AI가 보는 중: 다시 고치면 이 앞 클립의 색이 바뀔 수 있어 끝난 뒤에 (다른 자리는 먼저)
             ar, br = _rng(a), _rng(b)
             opts = self.go[(a.id, b.id)]
             key = self.akey(by, a.media, ar, b.media, br, opts)
@@ -974,6 +992,7 @@ class SeamDesk:
         if job.kind == "seam":
             self.analyzing.clear()
         self.busy = None
+        self.eye.sent.clear()
         key = (job.key or "").replace("seam-", "").replace("apply-", "").replace("prep-", "")
         self.fails[key] = self.fails.get(key, 0) + 1
         self.note.clear()
@@ -1074,6 +1093,13 @@ class SeamDesk:
 
     def _apply(self, pair, dec, ranges, auto=False, msg=None):
         api = self.api
+        if self.eye.stopped(pair):
+            api._log.info("AI 검사 뒤 다시 고치기를 그만둠 (그사이 사용자가 바꿈) %s", pair)
+            self.sharp_req.pop(pair, None)
+            self.sharp_wait.discard(pair)
+            self.flow.pop(pair, None)
+            api._changed_async()
+            return
         with api._lock:
             tl = api._ed.timeline
             ab = self._still(tl, pair, ranges)
@@ -1209,7 +1235,8 @@ class SeamDesk:
                 cur["vi"] = None       # '다른 방법도 시험'한 목록은 번호가 다르다 → 방법·후보로 맞춰 표시
         out = {"left": left, "right": right, "names": [os.path.basename(by[a.media].path), os.path.basename(by[b.media].path)],
                "current": cur, "rife": self.rife, "busy": (left, right) in self.note,
-               "fail": self.fail_note.get((left, right), "")}
+               "fail": self.fail_note.get((left, right), ""), "ai": self.eye.view((left, right)) if s else None,
+               "ai_can": bool(s and self.eye.on() and self.eye.processed(s, b))}
         if s and self.still_ok(s, a, b):
             out["still"] = {"found": self.still_info(tl, by, a, b, s), "done": s.p.get("still") or {},
                             "checking": self.still_info(tl, by, a, b, s) is None, "keep": stillcut.KEEP}

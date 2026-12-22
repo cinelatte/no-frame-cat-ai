@@ -1450,6 +1450,135 @@ class LightTest(unittest.TestCase):
         self.assertLess(int(out[1]), 500)
 
 
+class EdgeBandTest(unittest.TestCase):
+    """중간본 42: 생성 영상의 어두운 맨 끝줄이 모핑·위치 맞춤에서 넓은 띠로 늘어나지 않게."""
+
+    def frame(self, shift=0):
+        import cv2
+        import numpy as np
+        rng = np.random.default_rng(5)
+        base = cv2.GaussianBlur(rng.integers(40, 220, (620, 960, 3)).astype(np.uint8), (0, 0), 4)
+        base = np.clip((base.astype(np.float32) - 128) * 4 + 128, 60, 255).astype(np.uint8)
+        f = base[30 + shift:570 + shift].copy()
+        f[-1], f[0] = 5, 5                         # 맨 끝줄이 어두움
+        return f
+
+    def test_morph_has_no_band(self):
+        from nfc import morph
+        a, b = self.frame(0), self.frame(24)       # 위로 24줄 움직임 → 아래가 화면 밖에서 끌려 들어온다
+        for mix in (0.3, 0.5, 0.7):
+            out = morph.between(a, b, mix, "opencv")
+            rows = out.mean(axis=(1, 2))
+            self.assertGreater(float(rows[-20:-2].min()), 0.75 * float(rows[-60:-25].mean()), mix)
+            self.assertLess(float(rows[-1]), 20)   # 맨 끝줄 하나는 원래 모습 그대로 (앞뒤 장면과 이어지게)
+
+    def test_rife_input_is_padded_and_cropped(self):
+        from nfc import morph
+        a, b, got = self.frame(0), self.frame(2), {}
+        keep = morph._between_rife, morph.rife_ready
+        try:
+            morph.rife_ready = lambda: True
+            morph._between_rife = lambda x, y, m: got.update(shape=x.shape, edge=int(x[-morph.PAD - 1].mean())) or x
+            out = morph.between(a, b, 0.5, "rife")
+            self.assertEqual(out.shape, a.shape)
+            self.assertEqual(got["shape"], (540 + 2 * morph.PAD, 960 + 2 * morph.PAD, 3))
+            self.assertGreater(got["edge"], 40)    # 어두운 줄이 RIFE 에 들어가지 않음
+            morph._between_rife = lambda x, y, m: None
+            self.assertEqual(morph.between(a, b, 0.5, "rife").shape, a.shape)      # 실패하면 OpenCV 방식
+        finally:
+            morph._between_rife, morph.rife_ready = keep
+
+    def test_fit_edge(self):
+        from nfcedit import seamfit
+        a = self.frame()
+        m = [1, 0, 0, 0, 1, -0.004]                # 위로 2줄 → 아래가 빈다
+        out = seamfit.apply(a, m)
+        self.assertGreater(float(out[-3].mean()), 40)
+        self.assertLess(abs(float(seamfit.apply(a, m, w=0.01)[-1].mean()) - float(a[-1].mean())), 4)     # 돌아올 때 툭 바뀌지 않음
+        self.assertGreater(float(out[-1].mean()), 40)
+
+
+class AISeamTest(unittest.TestCase):
+    """중간본 42: ① 컷 연결 눈 검사와 다시 고치기."""
+
+    @staticmethod
+    def i(code, sev=2, sure=0.8):
+        return {"code": code, "t": [0], "where": "아래", "severity": sev, "sure": sure}
+
+    def test_problems_and_combine(self):
+        from nfcedit import aiseam as s
+        r = lambda *x: {"issues": list(x), "note": ""}                             # noqa: E731
+        self.assertEqual(s.combine([("claude", r())])["state"], "ok")
+        self.assertEqual(s.combine([("claude", r(self.i("double", 1)))])["state"], "ok")
+        self.assertEqual(s.combine([("claude", r(self.i("line", 1, 0.6)))])["state"], "bad")      # 약한 줄도 확신하면
+        self.assertEqual(s.combine([("claude", r(self.i("line", 1, 0.4)))])["state"], "ok")
+        self.assertEqual(s.combine([("claude", r(self.i("sharp", 3)))])["state"], "ok")           # 과선명은 AI 말고 NFC
+        got = s.combine([("claude", r())], (True, 2.0))
+        self.assertEqual((got["state"], got["issues"][0]["code"]), ("bad", "sharp"))
+        both = s.combine([("claude", r(self.i("warp"))), ("openai", r())])
+        self.assertEqual(both["state"], "check")
+        self.assertIn("ChatGPT: 문제 없음", s.describe(both))
+        same = s.combine([("claude", r(self.i("warp"))), ("openai", r(self.i("warp", 3)))])
+        self.assertEqual((same["state"], len(same["issues"])), ("bad", 1))
+
+    def res(self, *ms):
+        """ms: (방법, 후보, 통과, 점수 항목)"""
+        return {"variants": [{"key": k, "pick": p, "score": sc, "dec": {}} for k, p, _ok, sc in ms],
+                "methods": [{"vi": n, "key": k, "pick": p, "ok": ok} for n, (k, p, ok, sc) in enumerate(ms)]}
+
+    def test_choose_next(self):
+        from nfcedit import aiseam as s
+        r = self.res(("overlap", 0, True, {"blur": 0}), ("dissolve", 1, True, {"blur": 0.1}), ("cut", 1, True, {"blur": 0}),
+                     ("cut", 2, False, {}), ("plain", None, True, {}), ("morph", 1, True, {"blur": 0.9}))
+        self.assertEqual(s.choose_next(["double"], r, {("overlap", 0)}), (2, False))   # 겹쳐 보임 → 섞지 않는 방법
+        self.assertEqual(s.choose_next(["double"], r, {("overlap", 0), ("cut", 1)}), (1, True))   # 남은 것 중 덜 흐린 것
+        self.assertEqual(s.choose_next(["warp"], r, {("morph", 1), ("overlap", 0)})[0], 1)
+        self.assertEqual(s.choose_next(["double"], self.res(("cut", 2, False, {}), ("plain", None, True, {})), set()), (None, True))
+
+    def test_settle_keeps_best(self):
+        from nfcedit import aiseam as s
+
+        class Api:
+            def __init__(self):
+                self.ev = []
+                self._log = __import__("logging").getLogger("t42")
+
+            def _schedule_reload(self, *a, **k):
+                pass
+
+            def _notify(self, e):
+                self.ev.append(e)
+
+        class Desk:
+            api = Api()
+        eye = s.SeamEye(Desk())
+        done = []
+        eye._now = lambda pair: None
+        eye._save = lambda key, rec: done.append((key, rec))
+        eye.add(("a", "b"), "cont")
+        w = eye.want[("a", "b")]
+        bad = lambda *c: {"state": "bad", "issues": [self.i(*x) for x in c], "by": {}}            # noqa: E731
+        m = {"method": "overlap", "pick": 0}
+        w["tries"] = 2
+        w["log"] = [{"key": "k1", "rec": bad(("line", 2)), "bad": 2, "m": m}, {"key": "k2", "rec": bad(("line", 3)), "bad": 5, "m": m}]
+        eye._settle(("a", "b"), w)
+        self.assertEqual(w["back"], 0)                                   # 처음 결과로 되돌릴 차례
+        self.assertEqual(eye.view(("a", "b"))["state"], "fix")
+        w["back"], w["log"][1]["bad"], w["log"][1]["rec"] = None, 0, {"state": "ok", "issues": [], "by": {}}
+        eye._settle(("a", "b"), w)
+        self.assertEqual(done[0][0], "k2")
+        self.assertEqual(s.describe(done[0][1]), "AI 검사: 문제 없음 (가장자리 줄 → 2번 다시 고침)")
+        self.assertFalse(eye.want)
+        msg = eye.api.ev[-1]
+        self.assertEqual(msg["type"], "aiseam")
+        self.assertIn("찾아서 고침 1곳", msg["text"])
+
+    def test_features_have_models(self):
+        from nfcedit import aiapi
+        for f in aiapi.FEATURES.values():
+            self.assertIn(f["claude"], aiapi.PROVIDERS["claude"]["models"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -1678,7 +1807,7 @@ class AIBaseTest(unittest.TestCase):
         self.assertAlmostEqual(r["usd"], (1000 * 2.0 + 100 * 10.0) / 1e6)
         body, key = seen[0]
         self.assertEqual(key, self.KEY)
-        self.assertEqual(body["model"], "claude-sonnet-5-5")
+        self.assertEqual(body["model"], "claude-sonnet-5-6")
         self.assertEqual(body["messages"][0]["content"][0]["source"]["media_type"], "image/jpeg")
         r2 = c.send("검사", "look", images=[img])                        # 같은 요청 → 다시 보내지 않음
         self.assertTrue(r2["cached"])

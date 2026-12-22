@@ -31,3 +31,8 @@ body.clwin { display: flex; flex-direction: column; font-size: 13px; padding: 10
 /* 중간본 30: 표 머리줄이 스크롤된 줄(고르기 칸·글) 위에 오게 — 앞에 있는 칸들이 머리줄을 덮지 않게 */
 #clTable thead th { position: sticky; top: 0; z-index: 5; background: var(--panel, #1c1d20); box-shadow: inset 0 -1px 0 var(--line2, #2c2d32); }
 #clTable tbody td { position: relative; z-index: 0; }
+/* AI 검사 결과 (중간본 42) */
+#clTable .st.ai { color: #9db7ff; word-break: keep-all; }
+#clTable .st.ai[data-st="ok"] { color: #a6f04a; }
+#clTable .st.ai[data-st="bad"], #clTable .st.ai[data-st="check"] { color: #ffc56b; font-weight: 600; }
+#clTable .st.ai[data-st="none"] { color: var(--mute, #9a9ca2); }

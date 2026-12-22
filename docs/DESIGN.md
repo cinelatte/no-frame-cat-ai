@@ -268,6 +268,21 @@ Project   프로젝트 하나
 - 28.3 진짜 원인: `sendLayout`의 `free = !S.modal || S.modalDock`가 질문 창이 열렸을 때 `undefined`가 되어 `show` 값이 빠진 채 갔고,
   `place`가 빠진 값을 '보이기'로 읽었다. → JS는 `!!`로 참·거짓만, `place`는 `show is True`일 때만 보인다.
 
+### 9.20 중간본 42 (① AI 컷 연결 검사·다시 고치기 · 가장자리 띠 고침 · 기능별 모델)
+- 가장자리 띠: 2026-12-22 모델 비교에서 Opus 5.6·Sonnet 5.6이 31컷 12·15번 아래의 어두운 띠를 지적 → 정답표가 틀렸고 진짜 결함이었다(11번 위쪽 물결 모양 띠도). 원인은 모핑(`morph.between`): 생성 영상 맨 끝줄이 어두운데(밝기 10~16), 화면 밖에서 끌려 들어올 자리를 BORDER_REPLICATE로 채워 그 줄이 약 20줄로 늘어났다.
+  → `flowutil.clean_edge()`(맨 끝 두 줄을 안쪽 줄로) 뒤 모핑, 밖은 거울처럼(OpenCV: REFLECT_101, RIFE: 32픽셀 덧대고 잘라 냄), 끝나면 `keep_edge()`로 맨 끝 두 줄만 원래 모습(앞뒤 장면과 이어짐). 고정 보정(seamfit.apply)·따라가기(follow.warp)도 같은 함수. resolve.PIECE_EDGE로 예전 조각은 다시 만든다.
+- `nfcedit/aiseam.py` SeamEye: confirm()이 처리할 자리를 add() → scan()이 '일이 다 끝나고 조각 파일이 다 있는' 자리만 net 줄에 검사 → combine() → 문제면 todo → 이음매 계산이 비면 step()이 _refix() → 다시 검사(최대 MAX_TRY 2) → _settle()이 가장 나은 결과를 남김(지금 것이 아니면 back → _restore).
+  - 보는 화면: Shots — 처리 구간은 조각 파일, 밖은 효과 입힌 파일 또는 원본 (재생·내보내기에 나가는 것과 같은 화면). 과선명은 NFC가 잼.
+  - 문제로 보는 것: 정도 2 이상 + 가장자리 줄은 정도 1이어도 확신 0.55 이상(LINE_SURE — 두 모델이 약함으로 본 11·12·15번이 모두 진짜였다).
+  - 다음 방법: choose_next() — 자체 검사를 통과한 방법 중 문제마다 피할 방법(AVOID)을 뒤로, NFC 점수의 그 항목(PART)이 작은 것. 피할 방법뿐이고 건너뛴 방법이 있으면 '다른 방법도 시험'을 한 번 돌린다. 다른 숏은 선명도 맞춤을 떼는 것 말고는 바꾸지 않는다.
+  - 앞 이음매를 보는 중이면(waits) 이어진 다음 자리의 분석은 미룬다: 다시 고치면 앞 클립 색이 바뀌어 뒤 이음매의 색 기준이 달라진다. 이어지지 않은 자리는 먼저 한다.
+  - 손을 떼는 때(drop): 패널에서 방법을 바꿈·다시 분석·정지 구간·되돌리기로 모습이 바뀜·프로젝트 열기·기능 끔. 되돌리기 묶음은 체크리스트와 같은 열쇠.
+  - 결과는 화면 열쇠로 cache/seam/ai1-*.json — 다시 열어도, 되돌려도 그 모습의 결과가 보인다. 못 함(none)은 남기지 않는다.
+  - 화면: 컷 체크리스트 줄과 패널(aisay), 패널 'AI로 검사'(look: 보기만), 다 끝나면 `aiseam` 알림 한 번.
+- 기능별 켬·끔과 모델: settings.ai_feat[기능] = {on, model{pv}}, aiapi.FEATURES에 추천 모델(①은 Opus 5.6, A·②는 Sonnet 5.6). ready인 기능만 화면에. 모델: 고른 것 → 추천 → API 설정의 모델. claude 기본 모델은 Sonnet 5.6.
+- seamsharp 일이 실패하면 sharp_wait에 자리가 남아 뒤 자리를 막을 수 있던 것 고침.
+- 시험: test_core EdgeBandTest·AISeamTest, lab/78_aiseam_flow.py(가짜 AI + 진짜 이음매 계산: fix·worse·undo·limit·shot).
+
 ### 9.19 중간본 41 (AI API 설정 고침 · 켜짐 표시 · 모델 목록 · AI 검사 고침 · 모델 비교)
 - 원인: 설정 창에서 '저장'만 값을 저장하고 '연결 확인'·'닫기'는 켬·모델·한도를 버렸다 (사용자: 켰는데 꺼져 있고, 한도 50을 넣었는데 5). → 저장·연결 확인·지금 켜기가 모두 같은 save()를 거친다. 저장하지 않은 변경이 있으면 닫기 전에 한 번 알린다. ask()의 버튼 값이 함수면 창을 닫지 않는다. 연결 확인 결과(`aitest`)와 목록(`ailist`)은 열린 창 안에 (S.aiDlg), 창이 없으면 알림으로.
 - 켜짐 표시: AI.stat() = off|nokey|wait|ok|send|limit|bad → `aistat` 알림(같은 상태면 안 보냄) → aiStatPaint()가 표시만 바꾼다. 연두 #a6f04a + 퍼지는 고리(ok), 도는 고리(send). ok는 실제로 연결된 때만: ai_boot()가 켜 둔 API의 모델 목록(GET /v1/models)만 받아 확인 — 글·장면을 보내지 않음. 켜고 저장해도 확인.

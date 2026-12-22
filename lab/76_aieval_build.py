@@ -27,7 +27,8 @@ FF = shutil.which("ffmpeg")
 FP = shutil.which("ffprobe")
 sw.setup(ffmpeg=FF, ffprobe=FP)
 CLIPS = "/home/claude/nfc_set/clips"
-B31 = "/tmp/b31/b31.mp4"
+B31 = "/tmp/b42/b42.mp4"        # 중간본 42 결과 (가장자리 띠를 고친 뒤)
+OLD31 = "/tmp/b31/b31.mp4"      # 중간본 37 결과: 11·12·15번 가장자리에 실제로 어두운 띠가 있다
 V34 = "/tmp/s10/v34/장면10_NFC_자동처리_중간본34.mp4"
 V36 = "/tmp/s10/v34/장면10_NFC_자동처리_중간본36.mp4"
 S10 = ["/tmp/s10/src/1_Scene10_Cut1_1080.mp4", "/tmp/s10/src/2_scene10_cut2-1_1080.mp4", "/tmp/s10/src/3_scene10_Cut2-2_1080.mp4"]
@@ -111,6 +112,7 @@ def seam_case(cid, video, cut, ref_a, ref_b, kind, truth, note, ops=None, src=No
 CONT = [("01", 229, 6732600000, 29400000), ("04", 674, 2822400000, 88200000), ("06", 909, 3469200000, 529200000),
         ("11", 1467, 3528000000, 117600000), ("12", 1596, 3910200000, 382200000), ("13", 1769, 5468400000, 147000000),
         ("15", 2234, 6762000000, 382200000), ("22", 3540, 4733400000, 29400000), ("23", 3670, 3851400000, 470400000)]
+OLD_LINE = [x for x in CONT if x[0] in ("11", "12", "15")]
 # 31컷 다른 숏 (선명도 맞춤이 걸린 곳 포함) — 컷 자리는 out.txt '이음새 시각'
 SHOT = [("02", 468), ("10", 1347), ("17", 2607), ("20", 2969), ("25", 3968), ("28", 4378)]
 
@@ -214,12 +216,19 @@ def build_seam():
         ra, rb = refs(nn, ae, bs)
         src = (clip[nn], ae // F - 1, clip[f"{int(nn) + 1:02d}"], bs // F)
         base[nn] = (cut, ra, rb, src)
-        seam_case(f"b31_{nn}", B31, cut, ra, rb, "cont", {"bad": False, "codes": []}, f"31컷 {nn}번 이어진 곳 (중간본 37 결과)",
+        seam_case(f"b31_{nn}", B31, cut, ra, rb, "cont", {"bad": False, "codes": []}, f"31컷 {nn}번 이어진 곳 (중간본 42 결과)",
                   src=src)
+    # 진짜 실패 (중간본 37): 모핑이 어두운 끝줄을 띠로 늘림. 처음에는 '문제 없음'으로 잘못 적었던 곳 (2026-12-22 바로잡음)
+    for nn, cut, ae, bs in OLD_LINE:
+        ra, rb = refs(nn, ae, bs)
+        src = (clip[nn], ae // F - 1, clip[f"{int(nn) + 1:02d}"], bs // F)
+        amb = {"amb": True} if nn == "11" else {}       # 11번은 물결 모양으로 옅어 점수 밖
+        seam_case(f"old_line_{nn}", OLD31, cut, ra, rb, "cont", {"bad": True, "codes": ["line"], **amb},
+                  f"31컷 {nn}번, 중간본 37 결과: 화면 {'위' if nn == '11' else '아래'}쪽에 어두운 띠 (실제 실패)", src=src)
     for nn, cut in SHOT:
         a, b = clip[nn], clip[f"{int(nn) + 1:02d}"]
         seam_case(f"b31_{nn}", B31, cut, orig(a, n_orig(a) - 1), orig(b, 0), "shot", {"bad": False, "codes": []},
-                  f"31컷 {nn}번 다른 숏 (중간본 37 결과)", src=(a, n_orig(a) - 1, b, 0))
+                  f"31컷 {nn}번 다른 숏 (중간본 42 결과)", src=(a, n_orig(a) - 1, b, 0))
     for code, nn in SYN:
         cut, ra, rb, src = base[nn]
         op = OPS[code]

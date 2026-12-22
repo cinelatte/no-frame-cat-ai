@@ -14,9 +14,10 @@ import tempfile
 import cv2
 import numpy as np
 
-from .flowutil import flow, gray_norm, resize_flow, warp
+from .flowutil import clean_edge, flow, gray_norm, keep_edge, resize_flow, warp
 
 SIZE = (960, 540)
+PAD = 32                 # 화면 밖에서 끌려 들어올 자리: 가장자리를 거울처럼 이어 붙여 둔다
 
 
 def _flags():
@@ -44,12 +45,20 @@ def between(a, b, mix, method="rife"):
         return a
     if mix >= 1:
         return b
+    ca, cb = clean_edge(a), clean_edge(b)
+    out = None
     if method == "rife" and rife_ready():
-        return _between_rife(a, b, mix)
-    return _between_opencv(a, b, mix)
+        pad = lambda f: cv2.copyMakeBorder(f, PAD, PAD, PAD, PAD, cv2.BORDER_REFLECT_101)      # noqa: E731
+        out = _between_rife(pad(ca), pad(cb), mix)
+        if out is not None:
+            out = out[PAD:-PAD, PAD:-PAD].copy()
+    if out is None:
+        out = _between_opencv(ca, cb, mix)
+    return keep_edge(out, a, b, mix)
 
 
 def _between_rife(a, b, mix):
+    """RIFE 로 만든 중간 프레임. 만들지 못하면 None."""
     with tempfile.TemporaryDirectory() as d:
         pa, pb, po = (os.path.join(d, n) for n in ("a.png", "b.png", "o.png"))
         # cv2.imwrite 는 윈도우에서 한글이 들어간 경로에 저장하지 못하므로 직접 쓴다
@@ -64,9 +73,7 @@ def _between_rife(a, b, mix):
         out = None
         if r.returncode == 0 and os.path.isfile(po):
             out = cv2.imdecode(np.fromfile(po, np.uint8), cv2.IMREAD_COLOR)
-    if out is None or out.shape != a.shape:
-        return _between_opencv(a, b, mix)
-    return out
+    return out if out is not None and out.shape == a.shape else None
 
 
 def _between_opencv(a, b, mix):
@@ -78,6 +85,6 @@ def _between_opencv(a, b, mix):
     # 중간 프레임의 각 점에서 a, b 쪽으로 거슬러 올라가는 흐름 (근사)
     to_a = resize_flow(-mix * f_ab, W, H)
     to_b = resize_flow(-(1 - mix) * f_ba, W, H)
-    wa = warp(a, to_a).astype(np.float32)
-    wb = warp(b, to_b).astype(np.float32)
+    wa = warp(a, to_a, cv2.BORDER_REFLECT_101).astype(np.float32)
+    wb = warp(b, to_b, cv2.BORDER_REFLECT_101).astype(np.float32)
     return np.clip(wa * (1 - mix) + wb * mix, 0, 255).astype(np.uint8)
