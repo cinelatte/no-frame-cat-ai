@@ -1583,6 +1583,129 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class OutfitTest(unittest.TestCase):
+    """옷 색만 맞추기 (중간본 43)."""
+
+    @staticmethod
+    def _img(cloth=(40, 62, 92), n=0):
+        """남색 바탕, 갈색 옷(가운데 네모), 가죽(붉은 네모), 회색 네모. BGR."""
+        import numpy as np
+        im = np.zeros((270, 480, 3), np.uint8)
+        im[:] = (60, 40, 20)
+        im[60 + n:240, 140:340] = cloth
+        im[100:130, 200:230] = (25, 30, 110)
+        im[20:50, 400:440] = (90, 90, 90)
+        r = np.random.default_rng(1).integers(-2, 3, im.shape)
+        return np.clip(im.astype(int) + r, 0, 255).astype(np.uint8)
+
+    class _No:
+        def find(self, *a, **k):
+            return []
+
+    def _plan(self, dst, imgs, **k):
+        from nfc import outfit
+        sc = outfit.scan(lambda i: imgs[i], len(imgs), self._No())
+        return outfit.Plan(sc, outfit.pick(imgs[0], .4, .7), dst, **k)
+
+    def test_only_cloth_changes(self):
+        import numpy as np
+        from nfc import outfit
+        ims = [self._img() for _ in range(6)]
+        dst = {"hue": 77.0, "ratio": .40}
+        P = self._plan(dst, ims)
+        self.assertTrue(P.found)
+        o = P.apply(ims[2], 2)
+        got = outfit.pick(o, .4, .7)
+        self.assertAlmostEqual(got["hue"], 77, delta=3)
+        self.assertAlmostEqual(got["ratio"], .40, delta=.04)
+        self.assertAlmostEqual(got["l"], outfit.pick(ims[2], .4, .7)["l"], delta=1.0)        # 밝기는 그대로
+        for y, x in ((slice(109, 121), slice(209, 221)), (slice(22, 48), slice(402, 438)), (slice(0, 20), slice(0, 300))):
+            self.assertTrue(np.array_equal(o[y, x], ims[2][y, x]))                         # 가죽·회색·바탕은 한 값도 안 바뀜
+        self.assertEqual(o.shape, ims[2].shape)
+
+    def test_strength_and_missing(self):
+        import numpy as np
+        from nfc import outfit
+        ims = [self._img() for _ in range(3)]
+        P = self._plan({"hue": 77.0, "ratio": .40}, ims)
+        lo, hi = [outfit.pick(P.apply(ims[0], 0, m), .4, .7)["ratio"] for m in (.6, 1.4)]
+        self.assertLess(lo, .30)
+        self.assertGreater(hi, .48)
+        sc = outfit.scan(lambda i: self._img(cloth=(90, 90, 90)), 3, self._No())           # 같은 옷이 없는 영상: 그대로
+        Q = outfit.Plan(sc, P.src, P.dst)
+        im = self._img(cloth=(90, 90, 90))
+        self.assertFalse(Q.found and Q.big > .002)
+        self.assertLess(np.abs(Q.apply(im, 0).astype(int) - im)[140:230, 240:330].max(), 2)
+
+    def test_skip_follows_and_stops_at_cut(self):
+        import numpy as np
+        from nfc import outfit
+        ims = [np.roll(self._img(), i * 3, 1) for i in range(6)] + [255 - self._img() for _ in range(3)]
+        sc = outfit.scan(lambda i: ims[i], len(ims), self._No())
+        self.assertEqual(sc.cuts, [0, 6])
+        P = outfit.Plan(sc, outfit.pick(ims[0], .4, .7), {"hue": 77.0, "ratio": .4})
+        k = outfit.Skip.at(P, ims[0], 0, 150 / 480, 80 / 270)
+        k.track(lambda i: ims[i], sc)
+        self.assertEqual(sorted(k.M), list(range(6)))                                      # 화면이 바뀐 뒤로는 넘어가지 않음
+        self.assertAlmostEqual(k.M[5][0, 2], 15, delta=2.5)                                 # 옷과 함께 움직임
+        P.skips.append(k)
+        w = P.mask(ims[5], 5)
+        self.assertLess(w[80, 165], .1)
+
+    def test_flash_is_not_a_cut(self):
+        import numpy as np
+        from nfc import outfit
+        a = self._img()
+        b = np.clip(a.astype(int) * 2 + 60, 0, 255).astype(np.uint8)
+        sc = outfit.scan(lambda i: (a, a, b, a, a)[i], 5, self._No())
+        self.assertEqual(sc.cuts, [0])
+
+    def test_face_models_ship(self):
+        import os
+        from nfc import face
+        self.assertTrue(face.ready())
+        self.assertLess(os.path.getsize(face.DET) + os.path.getsize(face.MESH), 2_000_000)
+        self.assertEqual(face.Faces().find(self._img()), [])
+
+    def test_ops_first_and_one_undo(self):
+        from nfcore import ops, resolve
+        ed = Editor(new_project("t"))
+        for i in (1, 2):
+            ed.add_media(Media(id=f"m{i}", path=f"{i}.mp4", dur=5 * TPS, sig=f"s{i}"))
+        V = [c for t, c in ed.timeline.clips() if t.kind == "video"]
+        ed.do("set_fx", clip_id=V[1].id, fx=Fx("grade", ops.SEAM_GRADE, p={"gk": "x"}))
+        n = len(ed.history._past)
+        ed.do("set_outfit", sets={c.id: {"mult": 1.0} for c in V})
+        self.assertEqual(len(ed.history._past), n + 1)
+        c = ed.timeline.find(V[1].id)[1]
+        self.assertEqual([x.id for x in c.fx], [ops.OUTFIT, ops.SEAM_GRADE])                # 옷 색이 늘 먼저
+        self.assertIsNotNone(resolve.fx_key("s1", ed.timeline.find(V[0].id)[1].fx))
+        self.assertIsNone(resolve.fx_key("s1", ed.timeline.find(V[0].id)[1].fx, True))       # 처리 전 비교에서는 원래 색
+        ed.do("set_nfc_seam", left=V[0].id, right=V[1].id, a_end=5 * TPS, b_start=0, pre=0, post=0, p={}, media_dur=ed.media_dur())
+        self.assertIn(ops.OUTFIT, [x.id for x in ed.timeline.find(V[1].id)[1].fx])           # 컷 연결을 다시 해도 남는다
+        ed.do("set_outfit", sets={V[0].id: None})
+        self.assertEqual(ed.timeline.find(V[0].id)[1].fx, ())
+
+    def test_transition_waits_for_dyed_piece(self):
+        """전환은 색을 맞춘 화면으로 만든다."""
+        from nfcore import ops, resolve
+        from nfcedit import prep
+        ed = Editor(new_project("t"))
+        for i in (1, 2):
+            ed.add_media(Media(id=f"m{i}", path=f"{i}.mp4", dur=5 * TPS, sig=f"s{i}"))
+        V = [c for t, c in ed.timeline.clips() if t.kind == "video"]
+        ed.do("set_transition", left=V[0].id, right=V[1].id, kind="tr_dissolve")
+        tl = ed.timeline
+        s = tl.seams[0]
+        a, b = tl.find(V[0].id)[1], tl.find(V[1].id)[1]
+        by = ed.project.media_by_id()
+        sp = prep.seam_spec(s, a, b, by, tl.fps, tl.size, lambda c: "dyed.mp4" if c.id == a.id else None)
+        self.assertEqual((sp["A"]["path"], sp["B"]["path"]), ("dyed.mp4", "2.mp4"))
+        k0 = resolve.seam_key(s, a, b, {"m1": "s1", "m2": "s2"})
+        ed.do("set_outfit", sets={a.id: {"mult": 1.0}})
+        self.assertNotEqual(k0, resolve.seam_key(s, ed.timeline.find(a.id)[1], b, {"m1": "s1", "m2": "s2"}))
+
+
 class SeamLookTest(unittest.TestCase):
     """중간본 33: 컷에서 한 장 사이에 툭 바뀌는 것 잡기 · 겹치기 카메라 따라가기 · 질감 맞춤."""
 

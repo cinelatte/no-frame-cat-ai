@@ -340,10 +340,11 @@ def render_comp(root, key, spec, ctx=None):
     return _run(cmd, out, ctx, "이미지를 겹치지 못했습니다.")
 
 
-def seam_spec(s, left, right, by, fps, size):
+def seam_spec(s, left, right, by, fps, size, fxf=lambda c: None):
     """전환 하나를 만들 재료. 프레임 수로 계산한다.
     디졸브: 앞 장면이 경계 뒤로, 뒤 장면이 경계 앞으로 이어져야 하므로 여분이 없으면 끝 장면을 멈춘다.
-    페이드: 앞 장면이 경계에서 가장 어두워지고(밝아지고) 뒤 장면이 거기서 살아난다 (여분이 필요 없음)."""
+    페이드: 앞 장면이 경계에서 가장 어두워지고(밝아지고) 뒤 장면이 거기서 살아난다 (여분이 필요 없음).
+    fxf(클립): 색감·옷 색을 입혀 만들어 둔 파일 (소재와 같은 시간). 없으면 None = 원본."""
     f = TPS * fps[1] // fps[0]
     P, Q = s.pre // f, s.post // f
     dis = s.kind == "tr_dissolve"
@@ -359,7 +360,7 @@ def seam_spec(s, left, right, by, fps, size):
         avail = max(0, (m.dur - at) // f)
         if avail == 0:                          # 소재 끝: 마지막 프레임을 멈춰 쓴다
             at, avail = max(0, m.dur - f), 1
-        return {"path": m.path, "image": False, "at": at / TPS, "hold": hold,
+        return {"path": fxf(c) or m.path, "image": False, "at": at / TPS, "hold": hold,
                 "avail": min(avail, need - hold), "need": need}
     if dis:
         A = side(left, left.src_in + left.dur - s.pre, P + Q)

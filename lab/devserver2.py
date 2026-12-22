@@ -30,6 +30,9 @@ class Dialogs:
         v = os.environ.get("NFC_DEV_FILES", "")
         return [p for p in v.split("|") if p] or None
 
+    def open_image(self, start):
+        return os.environ.get("NFC_DEV_IMAGE") or None
+
     def open_project(self, start):
         return os.environ.get("NFC_DEV_OPEN") or None
 

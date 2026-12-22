@@ -12,6 +12,12 @@ NO FRAME CAT은 아래의 공개 모델과 도구를 사용합니다. 각 저작
 - 저자: nihui, https://github.com/nihui/rife-ncnn-vulkan — MIT License (`third_party_licenses/rife-ncnn-vulkan-LICENSE-MIT.txt`)
 - RIFE v4.6 을 Vulkan 으로 돌리는 실행 파일과 변환된 모델(rife-v4.6). 설치할 때 공식 배포 파일을 받아 그중 실행 파일, vcomp140.dll, rife-v4.6 모델만 수정 없이 넣습니다.
 
+## 얼굴 찾기 (옷 색만 맞추기)
+
+### MediaPipe 0.10.21 — face_detection_short_range, face_landmark
+- 저자: The MediaPipe Authors (Google), https://github.com/google-ai-edge/mediapipe — Apache License 2.0 (`assets/models/LICENSE-MediaPipe-Apache-2.0.txt`)
+- 모델 파일 두 개(1.4MB)를 수정하지 않고 넣었습니다 (`assets/models/`). OpenCV로 PC 안에서만 돌리며 영상이나 사진을 밖으로 보내지 않습니다.
+
 ## 글꼴
 
 ### Pretendard 1.3.9

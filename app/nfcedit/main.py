@@ -160,6 +160,11 @@ def main():
                                                file_types=(VIDEO_TYPES, "모든 파일 (*.*)"))
             return list(r) if r else None
 
+        def open_image(self, start):
+            r = holder["w"].create_file_dialog(webview.FileDialog.OPEN, directory=start or "",
+                                               file_types=("이미지 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)", "모든 파일 (*.*)"))
+            return r[0] if r else None
+
         def open_project(self, start):
             r = holder["w"].create_file_dialog(webview.FileDialog.OPEN, directory=start or "",
                                                file_types=("NO FRAME CAT 프로젝트 (*.nfcp)",))

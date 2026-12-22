@@ -43,12 +43,23 @@ class Tasks:
         self.api = api
         self.b = {}              # 묶음 → {"tags": 자리들, "done": 끝난 자리들} (말풍선 '끝난 곳 / 전체')
         self.t = {}              # 컷 연결 자리(tag) → {"t0", "n", "N", "f"} — 진행 카드
+        self.o = {}              # 옷 색 맞추기: 화면 열쇠 → 끝났는지 (노캣 말풍선·진행 카드 "끝난 수 / 전체")
+        self.o_t0 = 0.0
         self.seen = {}           # 카드 id → 처음 보인 때 (나중에 시작한 작업을 위에)
         self._lock = threading.Lock()
         self._sent, self._last = 0.0, None
 
     def on_job(self, job, what):
         with self._lock:
+            if job.tag == "outfit":
+                if what == "add":
+                    if not self.o:
+                        self.o_t0 = time.time()
+                    self.o[job.key] = False
+                elif what in ("done", "error"):
+                    self.o[job.key] = True
+                elif what == "cancel":
+                    self.o.pop(job.key, None)
             if job.tag and job.kind in CUT_KINDS:
                 c = self.t.get(job.tag)
                 if what == "add":
@@ -95,6 +106,21 @@ class Tasks:
                         "f": f, "stop": "bgm"})
         elif any(not v.get("bgm") for v in busy):
             out.append({"id": "fill", "big": False, "bubble": "Filling audio..."})
+        oj = [j for j in pend if j.tag == "outfit"]
+        with self._lock:
+            if not oj:
+                self.o = {}
+            else:
+                n, N = sum(self.o.values()), max(len(self.o), len(oj))
+                run = [j for j in oj if j.status == "run"]
+                f = min(.99, (n + sum(j.progress or 0 for j in run)) / max(1, N))
+                el = time.time() - self.o_t0
+                name = self._clip_name(getattr(run[0], "clip", None)) if run else ""
+                out.append({"id": "outfit", "big": True, "bubble": f"Matching outfits {n}/{N}", "title": f"옷 색 맞추는 중 · {n} / {N}",
+                            "detail": " · ".join(x for x in (name, _eta(el / f * (1 - f)) if run and f > .03 else "" if run else "기다리는 중") if x),
+                            "f": f, "stop": "outfit", "end": "옷 색 맞추기", "clips": [getattr(j, "clip", "") for j in run]})
+        if getattr(getattr(self.api, "_outfit", None), "prep", 0):
+            out.append({"id": "outfitprep", "big": False, "bubble": "Preparing preview..."})
         try:                                           # '이어짐'으로 넘겨 차례를 기다리는 자리 (무거운 분석은 하나씩 넣는다)
             waits = ["-".join(p) for p in list(self.api._seams.go)]
         except Exception:       # noqa: BLE001
@@ -146,10 +172,17 @@ class Tasks:
         big = sorted([x for x in out if x.get("big")], key=lambda x: -self.seen[x["id"]])
         out = big + [x for x in out if not x.get("big")]
         for ks, text in SMALL:
-            js = [j for k in ks for j in kinds.get(k, [])]
+            js = [j for k in ks for j in kinds.get(k, []) if j.tag != "outfit"]
             if js:
                 out.append({"id": text, "big": False, "bubble": text + (f" ({len(js)} left)" if len(js) > 1 and "proxies" in text else "...")})
         return out
+
+    def _clip_name(self, cid):
+        try:
+            p = self.api._ed.project
+            return os.path.splitext(os.path.basename(p.media_by_id()[p.timeline.find(cid)[1].media].path))[0]
+        except Exception:       # noqa: BLE001
+            return ""
 
     def _seam_rows(self):
         """자리(tag) → (컷 체크리스트의 줄 번호, '앞 → 뒤' 이름). 잠금 없이 읽고, 못 읽으면 빈 칸."""

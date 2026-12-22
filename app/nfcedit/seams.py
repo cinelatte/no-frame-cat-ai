@@ -582,7 +582,7 @@ class SeamDesk:
             pa, pb, am = by[a.media].path, by[b.media].path, a.media
             ar, br = _rng(a), _rng(b)
             afx = self._a_fx(a)
-            bfx = sw.fx_chain(self.root, [x for x in b.fx if x.id not in (ops.SEAM_MATCH, ops.USER_MATCH)])
+            bfx = self._chain(b, [x for x in b.fx if x.id not in (ops.SEAM_MATCH, ops.USER_MATCH)])
         key = "sharp-" + "-".join(pair)
 
         def run(ctx):
@@ -671,17 +671,33 @@ class SeamDesk:
             return
         self._queue_renders(p)
 
-    def _a_fx(self, a):
+    def _chain(self, c, fx, ctx=None):
+        """클립 c의 효과들(fx) → 프레임 함수. 옷 색 계산이 없으면 만들고 다시."""
+        m = self.api._ed.project.media_by_id().get(c.media)
+        sig = m.sig if m else None
+        try:
+            return sw.fx_chain(self.root, fx, sig)
+        except KeyError as e:
+            if not e.args or e.args[0] != ops.OUTFIT:
+                raise
+            self.api._outfit.ensure(c, ctx)
+            return sw.fx_chain(self.root, fx, sig)
+
+    def _b_fx(self, b):
+        """뒤 클립 원본에 먼저 걸리는 효과(옷 색만 맞추기)만."""
+        return self._chain(b, [x for x in b.fx if x.id == ops.OUTFIT])
+
+    def _a_fx(self, a, ctx=None):
         """앞 클립에 걸린 효과(앞 컷 연결의 색감 맞춤 등) → 프레임 함수. 계산 파일이 없으면 다시 만든다."""
         for _ in range(3):              # 없어진 계산 파일마다 한 번씩 다시 만든다
             try:
-                return sw.fx_chain(self.root, a.fx)
+                return self._chain(a, a.fx, ctx)
             except KeyError as e:
                 if e.args and e.args[0] in (ops.SEAM_MATCH, ops.USER_MATCH):
                     self._rematch(a, e.args[0])
                 else:
                     self._regrade(a)
-        return sw.fx_chain(self.root, a.fx)
+        return self._chain(a, a.fx, ctx)
 
     def _rematch(self, clip, fid):
         """색감·선명도 맞춤 계산 파일이 없어졌을 때(캐시를 지움 등): 적어 둔 기준·구간으로 다시 계산해 같은 이름으로 둔다."""
@@ -709,7 +725,7 @@ class SeamDesk:
 
         def run(ctx):
             t0 = time.time()
-            sj = sw.SeamJob(pa, ar, pb, br, a_fx=self._a_fx(a))
+            sj = sw.SeamJob(pa, ar, pb, br, a_fx=self._a_fx(a), b_fx=self._b_fx(b))
             sj.base_opts = dict(base)
             try:
                 ctx.progress(0.03, "컷 연결 후보 찾는 중")
@@ -1084,7 +1100,7 @@ class SeamDesk:
                             self._render_zone(ctx, s, a, b, by, zout)))
         for c in (a, b):                       # 클립 전체 색감 맞춤
             k = resolve.fx_key(sigs.get(c.media, c.media), c.fx)
-            if k and any(x.kind in ("grade", "color_match", "fit") and x.on for x in c.fx):
+            if k and any(x.kind in resolve.WHOLE_FX and x.on for x in c.fx):
                 fout = prep.render_path(self.root, k)
                 if not os.path.exists(fout):
                     out.append(("색감 화면", lambda ctx, c=c, fout=fout:
@@ -1336,7 +1352,7 @@ class SeamDesk:
         self.note[(left, right)] = "적용 중"
 
         def run(ctx):
-            sj = sw.SeamJob(pa, ar, pb, br, a_fx=self._a_fx(a))
+            sj = sw.SeamJob(pa, ar, pb, br, a_fx=self._a_fx(a), b_fx=self._b_fx(b))
             try:
                 sj._raw = res["raw"]
                 return {"pair": (left, right), "key": key, "dec": self._decide(sj, res, m, ar, br),
@@ -1656,9 +1672,10 @@ class SeamDesk:
                 if c.kind != "media" or c.media not in by or by[c.media].kind != "video":
                     continue
                 k = resolve.fx_key(sigs.get(c.media, c.media), c.fx)
-                if not k or k in done or not any(x.kind in ("grade", "color_match", "fit") and x.on for x in c.fx):
+                if not k or k in done or not any(x.kind in resolve.WHOLE_FX and x.on for x in c.fx):
                     continue
                 done.add(k)
+                of = any(x.id == ops.OUTFIT and x.on for x in c.fx)
                 out = prep.render_path(self.root, k)
                 if os.path.exists(out) or self.fails.get(k, 0) >= 2:
                     continue
@@ -1666,14 +1683,19 @@ class SeamDesk:
 
                 def run(ctx, c=c, out=out, path=by[c.media].path):
                     return self._render_fx(ctx, c, path, out)
-                api._q.add("fxr", run, lane="seam", prio=near, key=k, label="색감 맞춤 화면")
+                j = api._q.add("fxr", run, lane="seam", prio=near, key=k, label="옷 색 맞추기" if of else "색감 맞춤 화면",
+                               tag="outfit" if of else None)
+                j.clip = c.id
+        for j in api._q.pending():                          # 되돌리기 등으로 필요 없어진 옷 색 화면은 그만 만든다
+            if j.tag == "outfit" and j.key not in done:
+                api._q.cancel(job_id=j.id)
 
     def _render_zone(self, ctx, s, a, b, by, out):
         """컷 연결 처리 구간 화면 (엔진으로 다시 계산해 그 구간만)."""
         if os.path.exists(out):
             return out
         o = s.p["orig"]
-        sj = sw.SeamJob(by[a.media].path, o[:2], by[b.media].path, o[2:], a_fx=self._a_fx(a))
+        sj = sw.SeamJob(by[a.media].path, o[:2], by[b.media].path, o[2:], a_fx=self._a_fx(a), b_fx=self._b_fx(b))
         try:
             opts = dict(s.p.get("opts") or {})
             if not s.p.get("ramp"):
@@ -1697,10 +1719,14 @@ class SeamDesk:
         """클립 전체 색감 맞춤 화면 (소재 전체를 한 번)."""
         if os.path.exists(out):
             return out
+        t0 = time.time()
+        of = any(x.id == ops.OUTFIT and x.on for x in c.fx)
+        if of:                                       # 옷 색: 소재 훑기(앞 45%) → 입히기
+            self.api._outfit.ensure(c, _Part(ctx, 0, .45))
         fn = self._a_fx(c)
         if fn is None:
             raise RuntimeError("효과를 계산할 수 없습니다")
-        t0 = time.time()
+        ctx = _Part(ctx, .45, 1) if of else ctx
         r = sw.render_fx(out, path, fn, ctx)
         self.api._log.info("색감 맞춤 화면 완성 %s (%.1f초)", os.path.basename(path), time.time() - t0)
         return r
@@ -1720,7 +1746,7 @@ class SeamDesk:
             raise RuntimeError("색감 맞춤을 다시 계산할 컷 연결을 찾지 못했습니다")
         _, a = tl.find(s.left)
         o = s.p["orig"]
-        sj = sw.SeamJob(by[a.media].path, o[:2], by[clip.media].path, o[2:], a_fx=sw.fx_chain(self.root, a.fx))
+        sj = sw.SeamJob(by[a.media].path, o[:2], by[clip.media].path, o[2:], a_fx=self._a_fx(a), b_fx=self._b_fx(clip))
         try:
             dec = sj.decide(s.p["cand"], s.p.get("opts") or {}, fit=s.p.get("fit"))
             g = sj.b_grade(dec)
@@ -1739,6 +1765,21 @@ class SeamDesk:
 FOLLOW_OK = 0.5      # 카메라 따라가기 겹치기 점수가 이 아래이고 검사를 통과하면 섞는 다른 방법은 시험하지 않음
 SHARP_NONE = 0.02    # 선명도 맞춤 결과가 이만큼도 안 되면 효과를 붙이지 않음 (다시 만들 일만 생김)
 SHARP_ON = 0.10      # 컷 체크리스트 '선명도 맞춤' 기본 켬: 잰 차이가 이만큼(잔결 약 1.1배) 넘을 때
+
+
+class _Part:
+    """작업 진행의 한 토막 (a~b)만 쓰는 ctx."""
+
+    def __init__(self, ctx, a, b):
+        self.ctx, self.a, self.b = ctx, a, b
+
+    def progress(self, f, label=None):
+        if self.ctx:
+            self.ctx.progress(self.a + (self.b - self.a) * min(1.0, max(0.0, f)), label)
+
+    def check(self):
+        if self.ctx:
+            self.ctx.check()
 
 
 class _Cancel:

@@ -18,6 +18,7 @@ mkdir -p "$S/app/bgm" && cp -r "$ROOT/bgm/app/nobgmcat" "$S/app/bgm/"     # 배�
 cp "$ROOT/bgm/build/installer/manifest.json" "$S/app/bgm/manifest.json"   # 부품 받을 목록 (NO BGM CAT과 한 곳)
 cp -r "$ROOT/app/ui/fonts" "$S/app/ui/"
 [ -d "$ROOT/app/assets/icon" ] && mkdir -p "$S/app/assets" && cp -r "$ROOT/app/assets/icon" "$S/app/assets/"
+mkdir -p "$S/app/assets" && cp -r "$ROOT/app/assets/models" "$S/app/assets/"          # 얼굴 찾기 (옷 색만 맞추기)
 cp "$HERE/편집 미리보기 시작.bat" "$HERE/읽어보기.txt" "$S/"
 find "$S" -name __pycache__ -type d -prune -exec rm -rf {} +
 mkdir -p "$ROOT/dist"

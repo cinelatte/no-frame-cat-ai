@@ -135,12 +135,13 @@ def _media_frames(path, n):
 class SeamJob:
     """맞닿은 두 클립(앞 a_rng, 뒤 b_rng: 소재 시간 틱 [시작, 끝)) 하나를 다루는 엔진 작업."""
 
-    def __init__(self, a_path, a_rng, b_path, b_rng, a_fx=None):
+    def __init__(self, a_path, a_rng, b_path, b_rng, a_fx=None, b_fx=None):
         from nfc import engine
         trims = [{"start": a_rng[0] / TPS, "end": a_rng[1] / TPS}, {"start": b_rng[0] / TPS, "end": b_rng[1] / TPS}]
         self.job = engine.Job([a_path, b_path], trims=trims, cadences=[cadence_of(a_path), cadence_of(b_path)])
         self.a0, self.b0 = frames(a_rng[0]), frames(b_rng[0])
         self.a_fx = a_fx            # 앞 클립에 이미 걸린 효과 (앞 컷 연결의 색감 맞춤 등): f(frame, 소재 번호)
+        self.b_fx = b_fx            # 뒤 클립 원본에 먼저 걸리는 효과 (옷 색만 맞추기) — 색감·위치 맞춤보다 앞
         self.A, self.B = self.job.sources
         self.color = color_of(a_path)   # 처리 조각을 쌀 때 원본과 같은 색 행렬로 (조각 경계에서 밝기가 튀지 않게)
         self.media_n = (_media_frames(a_path, self.job.retimed[0].n), _media_frames(b_path, self.job.retimed[1].n))
@@ -161,9 +162,13 @@ class SeamJob:
         f = self.A.get(n)
         return self.a_fx(f, self.A.real(n)) if self.a_fx else f
 
+    def raw_b(self, n):
+        f = self.B.get(n)
+        return self.b_fx(f, self.B.real(n)) if self.b_fx else f
+
     def get_b(self, n):
         """뒤 영상 프레임 (고정 보정이 있으면 건 모습 — 클립 전체에 같은 보정이 걸리므로 계산도 그 모습으로)."""
-        f = self.B.get(n)
+        f = self.raw_b(n)
         if self.fit:
             from . import seamfit
             real = self.B.real(n) if hasattr(self.B, "real") else n
@@ -346,7 +351,7 @@ class SeamJob:
             out += list(self.zone_frames(dec, method))
         z1 = len(out)
         for i in range(b_from + post, min(self.B.n, b_from + post + pad)):
-            f = self.B.get(i) if plain else self.get_b(i)
+            f = self.raw_b(i) if plain else self.get_b(i)
             out.append(gfx(f, self.b0 + i) if gfx else f)
         return out, z0, z1
 
@@ -465,8 +470,9 @@ def load_obj(root, key):
         return None
 
 
-def fx_chain(root, fx):
-    """클립 효과 목록 → 프레임 함수 (소재 번호를 받음). 계산 결과 파일이 없으면 KeyError(그 효과 id)."""
+def fx_chain(root, fx, sig=None):
+    """클립 효과 목록 → 프레임 함수 (소재 번호를 받음). 계산 결과 파일이 없으면 KeyError(그 효과 id).
+    sig: 소재 지문 (옷 색 맞추기가 훑어 둔 결과를 찾을 때)."""
     fns = []
     for x in fx:
         if not x.on:
@@ -476,6 +482,12 @@ def fx_chain(root, fx):
             if g is None:
                 raise KeyError(x.id)
             fns.append(GradeFx(g, x.p["base"], x.p["b"]))
+        elif x.kind == "outfit":
+            from . import outfitdesk
+            fn = outfitdesk.load(root, sig, x.p)
+            if fn is None:
+                raise KeyError(x.id)
+            fns.append(fn)
         elif x.kind == "fit":
             fns.append(FitFx(x.p["m"], x.p.get("bars"), x.p))
         elif x.kind == "color_match":

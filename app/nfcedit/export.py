@@ -227,6 +227,10 @@ class Export:
                 return conf[m.id]
             return m.path
 
+        def dyed(c):                                     # 전환에 쓸 색 맞춘 화면
+            k = resolve.fx_key(sigs.get(c.media, c.media), c.fx) if c.kind == "media" else None
+            return make(k) if k and k in makers else None
+
         def make(key):
             out = prep.render_path(root, _x(key))
             if os.path.exists(out):
@@ -242,7 +246,7 @@ class Export:
                 desk._render_zone(ctx, s, a, b, by, out)
             else:
                 _, s, a, b = mk
-                prep.render_seam(root, _x(key), prep.seam_spec(s, a, b, by, tl.fps, tl.size), ctx)
+                prep.render_seam(root, _x(key), prep.seam_spec(s, a, b, by, tl.fps, tl.size, dyed), ctx)
             return out
 
         out = []

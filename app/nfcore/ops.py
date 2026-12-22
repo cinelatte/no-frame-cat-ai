@@ -616,6 +616,16 @@ def set_user_match(tl, clip_id, fx: Fx, drop=()):
     return set_fx(tl, clip_id, fx)
 
 
+def set_outfit(tl, sets):
+    """옷 색만 맞추기를 여러 클립에 한 번에 (되돌리기 한 번). sets: {클립 id: 효과의 p, 지우려면 None}."""
+    for cid, p in sets.items():
+        def fn(c, p=p):
+            rest = tuple(x for x in c.fx if x.id != OUTFIT)
+            return replace(c, fx=((Fx("outfit", OUTFIT, p=dict(p)),) if p else ()) + rest)
+        tl = _map_clip(tl, cid, fn)
+    return tl
+
+
 def del_fx(tl, clip_id, fx_id):
     return _map_clip(tl, clip_id, lambda c: replace(c, fx=tuple(x for x in c.fx if x.id != fx_id)))
 
@@ -685,6 +695,7 @@ AUDIO_FADE = 21_168_000   # 컷 연결 처리한 자리의 소리 겹쳐 잇기 
 SEAM_GRADE = "seamgrade"  # 컷 연결 처리가 뒤 클립에 붙이는 색감 맞춤 효과의 id
 SEAM_MATCH = "seammatch"  # 컷 체크리스트가 뒤 클립에 붙이는 색감·선명도 맞춤(영역별 방식) 효과의 id
 USER_MATCH = "colormatch"  # 우클릭 '색감만 맞추기' 효과의 id
+OUTFIT = "outfit"          # '옷 색만 맞추기' 효과의 id (늘 맨 앞: 원본 화면에서 옷을 찾아야 하므로)
 SEAM_FIT = "seamfit"      # 컷 연결 처리가 뒤 클립에 붙이는 고정 보정(크기·위치) 효과의 id
 
 
@@ -1078,7 +1089,7 @@ OPS = {
     "split": split, "delete_range": delete_range, "delete_clips": delete_clips,
     "ripple_delete_clips": ripple_delete_clips,
     "trim": trim, "move": move, "drop_clips": drop_clips,
-    "set_clip": set_clip, "set_fx": set_fx, "set_user_match": set_user_match, "del_fx": del_fx, "unlink": unlink, "silence": silence,
+    "set_clip": set_clip, "set_fx": set_fx, "set_user_match": set_user_match, "set_outfit": set_outfit, "del_fx": del_fx, "unlink": unlink, "silence": silence,
     "set_seam": set_seam, "set_markers": set_markers,
     "set_transition": set_transition, "remove_seam": remove_seam,
     "move_track": move_track, "set_xform": set_xform,
@@ -1091,7 +1102,7 @@ OPS = {
 LABELS = {
     "add_track": "트랙 추가", "set_track": "트랙 설정", "remove_track": "트랙 지우기", "place": "놓기", "append_media": "영상 추가",
     "insert": "끼워 넣기", "split": "자르기", "delete_range": "구간 지우기", "delete_clips": "지우기", "ripple_delete_clips": "지우고 당겨 붙이기",
-    "trim": "다듬기", "move": "옮기기", "drop_clips": "옮기기", "set_clip": "클립 설정", "set_fx": "효과", "set_user_match": "색감만 맞추기", "del_fx": "효과 지우기",
+    "trim": "다듬기", "move": "옮기기", "drop_clips": "옮기기", "set_clip": "클립 설정", "set_fx": "효과", "set_user_match": "색감만 맞추기", "set_outfit": "옷 색만 맞추기", "del_fx": "효과 지우기",
     "unlink": "연결 풀기", "silence": "무음으로", "set_seam": "컷 연결 처리", "set_markers": "표시",
     "set_transition": "전환", "remove_seam": "전환 지우기",
     "move_track": "트랙 순서 바꾸기", "set_xform": "이미지 크기·위치",

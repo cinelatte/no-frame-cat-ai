@@ -24,6 +24,7 @@ from . import log as logmod
 from . import media as mediamod
 from . import prep
 from .player import NullViewer
+from .outfitdesk import OutfitDesk
 from .seams import SeamDesk
 from .sound import SoundDesk
 from .tasks import Tasks
@@ -95,6 +96,7 @@ class Api:
         self._closed = threading.Event()
         self._after = {}                     # 작업 열쇠 → 끝나면 부를 함수
         self._seams = SeamDesk(self)
+        self._outfit = OutfitDesk(self)
         self._sound = SoundDesk(self)
         self._tasks = Tasks(self)
         self._export = Export(self)
@@ -527,6 +529,7 @@ class Api:
             "pos": self.pos, "playing": self.playing,
             "seam_badges": self._seams.badges(tl, p.media_by_id()), "bypass": self._bypass,
             "sound": self._sound.view(tl, p.media_by_id()), "parts": self._sound.parts_view(),
+            "outfits": self._outfit.states(tl, p.media_by_id()),
             "diag": self._diag.view(), "cmp": self._cmp_view(), "pid": p.id, "cl_open": self._cl_open(),
             **self._seams.pending_view(tl, p.media_by_id()),
         }
@@ -1300,7 +1303,11 @@ class Api:
                 continue
             k = resolve.seam_key(s, left, right, sigs, (tl.fps, tl.size))
             if not os.path.exists(prep.render_path(root, k)):
-                spec = prep.seam_spec(s, left, right, by, tl.fps, tl.size)
+                fxk = {c.id: resolve.fx_key(sigs.get(c.media, c.media), c.fx) for c in (left, right) if c and c.kind == "media"}
+                if any(v and not os.path.exists(prep.render_path(root, v)) and self._seams.fails.get(v, 0) < 2 for v in fxk.values()):
+                    continue                       # 색감·옷 색 화면이 다 되면 그 화면으로 만든다
+                fxp = {i: prep.render_path(root, v) for i, v in fxk.items() if v and os.path.exists(prep.render_path(root, v))}
+                spec = prep.seam_spec(s, left, right, by, tl.fps, tl.size, lambda c, fxp=fxp: fxp.get(c.id))
                 near = 9 if abs(z0 - self.pos) < 30 * TPS else 6
                 self._q.add("tr", lambda ctx, k=k, spec=spec: prep.render_seam(root, k, spec, ctx), lane="light",
                             prio=near, key=k, label=ops.TR_NAMES.get(s.kind, ""))
@@ -1395,15 +1402,22 @@ class Api:
                 self._schedule_reload(0.6, bg=True)
         if what in ("add", "done", "error", "cancel"):
             self._push_jobs()
-            self._tasks.push(force=what != "add")
+            self._tasks.push(force=what != "add" or job.tag == "outfit")
+            if job.tag == "outfit" and what in ("done", "error"):
+                self._notify({"type": "refresh"})                # 타임라인의 '옷 색' 표시
+        elif job.tag == "outfit":
+            self._tasks.push(force=what == "start")          # 진행 막대 (0.4초에 한 번)
 
     def _push_jobs(self):
         pend = self._q.pending()
         proxy = sum(j.kind == "proxy" for j in pend)
         mix = sum(j.kind == "mix" for j in pend)
         tr = sum(j.kind in ("tr", "comp") for j in pend)
-        sm = sum(j.kind in ("seam", "seamapply", "seamprep", "seamzone", "fxr", "colormatch") for j in pend)
+        sm = sum(j.kind in ("seam", "seamapply", "seamprep", "seamzone", "fxr", "colormatch") and j.tag != "outfit" for j in pend)
+        of = sum(j.tag == "outfit" for j in pend)
         parts = []
+        if of:
+            parts.append(f"옷 색 맞추는 중 ({of}개 남음)")
         if sm:
             parts.append(f"컷 연결 처리 중 ({sm}개)")
         if tr:
@@ -1559,13 +1573,15 @@ class Api:
 
     @safe
     def cancel_task(self, tid):
-        """진행 카드의 멈추기: 부품 받기 · 배경음악 없애기."""
+        """진행 카드의 멈추기: 부품 받기 · 배경음악 없애기 · 내보내기 · 옷 색 맞추기."""
         if tid == "parts":
             self._sound.cancel_parts()
         elif tid == "export":
             self._export.cancel()
         elif tid == "bgm":
             self._sound.cancel_bgm()
+        elif tid == "outfit":
+            self._outfit.stop()
         return {}
 
     @safe
@@ -1816,9 +1832,9 @@ class Api:
         root = self._cache
 
         keep = [x for x in c.fx if x.id not in (_ops.USER_MATCH, _ops.SEAM_MATCH, _ops.SEAM_GRADE)]
-        rfx, tfx = self._seams._a_fx(r), sw.fx_chain(root, keep)
 
         def run(ctx):
+            rfx, tfx = self._seams._a_fx(r), self._seams._chain(c, keep)       # (옷 색을 처음 훑을 수 있어 뒤에서)
             # 기준 클립은 걸린 효과까지 입힌 모습, 맞출 클립은 남는 효과(크기·위치 고정 등)만 입힌 모습으로 견준다
             cm = sw.color_match(rp, rr, tp, cr, _Cancel(ctx), ref_fx=rfx, tgt_fx=tfx)
             return {"ck": sw.save_obj(root, cm, "c"), "info": cm.info}
@@ -1851,6 +1867,69 @@ class Api:
         self._q.add("colormatch", run, lane="seam", prio=9, key=f"cm-{clip_id}", label="색감 맞추기")
         self._push_jobs()
         return {"pending": True}
+
+    # ── 옷 색만 맞추기 ─────────────────────────────────────
+    @safe
+    def outfit_open(self, clip_ids):
+        return self._outfit.open(list(clip_ids or ()))
+
+    @safe
+    def outfit_close(self):
+        self._outfit.close()
+        return {}
+
+    @safe
+    def outfit_ref_clip(self, clip_id, pos):
+        return self._outfit.ref_clip(clip_id, pos)
+
+    @safe
+    def outfit_ref_file(self):
+        """기준으로 쓸 이미지 파일 고르기."""
+        got = self._dialogs.open_image(self._settings.get("last_dir") or "") if self._dialogs else None
+        return self._outfit.ref_file(got) if got else {"cancel": True}
+
+    @safe
+    def outfit_pick_ref(self, x, y):
+        return self._outfit.pick_ref(float(x), float(y))
+
+    @safe
+    def outfit_target(self, clip_id, pos):
+        return self._outfit.target(clip_id, pos)
+
+    @safe
+    def outfit_pick_src(self, clip_id, pos, x, y):
+        return self._outfit.pick_src(clip_id, pos, float(x), float(y))
+
+    @safe
+    def outfit_still(self, clip_id, pos, mult=None):
+        return self._outfit.still(clip_id, pos, mult)
+
+    @safe
+    def outfit_fix(self, clip_id, pos, tool, x=0, y=0):
+        return self._outfit.fix(clip_id, pos, tool, x, y)
+
+    @safe
+    def outfit_apply(self, mult=None, skip_ids=()):
+        n = self._outfit.apply(mult, skip_ids or ())
+        return self._changed({"n": n})
+
+    @safe
+    def outfit_set(self, clip_id, mult):
+        """오른쪽 칸의 색 진하기 (이미 적용한 클립)."""
+        _, c = self._ed.timeline.find(clip_id)
+        x = next((x for x in c.fx if x.id == ops.OUTFIT), None)
+        if not x:
+            raise ValueError("옷 색을 맞춘 클립이 아닙니다")
+        self._outfit.set({clip_id: dict(x.p, mult=round(float(min(1.5, max(0.5, mult))), 3))}, label="옷 색 진하기")
+        return self._changed()
+
+    @safe
+    def outfit_clear(self, clip_ids):
+        """옷 색 맞춤 지우기."""
+        ids = [c.id for _, c in self._ed.timeline.clips() if c.id in set(clip_ids) and any(x.id == ops.OUTFIT for x in c.fx)]
+        with self._lock:
+            self._ed.do("set_outfit", label="옷 색 맞춤 지우기", sets={i: None for i in ids})
+        return self._changed({"n": len(ids)})
 
     @safe
     def save_clip_frame(self, clip_id):

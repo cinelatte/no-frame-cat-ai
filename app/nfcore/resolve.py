@@ -17,7 +17,8 @@ from . import CORE_VERSION
 from .time import secs
 
 # 화면에 실제로 그려야만 보이는 효과 (캐시로 만들어 둔다)
-RENDER_FX = ("color_match", "punch_in", "speed", "grade", "fit")
+RENDER_FX = ("color_match", "punch_in", "speed", "grade", "fit", "outfit")
+WHOLE_FX = ("grade", "color_match", "fit", "outfit")      # 소재 전체에 입혀 미리 만들어 두는 효과
 
 
 def cache_key(kind, *parts):
@@ -30,7 +31,7 @@ PIECE_EDGE = 1           # 컷 연결 화면의 가장자리 채우기 방식 (1
 # 처리 조각을 원본과 같은 색 행렬로 싸게 된 판 (중간본 34): 예전 조각(기본 행렬)은 다시 만든다
 PIECE_COLOR = 2
 
-SEAM_FX = ("grade", "fit", "color_match")  # 처리 전 비교 때 끄는 효과: 이음매 처리가 붙이는 것 + 색감·선명도 맞춤
+SEAM_FX = ("grade", "fit", "color_match", "outfit")  # 처리 전 비교 때 끄는 효과: 이음매 처리가 붙이는 것 + 색감·선명도 맞춤
 
 
 def fx_key(media_sig, fx, bypass=False):
@@ -51,7 +52,9 @@ def seam_key(seam, left, right, sigs, look=()):
     """look: 결과 화면의 규격 (크기·초당 프레임). 바뀌면 다시 만든다."""
     def side(c, at):
         return None if c is None else (sigs.get(c.media), at, [(x.kind, x.p) for x in c.fx if x.on])
-    return cache_key("seam", PIECE_COLOR, PIECE_EDGE, seam.kind, seam.pre, seam.post, seam.p, list(look),
+    # 전환(디졸브·페이드)은 색을 맞춘 화면으로 만든다 (중간본 43: 예전에는 전환 구간만 원래 색이었다)
+    dyed = ("fx1",) if seam.kind in TRANSITION_KINDS and any(x.on and x.kind in WHOLE_FX for c in (left, right) if c for x in c.fx) else ()
+    return cache_key("seam", PIECE_COLOR, PIECE_EDGE, *dyed, seam.kind, seam.pre, seam.post, seam.p, list(look),
                      side(left, left.src_in + left.dur if left else 0), side(right, right.src_in if right else 0))
 
 
