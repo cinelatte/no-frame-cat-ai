@@ -33,18 +33,37 @@ def _m(project, mid):
 _MEMO = {}
 
 
+class _One:
+    """소재 하나만 쓰는 것처럼 보이는 프로젝트 (소재마다 따로 기억해 두려고)."""
+
+    def __init__(self, project, pair):
+        self.project, self.pair, self.timeline = project, pair, self
+
+    def media_by_id(self):
+        return self.project.media_by_id()
+
+    def clips(self):
+        return (self.pair,)
+
+
 def media_only(kind):
-    """소재 측정값만 보는 검사: 쓰는 소재와 측정값이 그대로면 다시 계산하지 않는다 (편집할 때마다 가볍게)."""
+    """소재 측정값만 보는 검사: 소재마다 한 번만 계산해 둔다. 편집하거나 다른 소재의 측정이 끝나도 다시 하지 않는다
+    (중간본 45: 50개를 넣으면 하나 잴 때마다 모두 다시 계산해 화면이 1초 넘게 멈췄다)."""
     def deco(fn):
         def run(project, probe):
-            by = project.media_by_id()
-            key = (fn.__name__, tuple(sorted((mid, by[mid].sig, probe.get(by[mid]) is not None)
-                                             for mid in _used_media(project, kind))))
-            if key not in _MEMO:
-                if len(_MEMO) > 64:
-                    _MEMO.clear()
-                _MEMO[key] = list(fn(project, probe))
-            return _MEMO[key]
+            by, out, seen = project.media_by_id(), [], set()
+            for tr, c in project.timeline.clips():
+                if tr.kind != kind or not c.media or c.media in seen or c.kind != "media" or c.media not in by:
+                    continue
+                seen.add(c.media)
+                m = by[c.media]
+                key = (fn.__name__, m.id, m.sig, probe.get(m) is not None)
+                if key not in _MEMO:
+                    if len(_MEMO) > 4000:
+                        _MEMO.clear()
+                    _MEMO[key] = list(fn(_One(project, (tr, c)), probe))
+                out += _MEMO[key]
+            return out
         run.__name__ = fn.__name__
         return run
     return deco
@@ -63,6 +82,9 @@ def _flash(project, probe):
         n = len(mean)
         i = 2
         while i < n - 2:
+            if not (mean[i] > 170 and mean[i - 1] < mean[i] - 40):       # 가벼운 조건부터 (긴 영상에서 장마다 가운데값을 구하지 않게)
+                i += 1
+                continue
             lo = np.median(np.concatenate([mean[max(0, i - 8):max(0, i - 2)], mean[i + 3:i + 9]])) if n > 6 else mean.mean()
             if mean[i] > 170 and mean[i] - lo > 50 and mean[i - 1] < mean[i] - 40:   # 앞이 어둡다가 갑자기 (서서히 밝아지는 것은 아님)
                 j = i
@@ -128,7 +150,7 @@ def _deform(project, probe):
             continue
         diff, mean = np.array(v["diff"]), np.array(v["mean"])
         n = len(diff)
-        for i in range(3, n - 3):
+        for i in (np.nonzero((diff[3:n - 3] > 10) & (diff[4:n - 2] > 10))[0] + 3).tolist() if n > 6 else ():      # 크게 바뀐 곳만
             base = np.median(np.concatenate([diff[max(1, i - 12):i - 1], diff[i + 3:i + 14]])) if n > 8 else 0
             if base <= 0:
                 continue

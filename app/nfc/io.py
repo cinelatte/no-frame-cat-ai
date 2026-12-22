@@ -67,10 +67,31 @@ def probe(path, count=True):
     return dict(_PROBES[key])
 
 
+def _fast_count(v, duration):
+    """영상을 풀지 않고 아는 프레임 수 (mp4·mov 머리말). 길이와 맞지 않으면(잘라 낸 자리를 숨긴 파일 등) None → 풀어서 센다."""
+    try:
+        n, avg = int(v.get("nb_frames") or 0), Fraction(v.get("avg_frame_rate") or "0/1")
+        d = float(v.get("duration") or 0)
+    except (ValueError, ZeroDivisionError):
+        return None
+    if n <= 0 or avg <= 0 or d <= 0 or abs(d * float(avg) - n) > 1.01 or abs(float(v.get("start_time") or 0)) > .2:
+        return None
+    return n
+
+
 def _probe(path, count):
+    """count: 프레임 수까지 정확히. 머리말로 알 수 있으면 풀지 않는다 (2분 영상을 세느라 18초 걸리던 것 — 중간본 45)."""
+    d = _probe1(path, False)
+    if count and d.pop("fast") is None:
+        d = _probe1(path, True)
+    d.pop("fast", None)
+    return d
+
+
+def _probe1(path, count):
     cmd = [FFPROBE, "-v", "error", "-show_entries",
-           "stream=index,codec_type,width,height,r_frame_rate,avg_frame_rate,start_time,nb_frames,"
-           "nb_read_frames,bit_rate,sample_rate,channels,color_primaries,color_transfer,"
+           "stream=index,codec_type,width,height,pix_fmt,r_frame_rate,avg_frame_rate,start_time,nb_frames,"
+           "nb_read_frames,duration,bit_rate,sample_rate,channels,color_primaries,color_transfer,"
            "color_space,color_range:format=duration,bit_rate", "-of", "json"]
     if count:
         cmd += ["-count_frames"]
@@ -86,6 +107,7 @@ def _probe(path, count):
     if fps <= 0:
         fps = Fraction(30)
     n = int(v.get("nb_read_frames") or v.get("nb_frames") or 0)
+    vdur = float(v.get("duration") or 0)
     duration = float(data.get("format", {}).get("duration") or 0)
     if n <= 0:
         n = int(round(duration * fps))
@@ -102,7 +124,21 @@ def _probe(path, count):
     cfr = avg > 0 and abs(float(avg - fps)) < 1e-3                 # 프레임 간격이 고른 영상 (빨리 찾아가기 가능)
     return {"path": path, "w": int(v["width"]), "h": int(v["height"]), "fps": fps, "n": n,
             "duration": duration, "vbitrate": int(vb) if vb else None, "audio": audio, "color": color,
-            "cfr": cfr, "start": float(v.get("start_time") or 0)}
+            "cfr": cfr, "start": float(v.get("start_time") or 0), "vdur": vdur or duration, "pix": v.get("pix_fmt") or "",
+            "fast": n if count else _fast_count(v, duration)}
+
+
+def frame_times(path):
+    """프레임마다의 시각(초, 첫 프레임이 0) — 영상을 풀지 않고 (간격이 들쭉날쭉한 영상을 시간에 맞추려고)."""
+    out = run([FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", path],
+              capture_output=True, text=True, encoding="utf-8").stdout
+    t = []
+    for x in out.splitlines():
+        a = x.split(",")
+        if a[0] not in ("", "N/A") and "D" not in (a[1] if len(a) > 1 else ""):
+            t.append(float(a[0]))
+    t.sort()
+    return [x - t[0] for x in t]
 
 
 class FrameSource:
@@ -147,9 +183,14 @@ class FrameSource:
     def _open(self, start):
         self.close()
         i = self.info
-        if start >= self.SEEK_MIN and i.get("cfr") and i["fps"] == self.fps:
+        ts = None
+        if start >= self.SEEK_MIN and not i.get("cfr") and i["fps"] == self.fps:       # 간격이 들쭉날쭉: 장마다의 시각으로 찾아간다
+            if not hasattr(self, "_ts"):
+                self._ts = frame_times(self.path)
+            ts = self._ts if len(self._ts) == i["n"] else None
+        if start >= self.SEEK_MIN and (i.get("cfr") or ts) and i["fps"] == self.fps:
             # 시간으로 찾아가기: 바로 앞 키프레임부터 풀고, 원래 시각(copyts)이 start번 프레임 시각 이상인 것부터 받는다
-            thr = i.get("start", 0.0) + (start - 0.5) / float(self.fps)
+            thr = i.get("start", 0.0) + ((ts[start - 1] + ts[start]) / 2 if ts else (start - 0.5) / float(self.fps))
             vf = ",".join(self._base + [f"select=gte(t\\,{thr:.6f})", f"scale=flags={SWS_IN}{in_matrix(i.get('color'))}", "format=bgr24"])
             pre = ["-ss", f"{max(0.0, thr - 1.5):.6f}", "-copyts"]
         else:

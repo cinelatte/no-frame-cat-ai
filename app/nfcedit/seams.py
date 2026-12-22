@@ -550,10 +550,10 @@ class SeamDesk:
             tl, by = api._ed.project.timeline, api._ed.project.media_by_id()
             (_, a), (_, b) = tl.find(pair[0]), tl.find(pair[1])
             pa, pb, am = by[a.media].path, by[b.media].path, a.media
-            afx = self._a_fx(a)
         ar, br = ranges
 
         def run(ctx):
+            afx = self._a_fx(a, ctx)              # 옷 색을 처음 훑으면 오래 걸린다 → 화면을 붙잡지 않게 뒤에서 (중간본 45)
             mp = sw.color_match(pa, ar, pb, br, _Cancel(ctx), ref_fx=afx)
             match = {"ck": sw.save_obj(self.root, mp, "c"), "strength": 1.0 if color else 0.0, "sharp": 1.0 if sharp else 0.0,
                      "ref": os.path.basename(pa), "info": sw._clean(mp.info), "src": {"ref": am, "rr": list(ar), "tr": list(br)}}
@@ -581,11 +581,11 @@ class SeamDesk:
                 return
             pa, pb, am = by[a.media].path, by[b.media].path, a.media
             ar, br = _rng(a), _rng(b)
-            afx = self._a_fx(a)
-            bfx = self._chain(b, [x for x in b.fx if x.id not in (ops.SEAM_MATCH, ops.USER_MATCH)])
         key = "sharp-" + "-".join(pair)
 
         def run(ctx):
+            afx = self._a_fx(a, ctx)
+            bfx = self._chain(b, [x for x in b.fx if x.id not in (ops.SEAM_MATCH, ops.USER_MATCH)], ctx)
             # 뒤 클립은 컷 연결 처리가 붙인 크기·위치 고정과 색감을 입힌 모습으로 잰다 (확대 보정은 잔결을 줄임)
             mp = sw.color_match(pa, ar, pb, br, _Cancel(ctx), ref_fx=afx, tgt_fx=bfx)
             return {"ck": sw.save_obj(self.root, mp, "c"), "info": sw._clean(mp.info)}
@@ -637,6 +637,11 @@ class SeamDesk:
         if not self.ok:
             return
         tl, by = p.timeline, p.media_by_id()
+        ids = {c.id for _, c in tl.clips()}
+        for j in self.api._q.pending():                  # 지웠거나 되돌려서 사라진 클립의 판단·정지 찾기는 그만둔다
+            if j.kind in ("seamkind", "seamstill") and j.status == "wait" and j.tag and not set(j.tag.split("-")) <= ids:
+                self.kind_wait.discard((j.key or "")[len("kind-"):])
+                self.api._q.cancel(job_id=j.id)
         try:
             self._queue_stills(tl, by)
         except Exception:      # noqa: BLE001  정지 찾기 때문에 컷 연결 일이 막히지 않게

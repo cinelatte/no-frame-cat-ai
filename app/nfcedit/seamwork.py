@@ -68,7 +68,23 @@ def best_method():
     return "rife" if morph.rife_ready() else "opencv"
 
 
-def cadence_of(path):
+def cadence_ready(path):
+    """검사가 끝나 있으면 그 계획 (없으면 None — 여기서 검사하지 않는다)."""
+    if path in _cad:
+        return _cad[path]
+    f = _cad_file(path)
+    return cadence_of(path) if f and os.path.exists(f) else None
+
+
+def _cad_good(r, info):
+    """기억해 둔 계획을 그대로 써도 되는지: 예전 판(중간본 44까지)의 긴 영상·간격이 들쭉날쭉한 영상은 소리와 어긋날 수 있어 다시 본다."""
+    from nfc import cadence
+    if r.get("v") == 2 or r.get("type") == "24":
+        return True
+    return bool(info.get("cfr", True)) and cadence._in_time([a for a, _, _ in r["map"]], r["n_in"], cadence.target(info) - 1)
+
+
+def cadence_of(path, tick=None):
     """24fps로 되돌리는 계획 (영상마다 한 번만 검사)."""
     from nfc import cadence, io as nio
     with _lock:
@@ -83,10 +99,12 @@ def cadence_of(path):
                     with open(f, encoding="utf-8") as fh:
                         r = json.load(fh)
                     r["map"] = [tuple(x) for x in r["map"]]
+                    if not _cad_good(r, nio.probe(path)):
+                        r = None
                 except (OSError, ValueError, KeyError, TypeError):
                     r = None
             if r is None:
-                r = cadence.analyze(path, nio.probe(path))
+                r = dict(cadence.analyze(path, nio.probe(path), tick), v=2)
                 if f:
                     try:
                         os.makedirs(os.path.dirname(f), exist_ok=True)
@@ -125,8 +143,9 @@ def _media_frames(path, n):
     """편집 화면이 쓰는 소재 길이(프레임): '원본 길이 × 24'를 내림 (media.probe와 같게). 24fps로 맞춘 프레임이
     그보다 한 장 많을 수 있어(25fps 7.04초 → 169장 대 168장) 앞 끝을 늘리는 후보가 소재 끝을 넘지 않게."""
     try:
-        from nfc import io as nio
-        m = int(float(nio.probe(path)["duration"]) * 24 + 1e-6)
+        from nfc import cadence, io as nio
+        i = nio.probe(path)
+        m = int(float(i["duration"]) * 24 + 1e-6) if abs(float(i["fps"]) - 24) < .01 else cadence.target(i)
         return min(n, m) if m > 0 else n
     except Exception:      # noqa: BLE001  길이를 못 읽으면 엔진 그대로
         return n
@@ -539,17 +558,19 @@ def color_of(path):
         return None
 
 
-def _encoder(out, w, h, n, audio_src=None, color=None):
+def _encoder(out, w, h, n, audio_src=None, color=None, yuv=False):
+    """yuv: 원본의 색 값(yuv420p)을 그대로 받는다 — 색을 바꾸지 않는 사본에 (BGR로 풀었다 다시 싸지 않아 빠르고 값도 그대로)."""
     from nfc import io as nio
     from nfcedit import quality
     from nfcedit.media import tools
     from nfcedit.prep import NOWIN
     ffmpeg, _ = tools()
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    cmd = [ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}", "-r", str(FPS),
+    cmd = [ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p" if yuv else "bgr24", "-s", f"{w}x{h}", "-r", str(FPS),
            "-i", "-"] + (["-i", audio_src, "-map", "0:v", "-map", "1:a:0?"] if audio_src else
                          ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v", "-map", "1:a"]) + [
-           "-vf", f"scale=flags=bicubic+accurate_rnd+full_chroma_int:sws_dither=none{nio.out_matrix(color)},format=yuv420p",
+           "-vf", "format=yuv420p" if yuv else
+           f"scale=flags=bicubic+accurate_rnd+full_chroma_int:sws_dither=none{nio.out_matrix(color)},format=yuv420p",
            *nio.color_tags(color),
            "-frames:v", str(n), "-t", f"{n / FPS:.6f}", "-c:v", "libx264", *quality.enc("veryfast", 18),
            "-g", "6", "-keyint_min", "6", "-sc_threshold", "0", "-pix_fmt", "yuv420p",
@@ -565,24 +586,27 @@ def _out_lock(out):
         return _OUT_LOCKS.setdefault(os.path.abspath(out), threading.Lock())
 
 
-def _write_all(out, size, n, gen, ctx=None, audio_src=None, color=None):
+def _write_all(out, size, n, gen, ctx=None, audio_src=None, color=None, yuv=False):
     """같은 조각을 두 일이 동시에 만들지 않게 (중간본 37: 미리보기와 내보내기가 같은 조각을 두 번 만들었다) — 뒤에 온 일은 기다렸다가 만든 것을 쓴다."""
     with _out_lock(out):
-        return _write_all1(out, size, n, gen, ctx, audio_src, color)
+        return _write_all1(out, size, n, gen, ctx, audio_src, color, yuv)
 
 
-def _write_all1(out, size, n, gen, ctx=None, audio_src=None, color=None):
+def _write_all1(out, size, n, gen, ctx=None, audio_src=None, color=None, yuv=False):
     import cv2
     if os.path.exists(out):
         return out
     w, h = size
-    p = _encoder(out, w, h, n, audio_src, color)
+    p = _encoder(out, w, h, n, audio_src, color, yuv)
     try:
         for i, f in enumerate(gen):
             if ctx is not None:
                 ctx.check()
                 if i % 12 == 0:
                     ctx.progress(i / max(n, 1))
+            if yuv:
+                p.stdin.write(f)
+                continue
             if f.shape[1] != w or f.shape[0] != h:
                 f = cv2.resize(f, (w, h), interpolation=cv2.INTER_AREA)
             p.stdin.write(np.ascontiguousarray(f).tobytes())
@@ -617,6 +641,8 @@ def render_fx(out, path, fn, ctx=None):
 
     def one(item):
         f, fr = item
+        if fr.shape[0] > size[1]:            # 재생용은 1080p: 4K를 그대로 계산한 뒤 줄이면 네 배 넘게 걸린다 (내보내기는 size가 원본 크기)
+            fr = cv2.resize(fr, size, interpolation=cv2.INTER_AREA)
         g = fn(fr, f)
         if g.shape[1] != size[0] or g.shape[0] != size[1]:
             g = cv2.resize(g, size, interpolation=cv2.INTER_AREA)
@@ -639,11 +665,59 @@ def render_fx(out, path, fn, ctx=None):
             src.close()
 
 
+def _yuv_frames(path, info, size, want, vf=None, procs=None):
+    """고른 장들만 원본 색 값 그대로 차례로 (want: 커지기만 하는 장 번호). 새로 만드는 프레임이 없는 정리에 쓴다."""
+    from nfc import io as nio
+    w, h = size
+    f = [vf] if vf else [f"scale={w}:{h}:flags=area"] if (info["w"], info["h"]) != (w, h) else []
+    pre, at = [], -1
+    if want[0] > 12:                            # 긴 영상의 뒤쪽만 쓸 때: 앞을 다 풀지 않고 그 근처부터
+        ts = None if info.get("cfr") else nio.frame_times(path)
+        if ts is None or len(ts) == info["n"]:
+            thr = info.get("start", 0.0) + ((ts[want[0] - 1] + ts[want[0]]) / 2 if ts else (want[0] - .5) / float(info["fps"]))
+            pre, at = ["-ss", f"{max(0.0, thr - 1.5):.6f}", "-copyts"], want[0] - 1
+            f = [f"select=gte(t\\,{thr:.6f})"] + f
+    vf = ["-vf", ",".join(f)] if f else []
+    first = at
+    p = subprocess.Popen([nio.FFMPEG, "-v", "error", "-nostdin", *pre, "-i", path, "-map", "0:v:0", "-an", *vf, "-fps_mode", "passthrough",
+                          "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         bufsize=0, creationflags=nio._flags())
+    if procs is not None:
+        procs.append(p)
+    buf = bytearray(w * h * 3 // 2)
+    spare = bytearray(len(buf))
+    try:
+        for j in want:
+            while at < j:
+                view, got = memoryview(spare), 0
+                while got < len(spare):
+                    k = p.stdout.readinto(view[got:])
+                    if not k:
+                        break
+                    got += k
+                if got < len(spare):
+                    if at == first:
+                        raise RuntimeError("영상을 읽지 못했습니다")
+                    j = at                              # 생각보다 일찍 끝나면 마지막 장으로
+                    break
+                buf, spare, at = spare, buf, at + 1
+            yield buf
+    finally:
+        p.kill()
+        p.wait()
+        p.stdout.close()
+
+
 def render_conform(out, path, ctx=None):
     """프레임 정리: 24fps가 아닌 영상(30fps 등)을 엔진과 같은 방식으로 24fps로 되돌린 가벼운 사본 (소리 포함).
     컷 연결 처리 화면과 프레임이 똑같아 처리 구간 앞뒤에서 튀지 않는다."""
     from nfc import cadence, io as nio
-    src = cadence.Retimed(nio.FrameSource(path), cadence_of(path))
+    plan, info = cadence_of(path), nio.probe(path)
+    if info.get("pix") == "yuv420p" and all(a == b or t <= 0 for a, b, t in plan["map"]):
+        size = view_size(info["w"], info["h"])
+        return _write_all(out, size, len(plan["map"]), _yuv_frames(path, info, size, [a for a, _, _ in plan["map"]]), ctx,
+                          audio_src=path, color=info.get("color"), yuv=True)
+    src = cadence.Retimed(nio.FrameSource(path), plan)
     src.method = "opencv"
     try:
         return _write_all(out, view_size(src.W, src.H), src.n, (src.get(f) for f in range(src.n)), ctx,

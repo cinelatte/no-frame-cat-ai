@@ -965,7 +965,7 @@ function renderInspector0() {
     if (c) {
       const m = mediaOf(c.media);
       const fpsNote = m && m.fps && tr.kind === "video" && Math.abs(m.fps[0] / m.fps[1] - v.fps[0] / v.fps[1]) > 0.01
-        ? `<div class="note"><b>프레임 정리</b> · ${m.conform ? esc(m.conform) : `이 영상은 ${Math.round(m.fps[0] / m.fps[1] * 100) / 100}fps라서 ${base()}fps에 맞춘 가벼운 사본을 만들어 틉니다.`}</div>` : "";
+        ? `<div class="note"><b>프레임 정리</b> · ${m.conform ? esc(m.conform) : `이 영상은 ${Math.round(m.fps[0] / m.fps[1] * 100) / 100}fps입니다. 어느 프레임을 쓸지 뒤에서 살펴보고 ${base()}fps로 맞춘 사본을 만듭니다. 그동안은 원본으로 재생하고, 편집은 그대로 하셔도 됩니다.`}</div>` : "";
       $("insTitle").textContent = tr.kind === "audio" ? "소리 클립" : tr.kind === "text" ? "자막" : isImageClip(c) ? "이미지 클립" : "영상 클립";
       body.innerHTML = `<div class="prop"><span class="k">이름</span><span class="v">${esc(c.name)}</span>
         <span class="k">트랙</span><span class="v">${esc(tr.name)}</span>

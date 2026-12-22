@@ -215,10 +215,20 @@ class Export:
         ramps = resolve.image_ramps(tl, images)
         conf = {}
 
+        def direct(m):
+            """24fps로 정리할 때 새로 만드는 프레임이 없으면 원본에서 쓸 장만 바로 꺼낸다 (중간본 45: 소재 전체를 한 번 더 압축하지 않아
+            빠르고 화질도 덜 잃는다). → 정리 계획"""
+            from . import seamwork
+            if tl.fps != (24, 1) or not prep.needs_conform(m):
+                return None
+            self._prog(f0, f"{os.path.basename(m.path)} 프레임을 살펴보는 중")
+            r = seamwork.cadence_of(m.path)
+            return r if all(a == b or t <= 0 for a, b, t in r["map"]) else None
+
         def media_file(m):
             if prep.needs_conform(m):                     # 24fps로 정리한 사본도 내보내기 화질로
                 if m.id not in conf:
-                    out = os.path.join(root, "export", resolve.cache_key("confx", m.sig, resolve.PIECE_COLOR) + ".mp4")
+                    out = os.path.join(root, "export", resolve.cache_key("confx", m.sig, resolve.PIECE_COLOR, *((3,) if prep._long(m) else ())) + ".mp4")
                     os.makedirs(os.path.dirname(out), exist_ok=True)
                     if not os.path.exists(out):
                         from . import seamwork
@@ -277,7 +287,8 @@ class Export:
                 if not m or not os.path.exists(m.path):
                     out.append((g, None, 0.0))
                 else:
-                    out.append((g, media_file(m), g.src_in / TPS))
+                    r = direct(m)
+                    out.append((g, (m.path, [a for a, _, _ in r["map"]]) if r else media_file(m), g.src_in / TPS))
         return out
 
     def _video(self, ctx, p, opts, only_audio=None):
@@ -318,7 +329,21 @@ class Export:
                     continue
                 at += (a - g.start) / TPS
                 last = black
-                if file:
+                if isinstance(file, tuple):                # 원본에서 고른 장만
+                    src, want = file
+                    i0 = round(at * 24)
+                    want = want[i0:i0 + n]
+                    self._procs = [enc]
+                    for buf in seamwork._yuv_frames(src, nio.probe(src), (W, H), want, f"{prep._fill(W, H)},format=yuv420p", self._procs) if want else ():
+                        enc.stdin.write(buf)
+                        last = bytes(buf) if n == 1 else buf
+                        n -= 1
+                        done += 1
+                        if done % 12 == 0:
+                            ctx.check()
+                            self._prog(0.42 + 0.58 * done / max(1, total), f"영상을 만드는 중 · {done} / {total}프레임")
+                    last = bytes(last)
+                elif file:
                     dec = subprocess.Popen([ff, "-v", "error", "-nostdin", "-ss", f"{at:.6f}", "-i", file, "-map", "0:v:0",
                                             "-vf", f"fps={rate},{prep._fill(W, H)},format=yuv420p", "-frames:v", str(n),
                                             "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"],

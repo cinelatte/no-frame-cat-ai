@@ -1783,6 +1783,81 @@ class OutfitTest(unittest.TestCase):
         self.assertNotEqual(k0, resolve.seam_key(s, ed.timeline.find(a.id)[1], b, {"m1": "s1", "m2": "s2"}))
 
 
+class LongVideoTest(unittest.TestCase):
+    """중간본 45: 긴 영상 — 불러오기가 검사를 기다리지 않고, 24fps로 정리한 화면이 끝까지 소리와 맞는다."""
+
+    def test_length_is_known_before_the_check(self):
+        from nfc import cadence as c
+        self.assertEqual(c.target({"vdur": 120.0, "duration": 120.02}), 2880)
+        self.assertEqual(c.target({"vdur": 10.0667, "duration": 10.08}), 241)
+        self.assertEqual(c.target({"duration": 5.0}), 120)
+
+    def test_missed_or_extra_copies_do_not_drift(self):
+        import numpy as np
+        from nfc import cadence as c
+        rng = np.random.default_rng(2)
+        n = 3600
+        d = rng.uniform(4, 6, n - 1)
+        real = [j for j in range(4, n, 5)]                           # 진짜 복사 프레임: 다섯 장마다
+        d[[j - 1 for j in real]] = .1
+        lost = set(real[100:140]) | set(real[400:430])               # 멈춘 화면이라 못 찾은 것
+        keep = [j for j in range(n) if j not in set(real) - lost]
+        self.assertFalse(c._in_time(keep, n, 2880))
+        self.assertTrue(c._in_time([j for j in range(n) if j not in set(real)], n, 2880))
+        for found in ([j for j in real if j not in lost], sorted(set(real) | set(range(1001, 1200, 5)))):
+            out = c._even_drop(d, found, n, 2880)
+            self.assertEqual(len(out), 2880)
+            self.assertTrue(c._in_time(out, n, 2880))
+            self.assertEqual(sorted(set(out)), out)
+        self.assertEqual(c._even_drop(d, real, n, 2880), [j for j in range(n) if j not in set(real)])      # 다 찾았으면 그대로
+
+    def test_uneven_times_follow_the_clock(self):
+        import numpy as np
+        from nfc import cadence as c
+        ts = np.array([j / 30 for j in range(900) if j % 7 != 3])
+        out = c._by_time(list(ts), 700)
+        self.assertEqual(len(out), 700)
+        self.assertLess(np.abs(ts[out] - np.arange(700) / 24).max(), .035)
+
+    def test_joined_file_is_not_uneven(self):
+        import numpy as np
+        from nfc import cadence as c
+        t = np.arange(3600) / 30
+        self.assertFalse(c._irregular(t + .02 * (np.arange(3600) // 900), 30))         # 네 개를 이어 0.06초 밀림
+        self.assertTrue(c._irregular([j / 30 for j in range(900) if j % 7 != 3], 30))
+        self.assertTrue(c._irregular(t + .1 * (np.arange(3600) // 900), 30))           # 많이 밀렸으면 시각대로
+
+    def test_header_count_only_when_it_fits(self):
+        from nfc import io
+        v = {"nb_frames": "150", "avg_frame_rate": "30/1", "duration": "5.0", "start_time": "0.0"}
+        self.assertEqual(io._fast_count(v, 5.0), 150)
+        self.assertIsNone(io._fast_count(dict(v, duration="4.0"), 4.0))      # 앞을 숨긴 파일 등: 풀어서 센다
+        self.assertIsNone(io._fast_count({"avg_frame_rate": "30/1"}, 5.0))
+
+    def test_note_added_later_is_not_an_edit(self):
+        """검사 결과는 되돌리기 단계를 늘리지 않고, 되돌린 뒤에도 남는다."""
+        from dataclasses import replace
+        ed = Editor(new_project("t"))
+        ed.add_media(Media(id="m1", path="1.mp4", dur=5 * TPS, sig="s1"))
+        V = next(c for t, c in ed.timeline.clips() if t.kind == "video")
+        ed.do("split", t=2 * TPS)
+        rev, n = ed.history.rev, len(ed.history._past)
+        ed.history.patch(lambda p: replace(p, media=tuple(replace(m, conform={"type": "drop"}) for m in p.media)))
+        self.assertEqual((ed.history.rev, len(ed.history._past)), (rev, n))
+        ed.undo()
+        self.assertEqual(ed.project.media[0].conform, {"type": "drop"})
+        self.assertEqual(ed.timeline.find(V.id)[1].dur, 5 * TPS)
+
+    def test_short_clips_keep_their_copies(self):
+        """짧은 보통 컷은 예전 사본을 그대로 쓰고(이름표 같음), 긴 영상·들쭉날쭉한 영상만 새로 만든다."""
+        from nfcedit import prep
+        f = lambda dur, fps: prep._long(Media(id="m", path="a", dur=int(dur * TPS), fps=fps, sig="s"))      # noqa: E731
+        self.assertFalse(f(10, (30, 1)))
+        self.assertFalse(f(5, (30000, 1001)))
+        self.assertTrue(f(120, (30, 1)))
+        self.assertTrue(f(10, (23130, 899)))
+
+
 class SeamLookTest(unittest.TestCase):
     """중간본 33: 컷에서 한 장 사이에 툭 바뀌는 것 잡기 · 겹치기 카메라 따라가기 · 질감 맞춤."""
 

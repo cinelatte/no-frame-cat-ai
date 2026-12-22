@@ -49,17 +49,30 @@ def measure(root, m, ctx=None):
         px = prep.proxy_path(root, m)
         if prep.needs_conform(m) and os.path.exists(px):
             src = px
-        r = subprocess.run([ff, "-v", "error", "-nostdin", "-i", src, "-map", "0:v:0",
-                            "-vf", f"fps=24,scale={W}:{H}:flags=area,format=gray", "-f", "rawvideo", "-"],
-                           capture_output=True, **NOWIN)
-        x = np.frombuffer(r.stdout[: len(r.stdout) // (W * H) * (W * H)], np.uint8).reshape(-1, H, W).astype(np.float32)
-        if len(x):
-            diff = np.zeros(len(x), np.float32)
-            diff[1:] = np.abs(x[1:] - x[:-1]).mean(axis=(1, 2))
-            skip = np.zeros(len(x), np.float32)             # 앞뒤 프레임끼리의 차이 (한 프레임만 튀었는지 보려고)
-            skip[1:-1] = np.abs(x[2:] - x[:-2]).mean(axis=(1, 2))
-            d["v"] = {"mean": x.mean(axis=(1, 2)).round(1).tolist(), "std": x.std(axis=(1, 2)).round(1).tolist(),
-                      "diff": diff.round(2).tolist(), "skip": skip.round(2).tolist()}
+        p = subprocess.Popen([ff, "-v", "error", "-nostdin", "-i", src, "-map", "0:v:0", "-an",
+                              "-vf", f"fps=24,scale={W}:{H}:flags=area,format=gray", "-f", "rawvideo", "-"],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **NOWIN)
+        mean, std, diff, skip, prev = [], [], [], [], np.zeros((0, H, W), np.float32)
+        try:
+            while True:                                      # 조금씩 읽는다 (통째로 담으면 10분 영상에 메모리 2GB)
+                raw = p.stdout.read(W * H * 240)
+                if len(raw) < W * H:
+                    break
+                y = np.frombuffer(raw[: len(raw) // (W * H) * (W * H)], np.uint8).reshape(-1, H, W).astype(np.float32)
+                x = np.concatenate([prev, y])
+                mean += y.mean(axis=(1, 2)).round(1).tolist()
+                std += y.std(axis=(1, 2)).round(1).tolist()
+                diff += ([] if len(prev) else [0.0]) + np.abs(x[1:] - x[:-1]).mean(axis=(1, 2)).round(2)[max(0, len(prev) - 1):].tolist()
+                skip += np.abs(x[2:] - x[:-2]).mean(axis=(1, 2)).round(2).tolist()      # 앞뒤 프레임끼리의 차이 (한 프레임만 튀었는지 보려고)
+                prev = x[-2:]
+                if ctx:
+                    ctx.check()
+        finally:
+            p.kill()
+            p.wait()
+            p.stdout.close()
+        if mean:
+            d["v"] = {"mean": mean, "std": std, "diff": diff, "skip": ([0.0] + skip + [0.0])[:len(mean)] if len(mean) > 1 else [0.0]}
     if ctx:
         ctx.check()
     if m.audio:

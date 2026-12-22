@@ -94,6 +94,7 @@ class Api:
         self._loaded_tl = None
         self._lock = threading.RLock()
         self._closed = threading.Event()
+        self._cad_fail, self._cad_told = {}, []  # 프레임 검사: 못 한 횟수 · 알릴 것
         self._after = {}                     # 작업 열쇠 → 끝나면 부를 함수
         self._seams = SeamDesk(self)
         self._outfit = OutfitDesk(self)
@@ -657,15 +658,16 @@ class Api:
         def one(p):
             m = mediamod.probe(p, fps)
             if prep.needs_conform(m):
-                # 30fps 등: 실제 몇 fps로 만든 영상인지 검사. 24fps 편집 화면이면 정리한 사본과 같은 길이로
-                # (끝에서 1프레임 어긋나지 않게)
-                from . import seamwork
+                # 30fps 등: 24fps로 정리한 뒤의 길이는 영상 길이로 바로 안다 (cadence.target). 어느 장을 뺄지 고르는
+                # 검사는 영상 전체를 봐야 하므로 타임라인에 올린 뒤 뒤에서 한다 (중간본 45: 2분 영상에 40초씩 기다리던 것)
                 try:
-                    c = mediamod.conform_info(seamwork.cadence_of(m.path))
+                    from nfc import cadence, io as nio
+                    from . import seamwork
                     if fps == (24, 1):
-                        m = replace(m, dur=min(m.dur, c["n"] * frame), conform=c)
-                    else:
-                        m = replace(m, conform=dict(c, skipped=True))
+                        m = replace(m, dur=min(m.dur, cadence.target(nio.probe(m.path)) * frame))
+                    r = seamwork.cadence_ready(m.path)
+                    if r:
+                        m = self._with_conform(m, r)
                 except Exception:      # noqa: BLE001
                     self._log.exception("프레임 정리 길이 계산 실패: %s", p)
             return m
@@ -705,11 +707,60 @@ class Api:
             self._save_settings()
             self.media_rev += 1
             threading.Thread(target=self._make_thumbs, args=(new,), daemon=True).start()
-            self._tell_conform(new)
+            self._tell_conform([m for m in new if m.conform])
             ask = self._diag.on_import(new)
             if ask:
                 self._notify({"type": "diag_ask", **ask})
         return self._changed({"added": len(new), "errors": errors})
+
+    def _with_conform(self, m, plan):
+        c = mediamod.conform_info(plan)
+        return replace(m, conform=c if self._ed.timeline.fps == (24, 1) else dict(c, skipped=True))
+
+    def _queue_cadence(self, p):
+        """24fps가 아닌 영상의 프레임 검사를 뒤에서. 끝나면 설명을 붙이고 24fps로 맞춘 사본을 만든다. → 아직 검사 중인 소재들"""
+        from . import seamwork
+        used = {c.media for _, c in p.timeline.clips() if c.media}
+        wait = set()
+        for m in p.media:
+            if m.id not in used or not prep.needs_conform(m) or not os.path.exists(m.path):
+                continue
+            if seamwork.cadence_ready(m.path):
+                if not m.conform:
+                    self._settle_conform(m)
+                continue
+            key = f"cad:{m.sig}"
+            if self._cad_fail.get(key, 0) >= 2:
+                continue
+            wait.add(m.id)
+
+            def run(ctx, m=m):
+                n = max(1, int(m.dur / TPS * m.fps[0] / m.fps[1]))
+                seamwork.cadence_of(m.path, lambda i: ctx.progress(min(1.0, i / n)))
+                return m
+            self._after[key] = lambda job: self._settle_conform(job.result, tell=True)
+            self._q.add("cadence", run, lane="light", prio=4, key=key, label=os.path.basename(m.path))
+        return wait
+
+    def _settle_conform(self, m, tell=False):
+        """검사 결과(설명)를 소재에 붙인다. 길이는 그대로라 편집은 바뀌지 않고, 되돌리기 목록에도 남지 않는다."""
+        from . import seamwork
+        r = seamwork.cadence_ready(m.path)
+        if not r:
+            return
+        with self._lock:
+            def fix(p):
+                if not any(x.path == m.path and not x.conform for x in p.media):
+                    return p
+                return replace(p, media=tuple(self._with_conform(x, r) if x.path == m.path and not x.conform else x for x in p.media))
+            self._ed.history.patch(fix)
+        self.media_rev += 1
+        if tell:
+            self._cad_told.append(self._with_conform(m, r))
+            if not any(j.kind == "cadence" and j.key != f"cad:{m.sig}" for j in self._q.pending()):    # 여러 개는 다 끝난 뒤 한 번에
+                items, self._cad_told = self._cad_told, []
+                self._tell_conform(items)
+        self._notify({"type": "refresh"})
 
     def _tell_conform(self, items):
         """불러온 영상의 프레임 정리 결과를 알린다 (24fps가 아닌 영상만)."""
@@ -731,12 +782,22 @@ class Api:
         self._notify({"type": "notice", "text": f"프레임 정리 · {body}" if len(rows) <= 4 else f"프레임 정리 · {head} — {body}"})
 
     def _make_thumbs(self, items):
-        for m in items:
-            if m.kind in ("video", "image") and m.sig not in self._thumbs:
-                self._thumbs[m.sig] = mediamod.thumbnail(m.path, os.path.join(self._cache, "thumb"), m.sig,
-                                                         at=0 if m.kind == "image" else min(1.0, m.dur / TPS / 2))
-        self.media_rev += 1
-        self._notify({"type": "media", "media_rev": self.media_rev})
+        """미디어 칸의 작은 그림. 여러 개는 셋씩 나란히, 만들어지는 대로 보여 준다."""
+        from concurrent.futures import ThreadPoolExecutor
+        todo = [m for m in items if m.kind in ("video", "image") and m.sig not in self._thumbs]
+        shown = time.time()
+
+        def tell():
+            self.media_rev += 1
+            self._notify({"type": "media", "media_rev": self.media_rev})
+        with ThreadPoolExecutor(3) as ex:
+            for m, th in zip(todo, ex.map(lambda m: mediamod.thumbnail(m.path, os.path.join(self._cache, "thumb"), m.sig,
+                                                                       at=0 if m.kind == "image" else min(1.0, m.dur / TPS / 2)), todo)):
+                self._thumbs[m.sig] = th
+                if time.time() - shown > .5:
+                    shown = time.time()
+                    tell()
+        tell()
 
     @safe
     def add_to_timeline(self, media_ids, at=None, track=None, split=False, xf=None):
@@ -1282,10 +1343,15 @@ class Api:
         sigs = {m.id: m.sig for m in p.media}
         root = self._cache
         used = {c.media for _, c in tl.clips() if c.media}
+        looking = self._queue_cadence(p)
+        want = {f"cad:{m.sig}" for m in p.media if m.id in used} | {prep.proxy_path(root, m) for m in p.media if m.id in used}
+        for j in self._q.pending():                              # 타임라인에서 지운 영상의 준비는 그만둔다 (되돌리면 다시)
+            if j.kind in ("cadence", "proxy") and j.key not in want:
+                self._q.cancel(job_id=j.id)
         for m in p.media:
             if m.id not in used or not os.path.exists(m.path):
                 continue
-            if prep.needs_proxy(m) and not os.path.exists(prep.proxy_path(root, m)) and not self._diag.skip_proxy(m):
+            if m.id not in looking and prep.needs_proxy(m) and not os.path.exists(prep.proxy_path(root, m)) and not self._diag.skip_proxy(m):
                 conf = prep.needs_conform(m)     # 24fps로 정리하는 사본은 컷 연결 화면과 짝이라 컷 연결 줄에서 먼저
                 self._q.add("proxy", lambda ctx, m=m: prep.make_proxy(root, m, ctx), lane="seam" if conf else "heavy",
                             prio=8 if conf else 5,
@@ -1378,11 +1444,15 @@ class Api:
                 elif job.kind in ("seam", "seamapply", "seamprep", "seamkind", "seamsimple"):
                     if what == "error":
                         self._seams.on_error(job)
+                    elif job.kind == "seamkind":
+                        self._seams.kind_wait.discard(str(job.key or "")[len("kind-"):])      # 가벼운 판단만 그만둠: 하던 무거운 일은 그대로
                     else:
                         self._seams.busy = None
                         self._seams.note.clear()
                         self._seams.eye.sent.clear()
                 self._schedule_reload(0.3, bg=True)
+        if what == "error" and job.kind == "cadence":
+            self._cad_fail[job.key] = self._cad_fail.get(job.key, 0) + 1
         if what == "error":
             self._log.warning("준비 작업 실패 %s %s: %s", job.kind, job.label, job.error)
             if job.kind == "proxy":

@@ -20,6 +20,7 @@ import sys
 
 from nfcore.resolve import cache_key
 from nfcore.time import TPS
+from nfcore.time import TPS
 
 from .media import tools
 
@@ -121,9 +122,15 @@ def usage(root):
 
 # ── 가벼운 사본 ───────────────────────────────────────────
 
+def _long(media):
+    """중간본 45에서 정리 방법이 바뀐 영상: 긴 영상, 초당 프레임이 들쭉날쭉한 영상 (짧은 보통 컷의 사본은 다시 만들지 않는다)."""
+    f = media.fps[0] / media.fps[1]
+    return media.dur > 20 * TPS or not any(abs(f - x) < .02 for x in (12, 15, 23.976, 25, 29.97, 30, 48, 50, 59.94, 60))
+
+
 def proxy_path(root, media):
     return os.path.join(root, "proxy", cache_key("proxy", media.sig, PROXY_H, PROXY_VER,
-                                                 "conform2" if needs_conform(media) else "") + ".mp4")   # conform2: 원본 색 행렬로 쌈 (중간본 34)
+                                                 ("conform3" if _long(media) else "conform2") if needs_conform(media) else "") + ".mp4")   # conform2: 원본 색 행렬로 쌈 (중간본 34)
 
 
 def needs_proxy(media):

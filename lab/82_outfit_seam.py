@@ -6,6 +6,7 @@ import cv2, numpy as np
 from nfcedit.api import Api
 from nfcore import ops
 CL, REF = sys.argv[1:3]; OUT = "/tmp/nfc82"; os.makedirs(OUT, exist_ok=True); bad = []; ev = []
+for f in glob.glob(OUT + "/*"): os.remove(f)                # 지난번 결과를 읽고 통과하지 않게
 
 
 class Dlg:
@@ -51,4 +52,4 @@ ok("깜빡임 없음", np.nanmax(J) < 3.5, f"가장 큰 변화 {np.nanmax(J):.1f
 cuts = [int(c.start / tl().frame) for c in V[1:]]; V = [c for t, c in tl().clips() if t.kind == "video"]; cuts = [c.start // tl().frame for c in V[1:]]; print("컷", cuts)
 cv2.imwrite(OUT + "/seam.jpg", np.vstack([np.hstack(keep[c - 6:c + 6:3] ) for c in cuts])); c = (V[1].start + V[1].dur // 2) // tl().frame
 cv2.imwrite(OUT + "/skip.jpg", np.vstack([np.hstack([keep[min(len(keep) - 1, max(0, c + d))] for d in (-60, -40, -20, 0)]), np.hstack([keep[c + d] for d in (15, 30, 45, 60)])]))
-print("오류", [e for e in ev if e.get("type") == "error"]); print("모두 통과" if not bad else f"실패 {bad}"); os._exit(0)
+er = [e for e in ev if e.get("type") == "error"]; ok("오류 알림 없음", not er, str(er[:2])); print("모두 통과" if not bad else f"실패 {bad}"); os._exit(0)

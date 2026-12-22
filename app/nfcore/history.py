@@ -28,6 +28,12 @@ class History:
         self.rev += 1
         return self.rev
 
+    def patch(self, fn):
+        """편집이 아닌 덧붙임(소재 설명 등)을 지금과 되돌리기 목록의 모든 상태에 똑같이. 단계가 늘지 않고 저장 표시도 그대로."""
+        self.state = fn(self.state)
+        self._past = [(fn(s), l) for s, l in self._past]
+        self._future = [(fn(s), l) for s, l in self._future]
+
     def undo(self):
         if not self._past:
             return None

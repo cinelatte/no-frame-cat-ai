@@ -21,6 +21,7 @@ STAGE = {"seamkind": "컷 연결 판단하는 중", "seamstill": "정지 구간 
          "seamsimple": "바로 붙이는 중", "seamapply": "적용하는 중", "seamprep": "처리 화면 준비하는 중",
          "seamsharp": "선명도 맞추는 중", "colormatch": "색감 맞추는 중"}
 SMALL = [   # 말풍선에만: (일 종류, 영어 문구)
+    ({"cadence"}, "Checking frames"),
     ({"proxy"}, "Making proxies"),
     ({"seamzone", "fxr"}, "Rendering cuts"),
     ({"tr", "comp"}, "Preparing transitions"),
