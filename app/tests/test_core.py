@@ -1667,6 +1667,83 @@ class OutfitTest(unittest.TestCase):
         self.assertLess(os.path.getsize(face.DET) + os.path.getsize(face.MESH), 2_000_000)
         self.assertEqual(face.Faces().find(self._img()), [])
 
+    def test_reference_curve_keep_and_bright(self):
+        """중간본 44: 밝기 순위마다 맞춘 색 · 원본 색 남기기 · 옷 밝기."""
+        import numpy as np
+        from nfc import outfit
+        ims = [self._img() for _ in range(3)]
+        ref = self._img(cloth=(30, 48, 50))
+        c = outfit.pick(ref, .4, .7)
+        P0 = self._plan({"hue": 77.0, "ratio": .4}, ims)
+        w = np.zeros(ref.shape[:2], np.float32)
+        w[60:240, 140:340] = 1
+        dst = outfit.refine(ref, w, .4, .7, c)
+        self.assertEqual(len(dst["curve"]), len(outfit.Q))
+        P = outfit.Plan(P0.sc, P0.src, dst)
+        got = lambda **k: outfit.pick(P.apply(ims[0], 0, **k), .4, .7)                     # noqa: E731
+        a, half, full = got(), got(keep=.5), got(keep=1.0)
+        self.assertAlmostEqual(a["hue"], c["hue"], delta=4)
+        self.assertLess(abs(full["hue"] - P0.src["hue"]), 2)                                # 다 남기면 원래 색
+        self.assertTrue(min(a["hue"], full["hue"]) - 1 < half["hue"] < max(a["hue"], full["hue"]) + 1)
+        l0 = outfit.pick(ims[0], .4, .7)["l"]
+        self.assertAlmostEqual(a["l"], l0, delta=1.2)
+        self.assertAlmostEqual(got(bright=1.0)["l"], c["l"], delta=1.8)                    # 끝까지 옮기면 기준만큼
+        self.assertLess(got(mult=0.0)["ratio"], .06)
+        self.assertTrue(np.array_equal(P.apply(ims[0], 0, keep=.35, bright=.3)[:20, :300], ims[0][:20, :300]))
+        self.assertAlmostEqual(outfit.keep_for({"hue": 54, "ratio": .53}, {"hue": 87, "ratio": .5}), .35, delta=.01)
+        self.assertEqual(outfit.keep_for({"hue": 30, "ratio": .8}, {"hue": 270, "ratio": .8}), 0)
+
+    def test_later_grade_does_not_move_cloth(self):
+        """뒤에 걸리는 색감 맞춤(컷 연결)이 옷 색을 밀어도, 다 걸린 뒤의 옷 색은 그대로다."""
+        import numpy as np
+        from nfc import outfit
+        ims = [self._img() for _ in range(3)]
+        ref = self._img(cloth=(30, 48, 50))
+        w = np.zeros(ref.shape[:2], np.float32)
+        w[60:240, 140:340] = 1
+        P0 = self._plan({"hue": 77.0, "ratio": .4}, ims)
+        P = outfit.Plan(P0.sc, P0.src, outfit.refine(ref, w, .4, .7, outfit.pick(ref, .4, .7)))
+
+        def warm(im, f):
+            return np.clip(im * np.array([.9, .97, 1.12]), 0, 255).astype(np.uint8)
+        hue = lambda im: outfit.pick(im, .4, .7)["hue"]                                    # noqa: E731
+        want = hue(P.apply(ims[0], 0, keep=.35))
+        self.assertGreater(abs(hue(warm(P.apply(ims[0], 0, keep=.35), 0)) - want), 8)
+        self.assertLess(abs(hue(warm(P.apply(ims[0], 0, keep=.35, after=warm), 0)) - want), 2.5)
+
+    def test_old_clip_values_stay(self):
+        """중간본 43에서 적용한 클립: 값이 없는 막대는 '원래대로'라 화면과 이름표가 그대로다."""
+        from nfcedit import outfitdesk
+        self.assertEqual(outfitdesk.vals_of({"mult": 1.2}), {"keep": 0.0, "bright": 0.0, "mult": 1.2})
+        self.assertEqual(outfitdesk.vals_of({"v": 2, "keep": .35, "bright": .3, "mult": 9})["mult"], 1.5)
+
+    def test_ai_answers(self):
+        """AI 추천·검사: 섞어 보낸 칸을 되돌려 읽고, 고칠 것이 없는 지적은 버린다."""
+        import numpy as np
+        from nfc import outfit
+        from nfcedit import aiapi, aioutfit as ao
+        for i, x in enumerate("ABCD"):
+            r = ao.read_pick('{"best":"%s","second":"A","brightness":"too_dark","strength":"ok","sure":0.7,"why":"비슷합니다"}' % x)
+            self.assertEqual(r["keep"], ao.KEEPS[ao.SHUFFLE[i]])
+            self.assertEqual(r["tips"], ["옷 밝기를 조금 밝게"])
+        self.assertRaises(aiapi.AIError, ao.read_pick, '{"best":"Z"}')
+        self.assertRaises(aiapi.AIError, ao.read_check, '{"x":1}')
+        ims = [self._img() for _ in range(3)]
+        n = [p for p in ao.pick_parts(ims[0], ims + ims[:1]) if not isinstance(p, str)]
+        self.assertEqual(len(n), 5)
+        got = ao.read_check('{"mistakes":[{"kind":"spill","cell":"e4","where":"왼쪽","sure":0.9},{"kind":"missed","cell":"Z9","where":"","sure":1},{"kind":"x","cell":"A1"},"bad"]}')
+        self.assertEqual([(m["kind"], m["col"], m["row"]) for m in got], [("spill", 4, 3)])
+        P = self._plan({"hue": 77.0, "ratio": .4}, ims)
+        w = P.mask(ims[0], 0)
+        q = ao.spot(P, ims[0], 0, w, got[0])
+        self.assertGreater(w[int(q[1] * w.shape[0]), int(q[0] * w.shape[1])], .35)          # 실제로 칠해진 자리
+        self.assertIsNone(ao.spot(P, ims[0], 0, w, {"kind": "spill", "col": 11, "row": 6}))   # 칠해지지 않은 칸
+        self.assertIsNone(ao.spot(P, ims[0], 0, w, {"kind": "missed", "col": 0, "row": 0}))   # 옷과 다른 색인 칸
+        im = ims[0].copy()
+        im[150:230, 400:470] = (40, 62, 92)
+        w2 = w.copy()
+        self.assertIsNotNone(ao.spot(P, im, 0, w2, {"kind": "missed", "col": 10, "row": 4}))
+
     def test_ops_first_and_one_undo(self):
         from nfcore import ops, resolve
         ed = Editor(new_project("t"))

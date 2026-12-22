@@ -671,21 +671,22 @@ class SeamDesk:
             return
         self._queue_renders(p)
 
-    def _chain(self, c, fx, ctx=None):
+    def _chain(self, c, fx, ctx=None, then=()):
         """클립 c의 효과들(fx) → 프레임 함수. 옷 색 계산이 없으면 만들고 다시."""
         m = self.api._ed.project.media_by_id().get(c.media)
         sig = m.sig if m else None
         try:
-            return sw.fx_chain(self.root, fx, sig)
+            return sw.fx_chain(self.root, fx, sig, then)
         except KeyError as e:
             if not e.args or e.args[0] != ops.OUTFIT:
                 raise
             self.api._outfit.ensure(c, ctx)
-            return sw.fx_chain(self.root, fx, sig)
+            return sw.fx_chain(self.root, fx, sig, then)
 
-    def _b_fx(self, b):
-        """뒤 클립 원본에 먼저 걸리는 효과(옷 색만 맞추기)만."""
-        return self._chain(b, [x for x in b.fx if x.id == ops.OUTFIT])
+    def _b_fx(self, b, live=False):
+        """뒤 클립 원본에 먼저 걸리는 효과(옷 색만 맞추기)만. live: 처리 구간 화면을 만들 때 — 그 위에 걸릴 색감 맞춤까지 셈한 옷 색
+        (분석할 때는 색감 맞춤을 새로 정하는 중이라 셈하지 않는다)."""
+        return self._chain(b, [x for x in b.fx if x.id == ops.OUTFIT], then=[x for x in b.fx if x.id == ops.SEAM_GRADE and x.on] if live else ())
 
     def _a_fx(self, a, ctx=None):
         """앞 클립에 걸린 효과(앞 컷 연결의 색감 맞춤 등) → 프레임 함수. 계산 파일이 없으면 다시 만든다."""
@@ -1695,7 +1696,10 @@ class SeamDesk:
         if os.path.exists(out):
             return out
         o = s.p["orig"]
-        sj = sw.SeamJob(by[a.media].path, o[:2], by[b.media].path, o[2:], a_fx=self._a_fx(a), b_fx=self._b_fx(b))
+        g = self._load_grade(s, b_clip=b)
+        if g is None and any(x.id == ops.SEAM_GRADE and x.on for x in b.fx):
+            self._regrade(b)                                 # 옷 색이 색감 맞춤을 셈해야 하므로 먼저 있어야 한다
+        sj = sw.SeamJob(by[a.media].path, o[:2], by[b.media].path, o[2:], a_fx=self._a_fx(a), b_fx=self._b_fx(b, live=True))
         try:
             opts = dict(s.p.get("opts") or {})
             if not s.p.get("ramp"):

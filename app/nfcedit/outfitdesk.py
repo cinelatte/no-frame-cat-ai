@@ -3,7 +3,9 @@
 클립에는 효과 하나(Fx kind="outfit", 늘 맨 앞)만 붙는다. 값은 고른 색과 고친 자리뿐이라 작고, 무거운 계산(소재 훑기·빼기 자리
 따라가기)은 캐시에 두며 없어지면 같은 값으로 다시 만든다. 화면은 '색감만 맞추기'와 같은 길(fxr)로 소재 전체를 한 번 만든다.
 
-효과의 값 p: {"src": 바꿀 옷 색, "dst": 기준 옷 색, "mult": 색 진하기(1=기준 그대로), "adds": 더 넣은 색들, "skips": 빼기 자리들, "ref": 기준 이름}
+효과의 값 p: {"v": 2, "src": 바꿀 옷 색, "dst": 기준 옷 색(curve: 밝기 순위마다의 색), "keep": 원본 색 남기기(0~1), "bright": 옷 밝기(0=원래, 1=기준만큼),
+  "mult": 색 진하기(1=기준 그대로), "adds": 더 넣은 색들, "skips": 빼기 자리들, "ref": 기준 이름, "at": 기준 화면을 다시 띄울 자리}
+"v"가 없으면 중간본 43에서 적용한 것 — 그때 계산 그대로 둔다.
 """
 from __future__ import annotations
 
@@ -22,9 +24,9 @@ import numpy as np
 from nfcore import ops, resolve
 from nfcore.time import TPS
 
-from . import prep
+from . import aioutfit, prep
 
-MULT = (0.5, 1.5)            # 색 진하기 범위
+LIMIT = {"keep": (0.0, 1.0), "bright": (0.0, 1.0), "mult": (0.0, 1.5)}      # 막대 세 개의 범위
 VIEW_W = 960                 # 미리보기 그림 크기
 _locks, _lg, _finder = {}, threading.Lock(), None
 
@@ -87,11 +89,18 @@ def source(path):
 class Fn:
     """소재 하나의 옷 색 바꾸기: f(화면, 24fps 번호) → 화면."""
 
-    def __init__(self, plan, mult):
-        self.plan, self.mult = plan, float(mult)
+    def __init__(self, plan, p):
+        self.plan, self.v = plan, vals_of(p)
+        self.after = None            # 이 뒤에 걸리는 색감 맞춤들 (fx_chain이 넣는다)
 
     def __call__(self, frame, f):
-        return self.plan.apply(frame, int(f), self.mult)
+        return self.plan.apply(frame, int(f), after=self.after, **self.v)
+
+
+def vals_of(p):
+    """효과 값에서 막대 세 개. 중간본 43 것은 진하기만 있다."""
+    v = {k: float(min(b, max(a, p.get(k, 1.0 if k == "mult" else 0.0)))) for k, (a, b) in LIMIT.items()}
+    return v
 
 
 def load(root, sig, p):
@@ -103,7 +112,7 @@ def load(root, sig, p):
     sk = _load(skip_file(root, sig, p)) if p.get("skips") else []
     if sk is None:
         return None
-    return Fn(outfit.Plan(sc, p["src"], p["dst"], sk, p.get("adds") or ()), p.get("mult", 1.0))
+    return Fn(outfit.Plan(sc, p["src"], p["dst"], sk, p.get("adds") or ()), p)
 
 
 def ensure(root, sig, path, p, tick=None):
@@ -132,6 +141,22 @@ def ensure(root, sig, path, p, tick=None):
                 _save(kf, out)
         finally:
             src.close()
+
+
+def _read_image(path):
+    try:
+        img = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)           # 한글 경로도 읽게
+    except OSError:
+        img = None
+    if img is None:                                                        # 영상 파일이면 가운데 장면
+        c = cv2.VideoCapture(path)
+        n = int(c.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        c.set(cv2.CAP_PROP_POS_FRAMES, max(0, n // 2))
+        ok, img = c.read()
+        c.release()
+        if not ok:
+            raise ValueError("이미지로 열 수 없는 파일입니다 (PNG·JPG를 고르세요)")
+    return img
 
 
 def _jpg(img, w=VIEW_W, q=90):
@@ -172,6 +197,7 @@ class _Clip:
         self.f1 = max(self.f0 + 1, int((c.src_in + c.dur) * 24 // TPS))
         self.src, self.view, self.quick = None, OrderedDict(), None
         self.adds, self.skips, self.memo = [], [], (None, None, None)
+        self.own = {}                # 이 클립만 다르게 한 막대 값
         self.lock = threading.Lock()
 
     def at(self, pos):
@@ -212,13 +238,14 @@ class _Clip:
 class OutfitDesk:
     def __init__(self, api):
         self.api = api
-        self.s = None                # 열린 창: {"clips", "ref", "dst", "src", "mult"}
+        self.s = None                # 열린 창: {"clips", "ref", "dst", "src", "vals": 막대 세 개, "moved": 사용자가 옮긴 막대들}
         self.prev = {}               # 클립 → 그전에 다 만들어 둔 효과 값 (멈추면 이것으로 돌아간다)
         self.prep = 0                # 미리보기 만드는 중인 수 (노캣 말풍선)
         self._rl = threading.Lock()
 
     # ── 창 ──
     def open(self, ids):
+        from nfc import outfit
         self.close()
         p = self.api._ed.project
         by, pos = p.media_by_id(), {c.id: c for _, c in p.timeline.clips()}
@@ -229,18 +256,47 @@ class OutfitDesk:
         finder()
         clips = [_Clip(c, by[c.media]) for c in sorted(cs, key=lambda c: c.start)]
         old = [next((x for x in c.fx if x.id == ops.OUTFIT), None) for c in sorted(cs, key=lambda c: c.start)]
-        s = self.s = {"clips": clips, "ref": None, "dst": None, "src": None, "mult": 1.0, "refname": ""}
+        s = self.s = {"clips": clips, "ref": None, "dst": None, "src": None, "refname": "", "moved": set(),
+                      "vals": {"keep": outfit.KEEP, "bright": outfit.BRIGHT, "mult": 1.0}}
         for k, x in zip(clips, old):
             if x:
                 k.adds, k.skips = list(x.p.get("adds") or ()), list(x.p.get("skips") or ())
         if old[0]:                                                   # 다시 고치기: 그때 고른 색으로 시작
             q = old[0].p
-            s.update(src=dict(q["src"]), dst=dict(q["dst"]), mult=float(q.get("mult", 1.0)), refname=q.get("ref", ""))
+            s["src"] = dict(q["src"])
+            if q.get("v"):                                           # 중간본 43에서 적용한 것은 기준 옷을 다시 클릭해야 새 방식으로 맞춘다
+                s.update(dst=dict(q["dst"]), refname=q.get("ref", ""), vals=vals_of(q), moved=set(LIMIT))
+                s["ref"] = self._ref_at(q)
+                for k, x in zip(clips, old):
+                    if x and x.p.get("v"):
+                        k.own = {n: v for n, v in vals_of(x.p).items() if abs(v - s["vals"][n]) > 1e-6}
         refs = [{"id": c.id, "name": os.path.splitext(os.path.basename(by[c.media].path))[0]} for t, c in p.timeline.clips()
                 if t.kind == "video" and c.media in by and by[c.media].kind == "video"]
         threading.Thread(target=self._warm, args=(s,), daemon=True).start()
         return {"clips": [{"id": k.id, "name": k.name} for k in clips], "refs": refs, "warn": self._neighbors(p, clips),
-                "src": self._color(s["src"]), "dst": self._color(s["dst"]), "mult": s["mult"], "ref": s["refname"], "again": bool(old[0])}
+                "src": self._color(s["src"]), "dst": self._color(s["dst"]), "vals": s["vals"], "own": {k.id: k.own for k in clips if k.own},
+                "ref": s["refname"], "again": bool(s["dst"]), "old": bool(old[0]) and not s["dst"],
+                "refimg": _jpg(s["ref"]["img"]) if s["ref"] else "", "ai": self.ai_info()}
+
+    def _ref_at(self, q):
+        """적용할 때 적어 둔 자리에서 기준 화면을 다시 띄운다 (파일이 없어졌으면 None — 색은 남아 있어 고칠 수 있다)."""
+        from nfc import outfit
+        a = q.get("at") or {}
+        try:
+            if not a.get("path") or not os.path.exists(a["path"]):
+                return None
+            if a.get("f") is None:
+                img = _read_image(a["path"])
+            else:
+                src = source(a["path"])
+                try:
+                    img = src.get(int(a["f"])).copy()
+                finally:
+                    src.close()
+            return {"img": outfit._fit(img), "name": q.get("ref", ""), "at": dict(a)}
+        except Exception:      # noqa: BLE001
+            self.api._log.exception("옷 색 기준 화면을 다시 열지 못함")
+            return None
 
     def _warm(self, s):
         """옷을 고르는 동안 미리보기 재료를 미리 뽑아 둔다."""
@@ -309,28 +365,18 @@ class OutfitDesk:
         k = r["clip"]
         with k.lock:
             r["img"] = k.frame(k.at(pos))
+            r["at"] = {"path": k.path, "f": k.at(pos)}
         s["refname"] = r["name"] = k.name
         return {"img": _jpg(r["img"]), "name": k.name}
 
     def ref_file(self, path):
         s = self._need()
-        try:
-            img = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)       # 한글 경로도 읽게
-        except OSError:
-            img = None
-        if img is None:                                                    # 영상 파일이면 가운데 장면
-            c = cv2.VideoCapture(path)
-            n = int(c.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-            c.set(cv2.CAP_PROP_POS_FRAMES, max(0, n // 2))
-            ok, img = c.read()
-            c.release()
-            if not ok:
-                raise ValueError("이미지로 열 수 없는 파일입니다 (PNG·JPG를 고르세요)")
+        img = _read_image(path)
         from nfc import outfit
         if s["ref"] and s["ref"].get("clip"):
             s["ref"]["clip"].close()
         s["refname"] = os.path.splitext(os.path.basename(path))[0]
-        s["ref"] = {"img": outfit._fit(img), "name": s["refname"]}
+        s["ref"] = {"img": outfit._fit(img), "name": s["refname"], "at": {"path": path, "f": None}}
         return {"img": _jpg(s["ref"]["img"]), "name": s["refname"]}
 
     # ── 옷 고르기 ──
@@ -344,7 +390,15 @@ class OutfitDesk:
         w = self._one(img, c)
         s["dst"] = c = outfit.refine(img, w, x, y, c)
         s["refname"] = s["ref"]["name"]
-        return {"color": self._color(c), "img": _jpg(_outline(img, w))}
+        self._first(s)
+        return {"color": self._color(c), "img": _jpg(_outline(img, w)), "plain": _jpg(img), "vals": s["vals"]}
+
+    @staticmethod
+    def _first(s):
+        """원본 색 남기기의 처음 값은 두 옷 색에 따라 (사용자가 옮긴 뒤로는 건드리지 않는다)."""
+        from nfc import outfit
+        if s["src"] and s["dst"] and "keep" not in s["moved"]:
+            s["vals"]["keep"] = outfit.keep_for(s["src"], s["dst"])
 
     def _one(self, img, c):
         """화면 한 장에서 고른 색의 옷 자리."""
@@ -368,10 +422,13 @@ class OutfitDesk:
         if c["ratio"] < outfit.MIN_RATIO * .7:
             raise ValueError(f"{outfit.color_name(c)}에 가까운 자리라 색으로 옷을 가려낼 수 없습니다. 색이 있는 옷을 클릭하세요")
         w = self._one(img, c)
-        s["src"] = c = outfit.refine(img, w, x, y, c)
+        c = outfit.refine(img, w, x, y, c)
+        c.pop("curve", None)
+        s["src"] = c
+        self._first(s)
         for q in s["clips"]:                                          # 옷을 새로 고르면 고친 자리도 처음부터
             q.adds, q.skips = [], []
-        return {"color": self._color(c), "img": _jpg(_outline(img, w))}
+        return {"color": self._color(c), "img": _jpg(_outline(img, w)), "vals": s["vals"]}
 
     # ── 정지 화면으로 확인 ──
     def _busy(self):
@@ -431,36 +488,75 @@ class OutfitDesk:
         except Exception:      # noqa: BLE001  미리보기에서만 쓰는 도움이라 안 되면 넘어간다
             return None
 
-    def still(self, cid, pos, mult=None):
-        """클립 하나의 원본 | 새 색 (정지 화면)."""
-        s, k = self._need(), self.clip(cid)
+    def vals(self, k):
+        return {**self._need()["vals"], **k.own}
+
+    def set_vals(self, vals, cid=None):
+        """막대 옮김. cid가 있으면 그 클립만 (None 값이면 다시 모두와 같게)."""
+        s = self._need()
+        for n, v in (vals or {}).items():
+            if n not in LIMIT:
+                continue
+            a, b = LIMIT[n]
+            if cid:
+                k = self.clip(cid)
+                if v is None:
+                    k.own.pop(n, None)
+                else:
+                    k.own[n] = round(float(min(b, max(a, v))), 3)
+            elif v is not None:
+                s["vals"][n] = round(float(min(b, max(a, v))), 3)
+                s["moved"].add(n)
+        return {"vals": s["vals"], "own": {k.id: k.own for k in s["clips"] if k.own}}
+
+    def _ready_plan(self, k, f):
+        """보고 있는 화면의 계획과 옷 자리 (막대만 옮기면 다시 찾지 않는다)."""
+        s = self._need()
+        img = k.frame(f)
+        key = (f, json.dumps([s["src"], s["dst"], k.adds, k.skips]))
+        if k.memo[0] != key:
+            pl = self._plan(k, f, img)
+            k.memo = (key, pl, pl.mask(img, f) if pl.found else None)
+        return img, k.memo[1], k.memo[2]
+
+    def _picked(self):
+        s = self._need()
         if not s["src"] or not s["dst"]:
             raise ValueError("기준 옷과 바꿀 옷을 먼저 클릭하세요")
-        if mult is not None:
-            s["mult"] = float(min(MULT[1], max(MULT[0], mult)))
+        return s
+
+    def still(self, cid, pos):
+        """클립 하나의 원본 | 새 색 (정지 화면)."""
+        self._picked()
+        k = self.clip(cid)
         from nfc import outfit
         t0 = time.time()
         with self._busy(), k.lock:
             f = k.at(pos)
-            img = k.frame(f)
-            key = (f, json.dumps([s["src"], s["dst"], k.adds, k.skips]))
-            if k.memo[0] != key:                                      # 진하기만 바꾸면 옷 자리는 다시 찾지 않는다
-                pl = self._plan(k, f, img)
-                k.memo = (key, pl, pl.mask(img, f) if pl.found else None)
-            pl, w = k.memo[1:]
-            out = pl.apply(img, f, s["mult"], w)
+            img, pl, w = self._ready_plan(k, f)
+            out = pl.apply(img, f, w=w, **self.vals(k))
             state, why = "ok", "준비됨"
             if not pl.found:
                 state, why = "none", "이 클립에서 같은 옷을 찾지 못했습니다"
             elif pl.big < outfit.SMALL:
                 state, why = "check", "인물이 아주 작아 색이 덜 바뀔 수 있습니다 — 확인 필요"
         self.api._log.debug("옷 색 미리보기 %s %d번 %.2f초", k.name, f, time.time() - t0)
-        return {"a": _jpg(img), "b": _jpg(out), "state": state, "why": why, "fix": len(k.adds) + len(k.skips), "mult": s["mult"]}
+        return {"a": _jpg(img), "b": _jpg(out), "state": state, "why": why, "fix": len(k.adds) + len(k.skips)}
+
+    def four(self, cid, pos):
+        """원본 색 남기기 네 칸 (같은 장면, 옷 밝기·진하기는 지금 막대 값)."""
+        self._picked()
+        k = self.clip(cid)
+        with self._busy(), k.lock:
+            f = k.at(pos)
+            img, pl, w = self._ready_plan(k, f)
+            v = self.vals(k)
+            return {"four": [{"keep": q, "img": _jpg(pl.apply(img, f, w=w, **dict(v, keep=q)), 640, 91)} for q in aioutfit.KEEPS]}
 
     def fix(self, cid, pos, tool, x=0.0, y=0.0):
         """미리보기에서 클릭: 'skip' 여기는 빼기 · 'add' 여기도 넣기 · 'undo' 하나 되돌리기."""
         from nfc import outfit
-        s, k = self._need(), self.clip(cid)
+        k = self.clip(cid)
         with k.lock:
             f = k.at(pos)
             img = k.frame(f)
@@ -478,21 +574,145 @@ class OutfitDesk:
                     L.pop()
             if tool == "add":
                 k.last = "adds"
-        return self.still(cid, pos, s["mult"])
+        return self.still(cid, pos)
+
+    # ── AI 버튼 ──
+    def ai_info(self):
+        """버튼에 보일 것: 쓸 수 있는지, 이유, 한 번에 드는 예상 비용."""
+        from . import aiapi
+        api = self.api
+        if not (api._settings.get("ai_feat") or {}).get("outfit", {}).get("on", True):
+            return {"on": False, "why": "AI API 칸에서 '옷 색 추천·검사'가 꺼져 있습니다", "usd": 0}
+        try:
+            why = api.ai_why()
+            if why:
+                return {"on": False, "why": why, "usd": 0}
+            use = api.ai_use()
+            usd = sum(aiapi.price(pv, api._feat_model("outfit", pv), *aiapi.FEATURES["outfit"]["size"])
+                      for pv in (["claude", "openai"] if use == "both" else [use]) if (api._settings.get(pv) or {}).get("on"))
+            return {"on": True, "why": "", "usd": round(usd, 3)}
+        except Exception as e:      # noqa: BLE001
+            api._log.exception("AI 버튼 준비 실패")
+            return {"on": False, "why": str(e), "usd": 0}
+
+    def _ask(self, task, parts, system, schema):
+        """net 줄에서 보내고 기다린다 (노캣 'Asking AI'). → 답 목록."""
+        from . import aiapi
+        api, done, box = self.api, threading.Event(), {}
+
+        def run(ctx):
+            try:
+                box["rs"] = api.ai_ask(task, "", max_tokens=700, system=system, ctx=ctx, parts=parts, schema=schema, feature="outfit")
+            except aiapi.AIError as e:
+                box["err"] = str(e)
+            except Exception as e:      # noqa: BLE001
+                box["err"] = str(e) or "AI에 묻지 못했습니다"
+                raise
+            finally:
+                done.set()
+        api._q.add("ai", run, lane="net", prio=8, label=task)
+        if not done.wait(240):
+            raise ValueError("AI의 답을 받지 못했습니다 (시간이 너무 오래 걸림)")
+        if "rs" not in box:
+            raise ValueError(box.get("err") or "AI에 묻지 못했습니다")
+        return box["rs"]
+
+    def _need_ai(self):
+        a = self.ai_info()
+        if not a["on"]:
+            raise ValueError(a["why"])
+
+    def ai_pick(self, cid, pos):
+        """AI 추천: 네 칸 가운데 기준과 가장 비슷한 칸 (표시만, 값은 바꾸지 않는다)."""
+        from . import aiapi
+        s = self._picked()
+        self._need_ai()
+        if not s["ref"] or s["ref"].get("img") is None:
+            raise ValueError("기준 화면을 다시 열 수 없어 견줄 수 없습니다. '옷 다시 고르기'에서 기준 화면을 다시 넣어 주세요")
+        k = self.clip(cid)
+        with k.lock:
+            f = k.at(pos)
+            img, pl, w = self._ready_plan(k, f)
+            v = self.vals(k)
+            outs = [pl.apply(img, f, w=w, **dict(v, keep=q)) for q in aioutfit.KEEPS]
+        rs, got = self._ask("옷 색 추천", aioutfit.pick_parts(s["ref"]["img"], outs), aioutfit.PICK_SYS, aioutfit.PICK_SCHEMA), []
+        for r in rs:
+            try:
+                got.append(dict(aioutfit.read_pick(r["text"]), who=aiapi.PROVIDERS[r["who"]]["name"]))
+            except aiapi.AIError:
+                self.api._log.warning("옷 색 추천: 답을 읽지 못함 (%s)", r["who"])
+        if not got:
+            raise ValueError("AI의 답을 읽지 못했습니다")
+        self.api._log.info("옷 색 추천 %s: %s", k.name, [(g["who"], g["keep"], g["sure"], g["tips"]) for g in got])
+        return {"picks": got, "usd": round(sum(r.get("usd") or 0 for r in rs), 4), "skip": rs[0].get("skip") or []}
+
+    def ai_check(self, cid, pos):
+        """AI 검사: 잘못 칠해진 곳을 찾아 미리 고친 모습까지 (받아들이기 전에는 아무것도 바꾸지 않는다)."""
+        from nfc import outfit
+        from . import aiapi
+        self._picked()
+        self._need_ai()
+        k = self.clip(cid)
+        with k.lock:
+            f = k.at(pos)
+            img, pl, w = self._ready_plan(k, f)
+            if w is None:
+                raise ValueError("이 클립에서 같은 옷을 찾지 못해 검사할 것이 없습니다")
+            v = self.vals(k)
+            out = pl.apply(img, f, w=w, **v)
+        rs, raw = self._ask("옷 색 검사", aioutfit.check_parts(img, out, w), aioutfit.CHECK_SYS, aioutfit.CHECK_SCHEMA), []
+        ok = 0
+        for r in rs:
+            try:
+                for m in aioutfit.read_check(r["text"]):
+                    raw.append(dict(m, who=aiapi.PROVIDERS[r["who"]]["name"]))
+                ok += 1
+            except aiapi.AIError:
+                self.api._log.warning("옷 색 검사: 답을 읽지 못함 (%s)", r["who"])
+        if not ok:
+            raise ValueError("AI의 답을 읽지 못했습니다")
+        items, drop = [], 0
+        with self._busy(), k.lock:
+            for m in raw:
+                q = aioutfit.spot(pl, img, f, w, m)
+                if q is None:
+                    drop += 1
+                    continue
+                same = next((i for i in items if i["tool"] == ("skip" if m["kind"] == "spill" else "add") and np.hypot(i["x"] - q[0], i["y"] - q[1]) < .07), None)
+                if same:                                             # 두 AI가 같은 곳을 짚음
+                    same["who"] = "Claude·ChatGPT" if same["who"] != m["who"] else same["who"]
+                    continue
+                tool = "skip" if m["kind"] == "spill" else "add"
+                P = outfit.Plan(pl.sc, pl.src, pl.dst, pl.skips, pl.adds)
+                if tool == "skip":
+                    P.skips = P.skips + [outfit.Skip.at(pl, img, f, *q)]
+                else:
+                    P.adds = P.adds + [pl.add_of(outfit.pick(img, *q), f)]
+                w2 = P.mask(img, f)
+                fixed = P.apply(img, f, w=w2, **v)
+                if int((cv2.absdiff(fixed, out).max(2) > 9).sum()) < 150:      # 고쳐도 눈에 띄게 달라지지 않으면 보여 주지 않는다
+                    drop += 1
+                    continue
+                H, W = w.shape
+                bx = int(W * .17)
+                x0, y0 = int(np.clip(q[0] * W - bx, 0, W - 2 * bx)), int(np.clip(q[1] * H - bx * 9 // 16, 0, max(0, H - bx * 9 // 8)))
+                S = (slice(y0, y0 + bx * 9 // 8), slice(x0, x0 + 2 * bx))
+                items.append({"tool": tool, "x": round(q[0], 4), "y": round(q[1], 4), "where": m["where"], "who": m["who"], "sure": m["sure"],
+                              "a": _jpg(out[S], 480), "b": _jpg(fixed[S], 480)})
+        self.api._log.info("옷 색 검사 %s: AI가 짚은 곳 %d · 고칠 수 있는 곳 %d · 버림 %d", k.name, len(raw), len(items), drop)
+        return {"items": items[:5], "raw": len(raw), "usd": round(sum(r.get("usd") or 0 for r in rs), 4), "skip": rs[0].get("skip") or []}
 
     # ── 적용 ──
-    def apply(self, mult=None, skip_ids=()):
-        s = self._need()
-        if not s["src"] or not s["dst"]:
-            raise ValueError("기준 옷과 바꿀 옷을 먼저 클릭하세요")
-        if mult is not None:
-            s["mult"] = float(min(MULT[1], max(MULT[0], mult)))
-        sets = {k.id: {"src": dict(s["src"]), "dst": dict(s["dst"]), "mult": round(s["mult"], 3), "adds": list(k.adds), "skips": list(k.skips),
-                       "ref": s["refname"]} for k in s["clips"] if k.id not in set(skip_ids)}
+    def apply(self, skip_ids=()):
+        s = self._picked()
+        at = (s["ref"] or {}).get("at")
+        sets = {k.id: {"v": 2, "src": dict(s["src"]), "dst": dict(s["dst"]), **self.vals(k), "adds": list(k.adds), "skips": list(k.skips),
+                       "ref": s["refname"], **({"at": dict(at)} if at else {})} for k in s["clips"] if k.id not in set(skip_ids)}
         if not sets:
             raise ValueError("옷을 찾은 클립이 없어 적용할 것이 없습니다")
         n = self.set(sets)
-        self.api._log.info("옷 색만 맞추기 적용 %d개: %s → %s (기준 %s, 진하기 %.2f)", n, s["src"], s["dst"], s["refname"], s["mult"])
+        self.api._log.info("옷 색만 맞추기 적용 %d개: %s → %s (기준 %s, %s)", n, s["src"], {k: v for k, v in s["dst"].items() if k != "curve"},
+                           s["refname"], s["vals"])
         self.close()
         return n
 

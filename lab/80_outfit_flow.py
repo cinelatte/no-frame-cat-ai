@@ -1,4 +1,4 @@
-"""중간본 43: 옷 색만 맞추기 — 창 순서대로 고르고, 정지 화면으로 보고, 적용해서 화면이 만들어지고, 되돌리기·멈추기·전환·내보내기까지.
+"""중간본 43·44: 옷 색만 맞추기 — 창 순서대로 고르고, 정지 화면으로 보고, 적용해서 화면이 만들어지고, 되돌리기·멈추기·전환·내보내기까지.
     PATH에 ffmpeg 9.1, python lab/80_outfit_flow.py <클립 폴더> <기준 이미지> [자료 폴더]"""
 import glob, os, sys, tempfile, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app"))
@@ -50,15 +50,20 @@ rows = []; D30 = next(i for i in ids if os.path.basename(api._ed.project.media_b
 for i in ids[1:]:
     t = time.time(); q = api.outfit_still(i, .5); dt = time.time() - t
     ok("미리보기", q["ok"], f"{dt:.1f}초 {q.get('state')} {q.get('why') or q.get('error')}")
-    t = time.time(); q2 = api.outfit_still(i, .5, 1.3); print("   진하기만 바꿈", round(time.time() - t, 2), "초")
-    rows.append(np.hstack([dec(q["a"]), dec(q["b"]), dec(q2["b"])])); q = api.outfit_still(i, .5, 1.0)
+    t = time.time(); api.outfit_vals({'mult': 1.3}); q2 = api.outfit_still(i, .5); print("   진하기만 바꿈", round(time.time() - t, 2), "초")
+    rows.append(np.hstack([dec(q["a"]), dec(q["b"]), dec(q2["b"])])); api.outfit_vals({'mult': 1.0}); q = api.outfit_still(i, .5)
 q = api.outfit_fix(D30, .5, "add", .262, .78); ok("넣기", q["ok"] and q["fix"] == 1, str(q.get("error"))); rows.append(np.hstack([dec(q["a"]), dec(q["b"]), dec(q["b"])]))
 q = api.outfit_fix(D30, .5, "skip", .39, .92); ok("빼기", q["ok"] and q["fix"] == 2, str(q.get("error"))); rows.append(np.hstack([dec(q["a"]), dec(q["b"]), dec(q["b"])]))
 q = api.outfit_fix(D30, .5, "undo"); ok("되돌리기(하나)", q["fix"] == 1)
 q = api.outfit_fix(D30, .5, "skip", .39, .92)
 cv2.imwrite(OUT + "/still.jpg", np.vstack(rows))
+q = api.outfit_four(ids[1], .5); ok("네 칸", q["ok"] and [x["keep"] for x in q["four"]] == [0, .2, .35, .5] and len({x["img"] for x in q["four"]}) == 4)
+cv2.imwrite(OUT + "/four.jpg", np.hstack([dec(x["img"]) for x in q["four"]]))
+q = api.outfit_vals({"keep": .5, "bright": .6}, ids[2]); ok("한 클립만 다르게", q["own"] == {ids[2]: {"keep": .5, "bright": .6}} and abs(q["vals"]["keep"] - .35) < .01, str(q))
 rev = tl()
-q = api.outfit_apply(1.0); ok("적용", q["ok"] and q["n"] == 4, str(q.get("error")))
+q = api.outfit_apply(); ok("적용", q["ok"] and q["n"] == 4, str(q.get("error")))
+P = {c.id: c.fx[0].p for c in V() if c.fx}
+ok("효과 값", P[ids[1]]["v"] == 2 and abs(P[ids[1]]["keep"] - .35) < .01 and P[ids[2]]["keep"] == .5 and len(P[ids[1]]["dst"]["curve"]) == 15 and P[ids[1]]["at"]["path"] == REF)
 ok("상태", set(q["view"]["outfits"].values()) == {"wait"}, str(q["view"]["outfits"]))
 t0 = time.time(); seen = set(); first = None
 while time.time() - t0 < 900:
@@ -87,8 +92,14 @@ if s:
     pos = {c.id: c for _, c in tl().clips()}; k = resolve.seam_key(s, pos[ids[1]], pos[ids[2]], {m.id: m.sig for m in api._ed.project.media}, (tl().fps, tl().size))
     f = prep.render_path(api._cache, k); ok("전환 화면", os.path.exists(f)); c = cv2.VideoCapture(f); cv2.imwrite(OUT + "/tr.jpg", c.read()[1])
 # 멈추기: 새 진하기로 바꾸다 멈추면 전 값으로
-api.outfit_set(ids[1], 1.4); time.sleep(3); api.cancel_task("outfit"); time.sleep(1)
+api.outfit_set(ids[1], {"mult": 1.4}); time.sleep(3); api.cancel_task("outfit"); time.sleep(1)
 _, c = tl().find(ids[1]); x = next(x for x in c.fx if x.id == ops.OUTFIT); ok("멈추면 전 값으로", x.p["mult"] == 1.0, str(x.p["mult"]))
 api.outfit_clear([ids[4]]); ok("지우기", ids[4] not in api._outfit.states(tl(), by))
+# 중간본 43에서 맞춘 클립: 값·이름표 그대로, 다시 고치기는 기준 옷부터
+old = {"src": {"hue": 54.0, "ratio": .53, "l": 30.0, "rgb": [126, 92, 70]}, "dst": {"hue": 96.0, "ratio": .75, "l": 20.0, "rgb": [90, 88, 50]}, "mult": .7, "adds": [], "skips": [], "ref": "예전"}
+api._outfit.set({ids[4]: old}); _, c = tl().find(ids[4]); k0 = resolve.fx_key(by[c.media].sig, c.fx)
+q = api.outfit_open([ids[4]]); ok("예전 클립 열기", q["ok"] and q["old"] and not q["again"] and q["src"] and not q["dst"], str(q.get("error"))); api.outfit_close()
+api.outfit_set(ids[4], {"keep": .5}); _, c = tl().find(ids[4]); ok("예전 클립 값 그대로", resolve.fx_key(by[c.media].sig, c.fx) == k0 and "keep" not in c.fx[0].p)
+api.outfit_set(ids[4], {"mult": .5}); _, c = tl().find(ids[4]); ok("예전 클립도 진하기는 됨", c.fx[0].p["mult"] == .5)
 print("기록 오류", [e for e in ev if e.get("type") == "error"])
 print("모두 통과" if not bad else f"실패 {bad}"); os._exit(0)

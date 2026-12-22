@@ -840,7 +840,7 @@ h4.aiH { font-size: 16px; font-weight: 800; letter-spacing: .01em; color: #fff; 
 .aisay[data-st="bad"], .aisay[data-st="check"] { background: var(--amberSoft); color: #f0c582; }
 
 /* 옷 색만 맞추기 (중간본 43) */
-#modal.outfit .card { width: 1180px; max-width: 96vw; }
+#modal.outfit .card { width: 1320px; max-width: 97vw; }
 #modal.outfit h3 { margin: 0 0 12px; font-size: 18px; }
 #modal.outfit h3 .dim { font-size: 13px; font-weight: 400; margin-left: 8px; }
 #modal.outfit ~ #bubble, body #bubble.over { z-index: 70; }
@@ -856,13 +856,30 @@ h4.aiH { font-size: 16px; font-weight: 800; letter-spacing: .01em; color: #fff; 
 .ofk { display: flex; align-items: center; gap: 8px; min-height: 26px; font-size: 13.5px; } .ofk em, .ofbar em { width: 22px; height: 22px; border-radius: 4px; border: 1px solid rgba(255,255,255,.35); flex: none; }
 .ofbar { display: flex; align-items: center; gap: 7px; font-size: 13px; } .ofbar .g { flex: 1; } .ofbar b { font-size: 13px !important; }
 .ofbar button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
-.ofrows { margin-top: 10px; max-height: calc(100vh - 330px); overflow-y: auto; }
-.ofrows.aim .ofi[data-side="b"].has { cursor: crosshair; outline: 2px solid var(--sel); outline-offset: -2px; }
-.ofrow { display: grid; grid-template-columns: 176px 1fr 1fr; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line2); }
 .ofn b { display: block; font-size: 14px !important; word-break: break-all; line-height: 1.35; } .ofn small { display: block; font-size: 12px; color: var(--mute); margin: 3px 0 8px; line-height: 1.45; word-break: keep-all; }
 .ofn small.ok { color: #6fd3c5; } .ofn small.check { color: #f0c582; } .ofn small.none, .ofn small.err { color: #ff8d97; }
 .ofp { display: flex; gap: 4px; margin-bottom: 6px; } .ofn .mini { height: 24px; padding: 0 8px; font-size: 12px; } .ofn .mini.on { background: var(--raise2); color: #fff; border-color: var(--mute); }
-.ofm { display: flex; align-items: center; gap: 12px; margin-top: 12px; padding: 10px 14px; background: var(--field); border-radius: 6px; font-size: 13px; } .ofm b { font-size: 13.5px !important; } .ofm input { flex: 1; }
 .clip .obadge { position: absolute; right: 4px; bottom: 3px; z-index: 2; font-size: 10px; line-height: 15px; padding: 0 6px; border-radius: 7px; white-space: nowrap; background: rgba(0,0,0,.6); color: #e8e8ea; }
 .clip .obadge.done { background: rgba(63,184,168,.92); color: #06201c; font-weight: 600; } .clip .obadge.busy { background: rgba(224,164,78,.95); color: #241704; font-weight: 600; } .clip .obadge.error { background: #b3261e; color: #fff; }
-#modal.outfit input[type=range], [data-ofmult] { accent-color: var(--accent); }
+#modal.outfit input[type=range], [data-ofset] { accent-color: var(--accent); }
+/* 옷 색만 맞추기 ② 견주기 (중간본 44) */
+.of3 { display: grid; grid-template-columns: 158px 1fr; gap: 16px; } .of3.one { grid-template-columns: 1fr; }
+.ofl { overflow-y: auto; max-height: calc(100vh - 180px); position: sticky; top: 0; padding-right: 4px; }
+.oft { padding: 5px; border-radius: 7px; cursor: pointer; margin-bottom: 4px; border: 1px solid transparent; } .oft:hover { background: var(--field); } .oft.on { border-color: var(--sel); background: var(--field); }
+.oft b { display: block; font-size: 12px !important; font-weight: 600; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .oft small { font-size: 11px; color: var(--mute); display: block; line-height: 1.35; }
+.oft .ofi u { position: absolute; right: 4px; top: 4px; text-decoration: none; background: var(--accent); color: #fff; font-size: 10px; font-weight: 700; padding: 0 6px; border-radius: 7px; }
+.of2.top { margin-top: 0; gap: 10px; position: sticky; top: 0; z-index: 3; background: var(--panel); padding: 2px 0; } .of2.top .ofi { width: 100%; max-height: 40vh; }
+.ofi.aim { cursor: crosshair; outline: 2px solid var(--sel); outline-offset: -2px; }
+.ofq { display: flex; align-items: center; gap: 6px; margin: 6px 0 8px; } .ofq .g { flex: 1; } .ofq .mini.on { background: var(--raise2); color: #fff; box-shadow: inset 0 0 0 1px var(--mute); } .ofq small { color: var(--mute); font-size: 12px; } .ofq .ofsep { width: 1px; height: 16px; background: var(--line2); margin: 0 4px; }
+.of4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.of4 > div { cursor: pointer; border-radius: 8px; padding: 3px; border: 2px solid transparent; } .of4 > div:hover { border-color: var(--line2); } .of4 > div.on { border-color: var(--accent); }
+.of4 p { margin: 4px 4px 2px; font-size: 12.5px; display: flex; justify-content: space-between; } .of4 .on p { font-weight: 700; } .of4 em { font-style: normal; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; padding: 0 8px; border-radius: 8px; }
+.ofb { margin-top: 8px; padding: 8px 14px; background: var(--field); border-radius: 6px; font-size: 12.5px; }
+.ofb label { display: grid; grid-template-columns: 104px 96px 1fr 84px 76px; align-items: center; gap: 10px; height: 26px; } .ofb b, .ofcard b, .of3 .note b { font-size: 12.5px !important; } .of3 .ofh b { font-size: 13.5px !important; } .ofb label > span { color: var(--mute); } .ofb label > span:first-of-type { text-align: right; } .ofb output { text-align: right; font-weight: 600; }
+.ofb label.own { display: flex; gap: 6px; border-top: 1px solid var(--line2); margin-top: 5px; padding-top: 4px; }
+.ofa { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 12.5px; }
+.ofcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 10px; margin-top: 8px; }
+.ofcard { background: var(--field); border-radius: 8px; padding: 8px; } .ofcard.no { opacity: .5; } .ofcard .p { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; } .ofcard .p div { position: relative; } .ofcard img { width: 100%; display: block; border-radius: 4px; }
+.ofcard s { position: absolute; left: 4px; top: 4px; text-decoration: none; background: rgba(0,0,0,.6); color: #fff; font-size: 10.5px; padding: 0 6px; border-radius: 4px; }
+.ofcard .t { font-size: 12.5px; margin: 7px 2px; display: flex; gap: 8px; } .ofcard .t span { color: var(--mute); } .ofcard .b { display: flex; gap: 6px; align-items: center; min-height: 26px; font-size: 12.5px; }
+@media (max-height: 820px) { .of2.top .ofi { max-height: 29vh; } .of4 .ofi { max-height: 15vh; width: 100%; } }

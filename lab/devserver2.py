@@ -69,7 +69,11 @@ if os.environ.get("NFC_DEV_FAKE_AI"):            # 시험: 진짜 API 대신 가
         def post(body, key, timeout):
             time.sleep(0.3)
             s = _json.dumps(body)
-            if "This join is a CONTINUOUS join" in s:
+            if "Which version matches the REFERENCE" in s:
+                t = '{"best": "D", "second": "A", "brightness": "ok", "strength": "too_strong", "sure": 0.8, "why": "어깨의 밝은 곳에 갈색이 비슷하게 남아 있습니다."}'
+            elif "List the mistakes." in s:
+                t = os.environ.get("NFC_DEV_AI_CHECK") or '{"mistakes": []}'
+            elif "This join is a CONTINUOUS join" in s:
                 t = '{"issues": [{"code": "double", "t": [0], "where": "안개", "severity": 2, "sure": 0.8}], "note": ""}'
             elif "This join is a SHOT CHANGE" in s:
                 t = '{"issues": [], "note": ""}'

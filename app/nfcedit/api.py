@@ -1901,26 +1901,45 @@ class Api:
         return self._outfit.pick_src(clip_id, pos, float(x), float(y))
 
     @safe
-    def outfit_still(self, clip_id, pos, mult=None):
-        return self._outfit.still(clip_id, pos, mult)
+    def outfit_still(self, clip_id, pos):
+        return self._outfit.still(clip_id, pos)
+
+    @safe
+    def outfit_four(self, clip_id, pos):
+        return self._outfit.four(clip_id, pos)
+
+    @safe
+    def outfit_vals(self, vals, clip_id=None):
+        return self._outfit.set_vals(vals, clip_id)
 
     @safe
     def outfit_fix(self, clip_id, pos, tool, x=0, y=0):
         return self._outfit.fix(clip_id, pos, tool, x, y)
 
     @safe
-    def outfit_apply(self, mult=None, skip_ids=()):
-        n = self._outfit.apply(mult, skip_ids or ())
+    def outfit_ai_pick(self, clip_id, pos):
+        return self._outfit.ai_pick(clip_id, pos)
+
+    @safe
+    def outfit_ai_check(self, clip_id, pos):
+        return self._outfit.ai_check(clip_id, pos)
+
+    @safe
+    def outfit_apply(self, skip_ids=()):
+        n = self._outfit.apply(skip_ids or ())
         return self._changed({"n": n})
 
     @safe
-    def outfit_set(self, clip_id, mult):
-        """오른쪽 칸의 색 진하기 (이미 적용한 클립)."""
+    def outfit_set(self, clip_id, vals):
+        """오른쪽 칸의 막대 (이미 적용한 클립). vals: {"keep"|"bright"|"mult": 값}."""
+        from .outfitdesk import LIMIT
         _, c = self._ed.timeline.find(clip_id)
         x = next((x for x in c.fx if x.id == ops.OUTFIT), None)
         if not x:
             raise ValueError("옷 색을 맞춘 클립이 아닙니다")
-        self._outfit.set({clip_id: dict(x.p, mult=round(float(min(1.5, max(0.5, mult))), 3))}, label="옷 색 진하기")
+        ok = LIMIT if x.p.get("v") else ("mult",)              # 중간본 43에서 적용한 것은 진하기만
+        v = {k: round(float(min(LIMIT[k][1], max(LIMIT[k][0], n))), 3) for k, n in (vals or {}).items() if k in ok}
+        self._outfit.set({clip_id: dict(x.p, **v)}, label="옷 색 조절")
         return self._changed()
 
     @safe

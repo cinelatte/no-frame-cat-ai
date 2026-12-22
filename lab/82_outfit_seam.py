@@ -1,4 +1,4 @@
-"""중간본 43: 이어짐으로 처리한 컷 연결 + 옷 색만 맞추기 → 내보낸 영상을 프레임마다 검사 (이음매·전환에서 원래 색이 비치지 않는지, 깜빡임이 없는지).
+"""중간본 43·44: 이어짐으로 처리한 컷 연결 + 옷 색만 맞추기 → 내보낸 영상을 프레임마다 검사 (이음매·전환에서 원래 색이 비치지 않는지, 깜빡임이 없는지).
     python lab/82_outfit_seam.py <클립 폴더> <기준 이미지>"""
 import glob, os, sys, tempfile, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app"))
@@ -30,7 +30,7 @@ V = [c for t, c in tl().clips() if t.kind == "video"]
 r = api.outfit_open([V[0].id]); ok("한쪽만 고르면 알림", bool(r["warn"]) == any(s.kind == "nfc" and s.left == V[0].id and (s.pre or s.post) for s in tl().seams), str(r["warn"]))
 api.outfit_open([c.id for c in V]); api.outfit_ref_file(); api.outfit_pick_ref(.6, .745); print(api.outfit_pick_src(V[0].id, .2, .22, .93).get("color"))
 q = api.outfit_fix(V[1].id, .5, "skip", .76, .40); ok("빼기(얼굴 아닌 곳)", q["ok"], str(q.get("error")))
-t0 = time.time(); q = api.outfit_apply(1.0); ok("적용", q["ok"]); idle(); print("옷 색 + 이음매 다시", round(time.time() - t0), "초")
+t0 = time.time(); q = api.outfit_apply(); ok("적용", q["ok"]); idle(); print("옷 색 + 이음매 다시", round(time.time() - t0), "초")
 ok("다 됨", set(api._outfit.states(tl(), api._ed.project.media_by_id()).values()) == {"done"})
 Dlg.n = "after"; api.export_start("video", {"size": "orig"}); time.sleep(1); idle()
 a, b = cv2.VideoCapture(OUT + "/before.mp4"), cv2.VideoCapture(OUT + "/after.mp4"); R = []; keep = []
@@ -40,13 +40,14 @@ while True:
     if not (k1 and k2): break
     L = [cv2.cvtColor(cv2.resize(f, (640, 360), interpolation=cv2.INTER_AREA).astype(np.float32) / 255, cv2.COLOR_BGR2LAB) for f in (x, y)]
     h, r = [np.degrees(np.arctan2(q[..., 2], q[..., 1])) for q in L], [np.hypot(q[..., 1], q[..., 2]) / np.maximum(q[..., 0], 3) for q in L]
-    m = (h[0] > 47) & (h[0] < 72) & (r[0] > .42) & (L[0][..., 0] > 12); still = m & (h[1] < 66) & (r[1] > .42)
+    m = (h[0] > 47) & (h[0] < 72) & (r[0] > .42) & (L[0][..., 0] > 12); still = m & (h[1] < h[0] + 6) & (r[1] > .38)       # 색이 거의 안 돌아간 곳 (원본 색을 35% 남겨도 10도 넘게 돈다)
     d = np.abs(L[1] - L[0]).max(2)
     R.append((m.mean() * 100, still.mean() * 100, np.median(h[1][m]) if m.any() else np.nan, np.median(r[1][m]) if m.any() else np.nan)); keep.append(cv2.resize(y, (480, 270))); i += 1
 R = np.array(R); print("프레임", len(R), "원래 갈색 넓이 %.1f%%" % R[:, 0].mean(), "남은 갈색 가운데 %.2f%% 최대 %.2f%% (%d번)" % (np.median(R[:, 1]), R[:, 1].max(), R[:, 1].argmax()))
 print("색상 범위", np.nanpercentile(R[:, 2], [1, 50, 99]).round(1), "진하기", np.nanpercentile(R[:, 3], [1, 50, 99]).round(2))
 j = np.argsort(-np.abs(np.diff(R[:, 2])))[:4]; print("색상 튐", [(int(x) + 1, round(float(np.diff(R[:, 2])[x]), 1)) for x in j])
-ok("이음매에서 갈색이 안 비침", R[:, 1].max() < R[:, 0].mean() * .12); ok("깜빡임 없음", np.nanmax(np.abs(np.diff(R[:, 2]))) < 3.5)
+ok("이음매에서 갈색이 안 비침", R[:, 1].max() < R[:, 0].mean() * .12); J = np.abs(np.diff(R[:, 2])); J[np.abs(np.diff(R[:, 0])) > 8] = 0      # 소재 안에서 화면이 정말 바뀌는 자리(옷 넓이가 확 달라짐)는 뺀다
+ok("깜빡임 없음", np.nanmax(J) < 3.5, f"가장 큰 변화 {np.nanmax(J):.1f}도")
 cuts = [int(c.start / tl().frame) for c in V[1:]]; V = [c for t, c in tl().clips() if t.kind == "video"]; cuts = [c.start // tl().frame for c in V[1:]]; print("컷", cuts)
 cv2.imwrite(OUT + "/seam.jpg", np.vstack([np.hstack(keep[c - 6:c + 6:3] ) for c in cuts])); c = (V[1].start + V[1].dur // 2) // tl().frame
 cv2.imwrite(OUT + "/skip.jpg", np.vstack([np.hstack([keep[min(len(keep) - 1, max(0, c + d))] for d in (-60, -40, -20, 0)]), np.hstack([keep[c + d] for d in (15, 30, 45, 60)])]))

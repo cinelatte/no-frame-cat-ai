@@ -470,10 +470,11 @@ def load_obj(root, key):
         return None
 
 
-def fx_chain(root, fx, sig=None):
+def fx_chain(root, fx, sig=None, then=()):
     """클립 효과 목록 → 프레임 함수 (소재 번호를 받음). 계산 결과 파일이 없으면 KeyError(그 효과 id).
-    sig: 소재 지문 (옷 색 맞추기가 훑어 둔 결과를 찾을 때)."""
-    fns = []
+    sig: 소재 지문 (옷 색 맞추기가 훑어 둔 결과를 찾을 때).
+    then: 이 함수에는 없지만 뒤에 따로 걸릴 효과들 (컷 연결 처리 구간의 색감 맞춤) — 옷 색이 미리 알고 맞춘다."""
+    fns, dye, later = [], None, []
     for x in fx:
         if not x.on:
             continue
@@ -482,12 +483,14 @@ def fx_chain(root, fx, sig=None):
             if g is None:
                 raise KeyError(x.id)
             fns.append(GradeFx(g, x.p["base"], x.p["b"]))
+            later.append(fns[-1])
         elif x.kind == "outfit":
             from . import outfitdesk
             fn = outfitdesk.load(root, sig, x.p)
             if fn is None:
                 raise KeyError(x.id)
             fns.append(fn)
+            dye = fn
         elif x.kind == "fit":
             fns.append(FitFx(x.p["m"], x.p.get("bars"), x.p))
         elif x.kind == "color_match":
@@ -495,6 +498,18 @@ def fx_chain(root, fx, sig=None):
             if cm is None:
                 raise KeyError(x.id)
             fns.append(MatchFx(cm, x.p.get("strength", 1.0), x.p.get("sharp", 1.0), x.p.get("ramp")))
+            if (x.p.get("strength", 1.0) or 0) > 0:
+                later.append(MatchFx(cm, x.p.get("strength", 1.0), 0.0))
+    for x in then:
+        g = load_obj(root, x.p.get("gk"))
+        if g is not None:
+            later.append(GradeFx(g, x.p["base"], x.p["b"]))
+    if dye is not None and later:
+        def after(frame, f):
+            for fn in later:
+                frame = fn(frame, f)
+            return frame
+        dye.after = after
     if not fns:
         return None
 

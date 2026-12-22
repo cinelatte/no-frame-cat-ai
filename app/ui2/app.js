@@ -3168,8 +3168,8 @@ async function diagAsk(e) {
   if (S.ptab === "diag") loadDiag();
 }
 window.__nfcState = S;
-// ── 옷 색만 맞추기 (중간본 43) ─────────────────────────────
-// 창 하나에서 두 단계: ① 기준 옷·바꿀 옷 클릭 → ② 정지 화면으로 원본 | 새 색을 보고 고친 뒤 적용. 영상은 적용을 눌러야 만든다.
+// ── 옷 색만 맞추기 (중간본 43 · 44) ─────────────────────────
+// 창 하나에서 두 단계: ① 기준 옷·바꿀 옷 클릭 → ② 정지 화면으로 기준 | 새 색을 견주며 네 칸·막대로 정한 뒤 적용. 영상은 적용을 눌러야 만든다.
 const OUT_POS = [["앞", .08], ["가운데", .5], ["끝", .92]];
 function outfitIds(c) {                       // 고른 영상 클립들 (오른쪽 클릭한 것이 고른 것에 들어 있으면 모두)
   const vid = id => { const [tr, x] = findClip(id); return x && tr.kind === "video" && x.media && (mediaOf(x.media) || {}).kind === "video"; };
@@ -3184,8 +3184,8 @@ async function openOutfit(ids) {
   if (!ids || !ids.length) return toast("옷 색을 바꿀 영상 클립을 고르세요", { err: true });
   const r = await api.outfit_open(ids);
   if (!r.ok) return toast(r.error, { err: true });
-  const O = S.outfit = { clips: r.clips, refs: r.refs, warn: r.warn || [], dst: r.dst, src: r.src, mult: r.mult || 1, refName: r.ref || "", step: 1,
-    ref: { id: "", pos: .5, img: "", busy: false }, tgt: { id: r.clips[0].id, pos: .3, img: "", busy: false }, rows: {}, tool: "", n: 0 };
+  const O = S.outfit = { clips: r.clips, refs: r.refs, warn: r.warn || [], dst: r.dst, src: r.src, vals: r.vals, own: r.own || {}, ai: r.ai || {}, old: r.old, refImg: r.refimg || "", cur: r.clips[0].id, refName: r.ref || "", step: 1,
+    ref: { id: "", pos: .5, img: "", busy: false }, tgt: { id: r.clips[0].id, pos: .3, img: "", busy: false }, rows: {}, tool: "", n: 0, four: null, peek: false };
   const other = r.refs.find(x => !r.clips.some(c => c.id === x.id));       // 고르지 않은 클립(바로 앞 컷 등)을 기준으로 먼저 보여 준다
   if (!r.dst) O.ref.id = other ? other.id : "";
   S.modal = true; sendLayout();
@@ -3217,6 +3217,7 @@ function renderOut1() {
   const opt = (list, id) => list.map(x => `<option value="${x.id}"${x.id === id ? " selected" : ""}>${esc(x.name)}</option>`).join("");
   $("mBody").innerHTML = `<h3>옷 색만 맞추기 <span class="dim">${O.clips.length > 1 ? `고른 클립 ${O.clips.length}개` : esc(O.clips[0].name)}</span></h3>
   ${O.warn.length ? `<div class="note warn">이어 붙인 컷의 한쪽만 골랐습니다: <b>${O.warn.map(esc).join(", ")}</b>. 함께 고르지 않으면 그 자리에서 옷 색이 갈립니다.</div>` : ""}
+  ${O.old ? `<div class="note">예전 판에서 맞춘 클립입니다. 기준 옷을 다시 클릭하면 새 방식으로 맞춥니다. 취소하면 지금 색 그대로 남습니다.</div>` : ""}
   <div class="of2">
     <div class="ofc"><div class="ofh"><b>① 기준 화면</b><span>원하는 색의 옷을 클릭</span></div>
       <div class="ofr"><select id="ofRef"><option value="">${O.ref.file ? "이미지: " + esc(O.ref.file) : "타임라인에서 고르기"}</option>${opt(O.refs, O.ref.id)}</select><button class="small" id="ofFile">이미지 파일…</button></div>
@@ -3281,68 +3282,179 @@ async function outPick(e, k) {
   if (S.outfit !== O) return;
   v.busy = false;
   if (!r.ok) toast(r.error, { err: true });
-  else { v.img = r.img; O[k === "ref" ? "dst" : "src"] = r.color; if (k === "ref") O.refName = ""; }
+  else { v.img = r.img; O[k === "ref" ? "dst" : "src"] = r.color; if (r.vals) O.vals = r.vals; if (k === "ref") { O.refName = O.ref.file || (O.refs.find(x => x.id === O.ref.id) || {}).name || ""; O.refImg = r.plain || ""; } }
   outFill();
 }
 
-// ── ② 정지 화면으로 확인 ──
+// ── ② 정지 화면으로 견주기 ──
+// 위: 기준 | 새 색. 가운데: '원본 색 남기기' 네 칸. 아래: 막대 세 개와 AI 버튼. 왼쪽: 고른 클립들 (값은 모두 함께, '이 클립만 다르게'면 따로).
+const OUT_BARS = [
+  ["keep", "원본 색 남기기", "기준 색만", "원본 색 많이", 100, "원래 옷의 색을 얼마나 섞어 남길지"],
+  ["bright", "옷 밝기", "기준만큼", "원래 밝기", 100, "옷의 밝기만 기준 화면 쪽으로 옮깁니다 (배경과 얼굴은 그대로)"],
+  ["mult", "색 진하기", "색 없음", "진하게", 150, "100%가 기준 화면과 같은 진하기"]];
+const outNum = (k, v) => k === "bright" ? Math.round((1 - v) * 100) : Math.round(v * 100);       // 값 → 막대 (밝기는 오른쪽이 원래 밝기)
+const outVal = (k, n) => k === "bright" ? 1 - n / 100 : n / 100;
+const outSay = (k, n) => k === "bright" ? (n >= 100 ? "원래 밝기" : n <= 0 ? "기준만큼" : `기준 쪽 ${100 - n}%`) : n + "%";
+const outVals = id => ({ ...S.outfit.vals, ...(S.outfit.own[id] || {}) });
+const outUsd = n => n < .01 ? "$0.01 미만" : "약 $" + n.toFixed(2);
+
 function renderOut2() {
-  const O = S.outfit;
+  const O = S.outfit, many = O.clips.length > 1, ai = O.ai || {};
   $("mBody").innerHTML = `<h3>미리보기 <span class="dim">아직 영상은 만들지 않았습니다</span></h3>
-  <div class="ofbar"><em style="background:${rgbCss(O.src)}"></em><span>${esc((O.src || {}).name || "")}</span><b>→</b><em style="background:${rgbCss(O.dst)}"></em><span>${esc((O.dst || {}).name || "")}</span>
-    <span class="g"></span><span class="dim">잘못된 곳이 있을 때만</span>
-    <button class="small" data-oft="skip" title="색이 잘못 묻은 자리(뺨 등)를 클릭하면 원래 색으로 돌아갑니다">여기는 빼기</button>
-    <button class="small" data-oft="add" title="같은 옷인데 색이 안 바뀐 자리(그늘진 소매 등)를 클릭하면 함께 바꿉니다">여기도 넣기</button></div>
-  <div class="ofrows" id="ofRows">${O.clips.map(c => `<div class="ofrow" data-cid="${c.id}"></div>`).join("")}</div>
-  <div class="ofm"><b>색 진하기</b><span>연하게</span><input type="range" id="ofMult" min="50" max="150" step="5" value="${Math.round(O.mult * 100)}"><span>진하게</span>
-    <button class="small" id="ofMid" title="기준 화면의 색 그대로">기준 그대로</button></div>`;
-  for (const b of document.querySelectorAll("[data-oft]")) b.onclick = () => { O.tool = O.tool === b.dataset.oft ? "" : b.dataset.oft; outTool(); };
-  let t = 0;
-  const setM = v => { O.mult = v / 100; clearTimeout(t); t = setTimeout(() => outAll(true), 200); };
-  $("ofMult").oninput = e => setM(+e.target.value);
-  $("ofMid").onclick = () => { $("ofMult").value = 100; setM(100); };
-  $("ofRows").onclick = outRowClick;
-  for (const c of O.clips) outRow(c.id);
-  outFoot();
+  <div class="of3${many ? "" : " one"}">
+    ${many ? `<div class="ofl" id="ofRows">${O.clips.map(c => `<div class="oft" data-cid="${c.id}"></div>`).join("")}</div>` : ""}
+    <div class="ofw">
+      <div class="of2 top"><div><div class="ofi${O.refImg ? " has" : ""}" id="ofBase">${O.refImg ? `<img src="${O.refImg}" draggable="false">` : "<span>기준 화면 파일이 없어 색만 기억하고 있습니다</span>"}<s>기준${O.refName ? " · " + esc(O.refName) : ""}</s></div></div>
+        <div id="ofNew"></div></div>
+      <div class="ofq" id="ofWhere"></div>
+      <div class="ofh"><b>원본 색 남기기</b><span>기준과 가장 비슷해 보이는 칸을 클릭하세요</span></div>
+      <div class="of4" id="of4"></div>
+      <div class="ofb" id="ofBars"></div>
+      <div class="ofa"><button class="small" id="ofAiPick">AI 추천</button><button class="small" id="ofAiCheck">AI 검사</button>
+        <span class="dim" id="ofAiTxt">${ai.on ? `한 번에 ${outUsd(ai.usd)} · 추천: 가장 비슷한 칸 표시 · 검사: 잘못 칠해진 곳 찾기` : esc(ai.why || "") + " 클립을 고르지 않았을 때 오른쪽에 나오는 'AI API'에서 켤 수 있습니다."}</span></div>
+      <div id="ofAiOut"></div>
+    </div></div>`;
+  if (many) $("ofRows").onclick = e => { const el = e.target.closest(".oft"); if (el && el.dataset.cid !== O.cur) { O.cur = el.dataset.cid; O.tool = ""; outShow(); outNow(); } };
+  $("ofNew").onclick = outNewClick;
+  $("ofWhere").onclick = outWhere;
+  $("of4").onclick = e => { const el = e.target.closest("[data-keep]"); if (el) outSet("keep", +el.dataset.keep, 0); };
+  $("ofAiPick").onclick = () => outAi("pick"); $("ofAiCheck").onclick = () => outAi("check");
+  $("ofAiOut").onclick = outAiClick;
+  outShow();
 }
-function outTool() {
-  const O = S.outfit;
-  for (const b of document.querySelectorAll("[data-oft]")) b.classList.toggle("on", b.dataset.oft === O.tool);
-  $("ofRows").classList.toggle("aim", !!O.tool);
-  status(O.tool === "skip" ? "오른쪽 새 색 화면에서 잘못 칠해진 자리를 클릭하세요" : O.tool === "add" ? "오른쪽 새 색 화면에서 색이 안 바뀐 옷을 클릭하세요" : "");
+function outOf(id) { const O = S.outfit; return O.rows[id] || (O.rows[id] = { pos: .5, a: "", b: "", state: "", why: "", fix: 0, n: 0, busy: false, four: null, pick: null, check: null, ask: "" }); }
+function outShow() {                          // 보고 있는 클립의 모든 칸 새로
+  const O = S.outfit; if (!O || O.step !== 2 || !$("ofNew")) return;
+  outNew(); outFour(); outBars(); outAiShow(); for (const c of O.clips) outThumb(c.id); outFoot();
 }
-function outOf(id) { const O = S.outfit; return O.rows[id] || (O.rows[id] = { pos: .5, a: "", b: "", state: "", why: "", fix: 0, n: 0, busy: false }); }
-function outRow(id) {
-  const O = S.outfit, el = document.querySelector(`.ofrow[data-cid="${id}"]`); if (!O || !el) return;
-  const c = O.clips.find(x => x.id === id), v = outOf(id);
-  const pic = (u, t) => `<div class="ofi${u ? " has" : ""}" data-side="${t}">${u ? `<img src="${u}" draggable="false">` : `<span>${v.state === "err" ? "" : "준비하는 중…"}</span>`}${v.busy && t === "b" && u ? "<i>다시 그리는 중…</i>" : ""}<s>${t === "a" ? "원본" : "새 색"}</s></div>`;
-  el.innerHTML = `<div class="ofn"><b>${esc(c.name)}</b><small class="${v.state}">${v.state === "ok" ? "✓ " : v.state ? "! " : ""}${esc(v.why || (v.state ? "" : "준비하는 중"))}</small>
-    <div class="ofp">${OUT_POS.map(([n, p]) => `<button class="mini${Math.abs(v.pos - p) < .01 ? " on" : ""}" data-ofp="${p}">${n}</button>`).join("")}</div>
-    ${v.fix ? `<button class="mini" data-ofu="1" title="마지막으로 빼거나 넣은 것을 되돌립니다">고친 곳 되돌리기 (${v.fix})</button>` : ""}</div>${pic(v.a, "a")}${pic(v.b, "b")}`;
+function outThumb(id) {
+  const O = S.outfit, el = document.querySelector(`.oft[data-cid="${id}"]`); if (!O || !el) return;
+  const c = O.clips.find(x => x.id === id), v = outOf(id), own = Object.keys(O.own[id] || {}).length;
+  el.classList.toggle("on", id === O.cur);
+  el.innerHTML = `<div class="ofi${v.b ? " has" : ""}">${v.b ? `<img src="${v.b}" draggable="false">` : "<span>…</span>"}${own ? "<u>따로</u>" : ""}</div><b>${esc(c.name)}</b><small class="${v.state}">${v.state === "ok" ? "✓ " : v.state ? "! " : ""}${esc(v.why || "준비하는 중")}</small>`;
+}
+function outNew() {
+  const O = S.outfit, v = outOf(O.cur), c = O.clips.find(x => x.id === O.cur), u = O.peek ? v.a : v.b;
+  $("ofNew").innerHTML = `<div class="ofi${u ? " has" : ""}${O.tool ? " aim" : ""}">${u ? `<img src="${u}" draggable="false">` : `<span>${v.state === "err" ? esc(v.why) : "준비하는 중…"}</span>`}${v.busy && u ? "<i>다시 그리는 중…</i>" : ""}<s>${O.peek ? "원본" : "새 색"} · ${esc(c.name)}</s></div>`;
+  $("ofWhere").innerHTML = `<small class="${v.state}">${v.state === "check" || v.state === "none" ? "! " + esc(v.why) : ""}</small><span class="g"></span>
+    ${OUT_POS.map(([n, p]) => `<button class="mini${Math.abs(v.pos - p) < .01 ? " on" : ""}" data-ofp="${p}">${n}</button>`).join("")}
+    <button class="mini${O.peek ? " on" : ""}" data-ofpeek="1" title="바꾸기 전 화면과 번갈아 봅니다">원본 보기</button><span class="ofsep"></span>
+    <button class="mini${O.tool === "skip" ? " on" : ""}" data-oft="skip" title="색이 잘못 묻은 자리(뺨 등)를 클릭하면 원래 색으로 돌아갑니다">여기는 빼기</button>
+    <button class="mini${O.tool === "add" ? " on" : ""}" data-oft="add" title="같은 옷인데 색이 안 바뀐 자리(그늘진 소매 등)를 클릭하면 함께 바꿉니다">여기도 넣기</button>
+    ${v.fix ? `<button class="mini" data-ofu="1" title="마지막으로 빼거나 넣은 것을 되돌립니다">고친 곳 되돌리기 (${v.fix})</button>` : ""}`;
+}
+function outFour() {
+  const O = S.outfit, v = outOf(O.cur), k = outVals(O.cur).keep, say = { 0: "0% · 기준 색만", .2: "20%", .35: "35%", .5: "50%" };
+  const old = $("of4").children.length === 4 && v.four;
+  if (!old) $("of4").innerHTML = [0, .2, .35, .5].map(q => `<div data-keep="${q}"><div class="ofi"></div><p></p></div>`).join("");
+  [...$("of4").children].forEach((el, i) => {
+    const q = +el.dataset.keep, im = v.four && v.four[i], ai = ((v.pick || {}).picks || []).filter(p => p.keep === q);
+    el.classList.toggle("on", Math.abs(k - q) < .005);
+    el.firstChild.innerHTML = im ? `<img src="${im.img}" draggable="false">` : `<span>${v.state === "none" || v.state === "err" ? "" : "…"}</span>`;
+    el.lastChild.innerHTML = say[q] + (ai.length ? `<em>AI 추천${(v.pick.picks.length > 1) ? " · " + ai.map(p => p.who).join("·") : ""}</em>` : "");
+  });
+}
+function outBars() {
+  const O = S.outfit, id = O.cur, v = outVals(id), own = O.own[id];
+  $("ofBars").innerHTML = OUT_BARS.map(([k, name, a, b, max, tip]) => { const n = outNum(k, v[k]);
+    return `<label title="${tip}"><b>${name}</b><span>${a}</span><input type="range" min="0" max="${max}" step="1" value="${n}" data-ofbar="${k}"><span>${b}</span><output>${outSay(k, n)}</output></label>`; }).join("")
+    + (O.clips.length > 1 ? `<label class="own"><input type="checkbox" id="ofOwn"${own ? " checked" : ""}> 이 클립만 다르게 <span class="dim">${own ? "다른 클립의 값은 바뀌지 않습니다" : "꺼 두면 막대 값이 고른 클립 모두에 같이 들어갑니다"}</span></label>` : "");
+  for (const el of document.querySelectorAll("[data-ofbar]")) el.oninput = () => {
+    const k = el.dataset.ofbar; el.parentNode.querySelector("output").textContent = outSay(k, +el.value); outSet(k, outVal(k, +el.value), 160);
+  };
+  if ($("ofOwn")) $("ofOwn").onchange = async e => {
+    const on = e.target.checked, r = await api.outfit_vals(on ? outVals(id) : { keep: null, bright: null, mult: null }, id);
+    if (S.outfit !== O || !r.ok) return;
+    O.vals = r.vals; O.own = r.own; outBars(); outThumb(id); if (!on) outNow();
+  };
+}
+let outTimer = 0;
+function outSet(k, val, wait) {               // 값 하나 바꿈 → 보고 있는 클립부터 다시 그린다
+  const O = S.outfit, id = O.cur, own = !!O.own[id];
+  if (own) O.own[id][k] = val; else O.vals[k] = val;
+  if (k === "keep") for (const el of $("of4").children) el.classList.toggle("on", Math.abs(+el.dataset.keep - val) < .005);
+  if (!wait) outBars();
+  O.send = { ...(O.send || {}), [k]: val }; clearTimeout(outTimer);
+  outTimer = setTimeout(async () => {
+    const send = O.send; O.send = null;
+    if (S.outfit !== O || O.step !== 2) return;
+    const r = await api.outfit_vals(send, own ? id : null);
+    if (S.outfit !== O || !r.ok) return;
+    if (Object.keys(send).some(x => x !== "keep")) for (const c of O.clips) if (!own || c.id === id) outOf(c.id).stale = true;
+    outNow(own);
+  }, wait || 0);
 }
 async function outStill(id, call) {
   const O = S.outfit, v = outOf(id), n = ++v.n;
-  v.busy = true; outRow(id); outFoot();
-  const r = await (call ? call(v) : api.outfit_still(id, v.pos, O.mult));
+  v.busy = true; if (id === O.cur) outNew();
+  const r = await (call ? call(v) : api.outfit_still(id, v.pos));
   if (S.outfit !== O || O.step !== 2 || O.rows[id] !== v || v.n !== n) return;
   v.busy = false;
   if (!r.ok) { if (!v.b) { v.state = "err"; v.why = r.error; } else toast(r.error, { err: true }); }
   else Object.assign(v, { a: r.a, b: r.b, state: r.state, why: r.why, fix: r.fix });
-  outRow(id); outFoot();
+  if (id === O.cur) { outNew(); outAiShow(); }
+  outThumb(id); outFoot();
 }
-async function outAll() {                     // 위에서부터 하나씩 (먼저 된 것부터 보이게). 진하기를 또 움직이면 앞 차례는 그만
-  const O = S.outfit, n = ++O.n;
-  for (const c of O.clips) { if (S.outfit !== O || O.step !== 2 || O.n !== n) return; await outStill(c.id); }
+async function outTiles(id) {
+  const O = S.outfit, v = outOf(id), pos = v.pos, r = await api.outfit_four(id, pos);
+  if (S.outfit !== O || O.step !== 2 || O.rows[id] !== v || v.pos !== pos || !r.ok) return;
+  v.four = r.four; v.stale = false; if (id === O.cur) outFour();
 }
-function outRowClick(e) {
-  const O = S.outfit, row = e.target.closest(".ofrow"); if (!row) return;
-  const id = row.dataset.cid, v = outOf(id), p = e.target.closest("[data-ofp]");
-  if (p) { v.pos = +p.dataset.ofp; v.a = v.b = ""; return outStill(id); }
-  if (e.target.closest("[data-ofu]")) return outStill(id, x => api.outfit_fix(id, x.pos, "undo", 0, 0));
-  const el = e.target.closest(".ofi"); if (!el || !v.b || v.busy) return;
-  if (!O.tool) return status("잘못된 곳이 있으면 위의 '여기는 빼기'나 '여기도 넣기'를 먼저 누르세요");
-  const q = outXY(e, el); if (!q) return;
-  return outStill(id, x => api.outfit_fix(id, x.pos, O.tool, q[0], q[1]));
+async function outNow(only) {                 // 보고 있는 클립 → 네 칸 → 나머지 클립. 그사이 또 바꾸면 앞 차례는 그만
+  const O = S.outfit, n = ++O.n, id = O.cur, v = outOf(id), go = () => S.outfit === O && O.step === 2 && O.n === n;
+  await outStill(id);
+  if (go() && (!v.four || v.stale) && v.b) await outTiles(id);
+  if (only === true) return;
+  for (const c of O.clips) { if (!go()) return; if (c.id !== id) await outStill(c.id); }
+}
+const outAll = () => outNow();
+function outWhere(e) {
+  const O = S.outfit, id = O.cur, v = outOf(id), p = e.target.closest("[data-ofp]"), t = e.target.closest("[data-oft]");
+  if (p) { Object.assign(v, { pos: +p.dataset.ofp, a: "", b: "", four: null, pick: null, check: null }); outShow(); return outStill(id).then(() => outTiles(id)); }
+  if (e.target.closest("[data-ofpeek]")) { O.peek = !O.peek; O.tool = ""; return outNew(); }
+  if (e.target.closest("[data-ofu]")) return outFix(id, "undo", 0, 0);
+  if (t) {
+    O.tool = O.tool === t.dataset.oft ? "" : t.dataset.oft; O.peek = false; outNew();
+    status(O.tool === "skip" ? "새 색 화면에서 잘못 칠해진 자리를 클릭하세요" : O.tool === "add" ? "새 색 화면에서 색이 안 바뀐 옷을 클릭하세요" : "");
+  }
+}
+function outNewClick(e) {
+  const O = S.outfit, v = outOf(O.cur), el = e.target.closest(".ofi"); if (!el || !v.b || v.busy || O.peek) return;
+  if (!O.tool) return status("잘못된 곳이 있으면 아래의 '여기는 빼기'나 '여기도 넣기'를 먼저 누르세요");
+  const q = outXY(e, el); if (q) outFix(O.cur, O.tool, q[0], q[1]);
+}
+async function outFix(id, tool, x, y) {
+  await outStill(id, v => api.outfit_fix(id, v.pos, tool, x, y));
+  if (S.outfit) await outTiles(id);
+}
+
+// ── AI 추천 · AI 검사 (누를 때만 보낸다. 받아들이기 전에는 아무것도 바뀌지 않는다) ──
+async function outAi(kind) {
+  const O = S.outfit, id = O.cur, v = outOf(id), pos = v.pos; if (v.ask || !v.b) return;
+  v.ask = kind; outAiShow();
+  const r = await (kind === "pick" ? api.outfit_ai_pick(id, pos) : api.outfit_ai_check(id, pos));
+  if (S.outfit !== O) return;
+  v.ask = "";
+  if (!r.ok) toast(r.error, { err: true });
+  else if (v.pos === pos) { if (kind === "pick") v.pick = r; else v.check = { ...r, items: r.items.map(x => ({ ...x, done: "" })) }; }
+  if (id === O.cur) { outAiShow(); outFour(); }
+}
+function outAiShow() {
+  const O = S.outfit, v = outOf(O.cur), ai = O.ai || {}, el = $("ofAiOut"); if (!el) return;
+  for (const [b, k, n] of [["ofAiPick", "pick", "AI 추천"], ["ofAiCheck", "check", "AI 검사"]]) {
+    $(b).disabled = !ai.on || !!v.ask || !v.b || v.state === "none"; $(b).textContent = v.ask === k ? "묻는 중…" : n; $(b).title = ai.on ? "" : ai.why || "";
+  }
+  const p = v.pick, c = v.check, skip = r => (r.skip || []).map(t => `<div class="dim">${esc(t)}</div>`).join("");
+  el.innerHTML = (p ? `<div class="note">${p.picks.map(x => `<div><b>${esc(x.who)} 추천: ${Math.round(x.keep * 100)}%</b> — ${esc(x.why)}${x.tips.length ? ` <span class="dim">(함께: ${esc(x.tips.join(", "))})</span>` : ""}</div>`).join("")}${skip(p)}</div>` : "")
+    + (c ? (c.items.length ? `<div class="ofcards">${c.items.map((x, i) => `<div class="ofcard ${x.done}"><div class="p"><div><img src="${x.a}"><s>지금</s></div><div><img src="${x.b}"><s>고친 모습</s></div></div>
+      <div class="t"><b>${x.tool === "skip" ? "색이 잘못 묻은 곳" : "색이 안 바뀐 옷"}</b><span>${esc(x.where)} · ${esc(x.who)}</span></div>
+      <div class="b">${x.done ? `<span class="dim">${x.done === "yes" ? "✓ 고쳤습니다" : "그대로 두었습니다"}</span>` : `<button class="small primary" data-ofyes="${i}">받아들이기</button><button class="small" data-ofno="${i}">그대로 두기</button>`}</div></div>`).join("")}</div>`
+      : `<div class="note">${c.raw ? "AI가 짚은 곳을 확인해 보니 고칠 것이 없었습니다." : "잘못 칠해진 곳을 찾지 못했습니다."} 이 장면만 본 결과입니다.</div>`) + skip(c) : "");
+}
+function outAiClick(e) {
+  const O = S.outfit, v = outOf(O.cur), y = e.target.closest("[data-ofyes]"), n = e.target.closest("[data-ofno]"); if (!v.check || v.busy) return;
+  if (n) { v.check.items[+n.dataset.ofno].done = "no"; return outAiShow(); }
+  if (y) { const x = v.check.items[+y.dataset.ofyes]; x.done = "yes"; outAiShow(); outFix(O.cur, x.tool, x.x, x.y); }
 }
 function outFoot() {
   const O = S.outfit; if (!O || O.step !== 2) return;
@@ -3354,7 +3466,7 @@ function outFoot() {
 async function outApply() {
   const O = S.outfit, skip = O.clips.filter(c => !["ok", "check"].includes((O.rows[c.id] || {}).state)).map(c => c.id);
   outBtns([["적용하는 중…", () => {}, "primary", true]]);
-  const r = await api.outfit_apply(O.mult, skip);
+  const r = await api.outfit_apply(skip);
   if (!r.ok) { outFoot(); return toast(r.error, { err: true }); }
   closeOutfit(); apply(r);
   status(`옷 색 맞추기를 시작했습니다 — 끝난 클립부터 새 색으로 바뀝니다`);
@@ -3376,17 +3488,19 @@ function outfitTick() {                       // 만드는 클립이 바뀌면 �
 }
 function outfitHtml(c) {
   const x = outfitFx(c); if (!x) return "";
-  const p = x.p, m = Math.round((p.mult || 1) * 100), st = (S.v.outfits || {})[c.id];
+  const p = x.p, st = (S.v.outfits || {})[c.id];
   const n = (p.adds || []).length + (p.skips || []).length;
   return `<h4>옷 색만 맞추기</h4><div class="prop"><span class="k">기준</span><span class="v">${esc(p.ref || "")}</span>
     <span class="k">색</span><span class="v ofbar"><em style="background:${rgbCss(p.src)}"></em>→<em style="background:${rgbCss(p.dst)}"></em></span>
-    <span class="k">진하기</span><span class="v"><input type="range" min="50" max="150" step="5" value="${m}" data-ofmult="${c.id}" style="width:120px"> <span id="ofmv">${m}%</span></span>
+    ${OUT_BARS.filter(b => p.v || b[0] === "mult").map(([k, name, , , max, tip]) => { const m = outNum(k, p[k] ?? 1);
+      return `<span class="k" title="${tip}">${name}</span><span class="v"><input type="range" min="0" max="${max}" step="1" value="${m}" data-ofset="${k}" data-cid="${c.id}" style="width:112px"> <output>${outSay(k, m)}</output></span>`; }).join("")}
     ${n ? `<span class="k">고친 곳</span><span class="v">${n}군데</span>` : ""}</div>
+    ${p.v ? "" : `<div class="note">예전 판에서 맞춘 클립입니다. 밝기와 원본 색 남기기는 '미리보기에서 다시 고치기'에서 새 방식으로 맞추면 나옵니다.</div>`}
     ${st === "done" ? "" : `<div class="note">${st === "fail" ? "화면을 만들지 못했습니다. 다시 고쳐 적용해 보세요." : "뒤에서 만드는 중입니다. 끝나면 새 색으로 바뀝니다."}</div>`}
     <div class="btnCol"><button data-ofedit="${c.id}">미리보기에서 다시 고치기</button><button data-ofdel="${c.id}">옷 색 맞춤 지우기</button></div>`;
 }
-document.addEventListener("input", e => { const el = e.target.closest("[data-ofmult]"); if (el) $("ofmv").textContent = el.value + "%"; });
-document.addEventListener("change", e => { const el = e.target.closest("[data-ofmult]"); if (el) api.outfit_set(el.dataset.ofmult, el.value / 100).then(apply); });
+document.addEventListener("input", e => { const el = e.target.closest("[data-ofset]"); if (el) el.parentNode.querySelector("output").textContent = outSay(el.dataset.ofset, +el.value); });
+document.addEventListener("change", e => { const el = e.target.closest("[data-ofset]"); if (el) api.outfit_set(el.dataset.cid, { [el.dataset.ofset]: outVal(el.dataset.ofset, +el.value) }).then(apply); });
 document.addEventListener("click", e => {
   const a = e.target.closest("[data-ofedit]"), d = e.target.closest("[data-ofdel]");
   if (a) openOutfit([a.dataset.ofedit]);
