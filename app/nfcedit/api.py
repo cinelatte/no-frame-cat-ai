@@ -295,6 +295,11 @@ class Api:
         self._log.info("AI 기능 설정 %s: %s", fid, s)
         return {"feats": self._feats()}
 
+    def ai_why(self):
+        """지금 고른 AI로 보낼 수 없는 이유 (보낼 수 있으면 None)."""
+        why = [self.ai(pv).ready() for pv in (["claude", "openai"] if self.ai_use() == "both" else [self.ai_use()])]
+        return None if None in why else why[0]
+
     def ai_ask(self, task, text, images=(), max_tokens=800, system=None, ctx=None, parts=None, schema=None, feature=None):
         """기능들이 부르는 한 곳 (net 작업 안에서). → 받은 답 목록. 못 보내면 aiapi.AIError. feature: 기능별 모델로."""
         from . import aiapi

@@ -94,7 +94,7 @@ def describe(rec):
         return "AI 검사: 문제 없음" + (f" ({rec['first']} → {n}번 다시 고침)" if rec.get("first") else "")
     if st == "bad":
         return f"AI 검사: 남은 문제 — {names(rec['issues'])}" + (f" ({where})" if where else "") + \
-            (f" · {n}번 다시 고쳤지만 남음" if n else "")
+            (f" · 더 고치지 못함: {rec['why']}" if rec.get("why") else f" · {n}번 다시 고쳤지만 남음" if n else "")
     if st == "check":
         who = " · ".join(f"{aiapi.PROVIDERS[w]['name']}: {', '.join(ac.SEAM_CODES[c] for c in cs) or '문제 없음'}"
                          for w, cs in (rec.get("by") or {}).items())
@@ -261,7 +261,9 @@ class SeamEye:
         if not self.want:
             return
         if not self.on():
-            self.drop()
+            for pair, w in list(self.want.items()):
+                if not w["busy"] and w["back"] is None and not self._busy(pair):
+                    self._no_more(pair, w, self.api.ai_why() or "AI 검사를 껐습니다")
             return
         for pair, w in list(self.want.items()):
             if w["busy"] or w["todo"] or w["back"] is not None or self._busy(pair):
@@ -276,6 +278,22 @@ class SeamEye:
                 self.drop(pair)
             elif plan:
                 self._ask(pair, w, got[6], plan)
+
+    def _no_more(self, pair, w, why):
+        """도중에 AI를 쓸 수 없게 됨 (한도·끔): 확인하지 못한 다시 고치기는 남기지 않고, 확인한 것 중 가장 나은 결과로."""
+        with self.api._lock:
+            got = self._now(pair)
+        if not got or (w["key"] and w["key"] != got[6] and not w.get("moving")):
+            self.drop(pair)
+            return
+        w["todo"], none = None, {"state": "none", "issues": [], "why": why}
+        if w["log"]:
+            if w.get("moving"):
+                w.update(moving=False, key=got[6])
+                w["log"].append({"key": got[6], "rec": none, "bad": 1e9, "m": self._method(pair)})
+            self._settle(pair, w, why=why)
+        else:
+            self._finish(pair, w, none, save=False)
 
     def _ask(self, pair, w, key, plan):
         w.update(busy=True, key=key, moving=False)

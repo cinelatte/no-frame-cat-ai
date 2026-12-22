@@ -4,7 +4,7 @@
 fix:   첫 자리를 '겹쳐 보임'이라고 답함 → 다른 방법으로 다시 고침 → 문제 없음, 둘째 자리는 문제 없음
 worse: 첫 자리는 늘 문제라고 답하고 갈수록 심하다고 함 → 2번 다시 고친 뒤 처음 결과로 되돌림
 undo:  다시 고치는 중에 되돌리기 → 손을 떼고 처리도 풀림
-limit: 두 번째 요청부터 한도 → 처리 결과는 그대로, 다음 자리도 정상
+limit: 첫 답을 받은 뒤 한도에 닿음 → 확인하지 못한 다시 고치기는 남기지 않고 처음 결과로, 이유를 적음
 shot:  다른 숏 + 선명도 맞춤, 문제라고 답해도 방법은 그대로
 """
 import base64, json, logging, os, sys, tempfile, threading, time
@@ -43,7 +43,7 @@ def post(body, key, timeout):
     if MODE == "worse": ans = iss("double", 2 if n == 0 else 3)
     if MODE == "shot": ans = iss("double")
     if MODE == "limit" and n == 0: ans = iss("double")
-    if MODE == "limit" and n >= 1: api.ai("claude")._s["limit"] = 0.0
+    if MODE == "limit": api.ai("claude")._s["limit"] = 0.0          # 첫 답을 받은 뒤 한도에 닿음
     return {"content": [{"type": "text", "text": json.dumps(ans)}], "usage": {"input_tokens": 9500, "output_tokens": 300}, "stop_reason": "end_turn"}
 
 
