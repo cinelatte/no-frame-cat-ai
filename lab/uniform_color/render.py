@@ -1,8 +1,8 @@
 from olive import *
 from multiprocessing import Pool
-OUT="/home/claude/군복 올리브 보정"; os.makedirs(OUT,exist_ok=True)
+OUT="/home/claude/군복 카키 보정"; os.makedirs(OUT,exist_ok=True)
 def f(nn):
-    c=Clip(nn); c.brims(); src=path(nn); o=f"{OUT}/{os.path.basename(src)[3:-4]}_olive.mp4"; pf="yuv420p10le" if c.t else "yuv420p"
+    c=Clip(nn); c.brims(); src=path(nn); o=f"{OUT}/{os.path.basename(src)[3:-4]}_khaki.mp4"; pf="yuv420p10le" if c.t else "yuv420p"
     enc=["-c:v","libx265","-preset","medium","-crf","14","-x265-params","log-level=error:colorprim=bt709:transfer=bt709:colormatrix=bt709","-tag:v","hvc1","-color_primaries","bt709","-color_trc","bt709","-colorspace","bt709","-color_range","tv"] if c.t else ["-c:v","libx264","-preset","slow","-crf","13"]
     p=subprocess.Popen([FF,"-v","error","-y","-f","rawvideo","-pix_fmt",pf,*(["-color_range","tv","-colorspace","bt709","-color_primaries","bt709","-color_trc","bt709"] if c.t else []),"-s",f"{W}x{H}","-r","24" if c.t else "30","-i","-","-i",src,"-map","0:v","-map","1:a?","-c:a","copy",*enc,"-pix_fmt",pf,"-movflags","+faststart",o],stdin=subprocess.PIPE)
     n=0; A=[]

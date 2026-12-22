@@ -99,7 +99,7 @@ def stats(nn):
         lab,hue,rat,l=feats(rgb,1.0); q=(hue>42)&(hue<85)&(rat>.3)&(l>8); n=int(q.sum())
         rows.append((np.median(hue[q]),np.median(rat[q]),np.median(l[q]),n) if n>150 else (np.nan,)*3+(n,))
     return np.array(rows,np.float64)
-TH,TR=79.0,.21                 # 목표: 7-3 군복 (색상각, 진하기 비)
+TH,TR=77.0,.42                 # 목표: 사용자가 보낸 장면 1 화면의 군복 (누런 카키) — 처음엔 7-3(79, .21)로 했다가 색을 너무 뺐음
 class Clip:
     def __init__(s,nn):
         s.nn,s.t=nn,ten(nn); st=np.load(f"/tmp/ol/st{nn}.npy"); s.N=len(st); ok=np.isfinite(st[:,0])
@@ -138,7 +138,7 @@ class Clip:
         rgb=to_rgb(y,u,v,s.t)
         if s.nn=="24":                       # 고정 화면에서 아주 작은 인물이 안개로 사라짐: 인물이 없는 배경과의 차이로 (안개에 묻힌 만큼만) 바꾼다
             if not hasattr(s,"bg"): s.bg=np.median([cv2.cvtColor(to_rgb(*f,True),cv2.COLOR_RGB2LAB) for f in frames("24",62,15)],0).astype(np.float32)
-            lab=cv2.cvtColor(rgb,cv2.COLOR_RGB2LAB); B=np.float32([6.7,10.7]); O=np.float32([.9,5.4]); d=cv2.GaussianBlur(lab[...,1:]-s.bg[...,1:],(0,0),1.0); D=B-s.bg[...,1:]; n=np.linalg.norm(D,axis=2)
+            lab=cv2.cvtColor(rgb,cv2.COLOR_RGB2LAB); B=np.float32([6.7,10.7]); O=np.float32([2.2,9.5]); d=cv2.GaussianBlur(lab[...,1:]-s.bg[...,1:],(0,0),1.0); D=B-s.bg[...,1:]; n=np.linalg.norm(D,axis=2)
             al=(d*D).sum(2)/(n*n+1e-3); cs=(d*D).sum(2)/(np.linalg.norm(d,axis=2)*n+1e-3); w=np.clip(al,0,1.3)*ss(al,.06,.16)*ss(cs,.6,.8)
             box=np.zeros((H,W),np.float32); box[500:760,880:1240]=1; w=(w*cv2.GaussianBlur(box,(0,0),8)).astype(np.float32); z=None; o=lab.copy(); o[...,1:]+=w[...,None]*(O-B)
             return s.out(i,y,u,v,lab,o,w,z,rgb)

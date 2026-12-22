@@ -1,7 +1,7 @@
 from olive import *
 from multiprocessing import Pool
 import glob
-O="/home/claude/군복 올리브 보정/"
+O="/home/claude/군복 카키 보정/"
 def rd(p,t):
     pf="yuv420p10le" if t else "yuv420p"; dt=np.uint16 if t else np.uint8; sz=W*H*3//2; q=subprocess.Popen([FF,"-v","quiet","-i",p,"-fps_mode","passthrough","-pix_fmt",pf,"-f","rawvideo","-"],stdout=subprocess.PIPE)
     while True:
@@ -9,7 +9,7 @@ def rd(p,t):
         if len(b)<sz: return
         a=np.frombuffer(b,dt); yield a[:W*H].reshape(H,W),a[W*H:W*H*5//4].reshape(H//2,W//2),a[W*H*5//4:].reshape(H//2,W//2)
 def f(nn):
-    c=Clip(nn); t=c.t; out=O+os.path.basename(path(nn))[3:-4]+"_olive.mp4"; w=np.load(f"w{nn}.npy").astype(np.float32)/255; R=[]; pa=None
+    c=Clip(nn); t=c.t; out=O+os.path.basename(path(nn))[3:-4]+"_khaki.mp4"; w=np.load(f"w{nn}.npy").astype(np.float32)/255; R=[]; pa=None
     for i,((y,u,v),(Y,U,V)) in enumerate(zip(frames(nn),rd(out,t))):
         k=4. if t else 1.; bg=cv2.resize(cv2.dilate(w[i],np.ones((5,5))),(W//2,H//2))<.01
         e=max(np.abs(U.astype(float)-u)[bg].mean(),np.abs(V.astype(float)-v)[bg].mean(),np.abs(Y.astype(float)-y)[::2,::2][bg].mean())/k
