@@ -1612,11 +1612,12 @@ class AIBaseTest(unittest.TestCase):
 
     KEY = "sk-ant-test-0123456789abcdefSECRET"
 
-    def make(self, post, limit=1.0, on=True, pv="claude", d=None):
+    def make(self, post, limit=1.0, on=True, pv="claude", d=None, get_list=None, on_stat=None):
         from nfcedit import aiapi
         d = d or tempfile.mkdtemp()
         self.cred, self.log = self.FakeCred(), self.Log()
-        c = aiapi.AI(pv, d, {}, lambda: None, lambda: d, self.log, keys=aiapi.KeyStore(self.cred), post=post)
+        c = aiapi.AI(pv, d, {}, lambda: None, lambda: d, self.log, keys=aiapi.KeyStore(self.cred), post=post,
+                     get_list=get_list, on_stat=on_stat)
         c.set(notice=True, limit=limit)
         c.set(on=on)
         c.keys.set(self.KEY, remember=True)
@@ -1704,7 +1705,7 @@ class AIBaseTest(unittest.TestCase):
         self.assertTrue(b["input"][0]["content"][0]["image_url"].startswith("data:image/jpeg;base64,"))
         self.assertEqual(b["input"][0]["content"][-1], {"type": "input_text", "text": "look"})
         self.assertEqual(b["instructions"], "sys")
-        self.assertGreaterEqual(b["max_output_tokens"], 1000)            # 생각하는 토큰 몫
+        self.assertGreaterEqual(b["max_output_tokens"], 2000)            # 생각하는 토큰 몫
         self.assertEqual((r["who"], r["text"]), ("openai", "{\"a\": 1}"))
         self.assertAlmostEqual(r["usd"], (800 * 2.0 + 300 * 10.0) / 1e6)
 
@@ -1793,6 +1794,96 @@ class AIBaseTest(unittest.TestCase):
                 with open(os.path.join(root, f), "rb") as fh:
                     self.assertNotIn(self.KEY.encode(), fh.read())
 
+    def test_models_list_and_migration(self):
+        """중간본 41: 새 모델은 목록에서 더해지고, 옛 모델은 줄줄이 붙지 않고, 가격 모르는 모델은 비싸게 셈."""
+        from nfcedit import aiapi
+        raw = {"data": [{"id": "claude-opus-6", "display_name": "Claude Opus 6", "lifecycle": "active"},
+                        {"id": "claude-sonnet-5-6", "display_name": "Claude Sonnet 5.6", "lifecycle": "active"},
+                        {"id": "claude-sonnet-5-5", "display_name": "Claude Sonnet 5.5", "lifecycle": "deprecated"},
+                        {"id": "claude-opus-4-1", "display_name": "Claude Opus 4.1", "lifecycle": "active"},
+                        {"id": "claude-opus-4-5-20251101", "display_name": "x"}, {"id": "claude-haiku-9", "lifecycle": "retired"}]}
+        c, d = self.make(lambda b, k, t: self.ok(), get_list=lambda k: raw)
+        self.assertEqual({m["id"] for m in c.models()}, set(aiapi.PROVIDERS["claude"]["models"]))     # 받기 전에는 가격표대로
+        for m in ("claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"):
+            c.set(model=m)
+        self.assertEqual(c.check(), ["Opus 6"])
+        ms = {m["id"]: m for m in c.models()}
+        self.assertTrue("claude-opus-6" in ms and not ms["claude-opus-6"]["known"])
+        self.assertNotIn("claude-opus-4-1", ms)
+        self.assertTrue(ms["claude-sonnet-5-5"]["end"] and ms["claude-fable-5-2"]["gone"])
+        self.assertEqual(aiapi.price("claude", "claude-opus-6", 1_000_000, 0), 8.0)
+        c.set(model="claude-opus-6")
+        self.assertEqual(c.view()["stat"]["state"], "ok")
+        c2 = aiapi.AI("claude", d, {"model": "opus"}, lambda: None, lambda: d, self.Log(), keys=aiapi.KeyStore(self.FakeCred()))
+        self.assertEqual(c2._s["model"], "claude-opus-5-5")                                            # 옛 짧은 이름
+        self.assertIn("claude-opus-6", {m["id"] for m in c2.models()})                                  # 받은 목록은 남는다
+        g = aiapi.merge_models("openai", aiapi.read_list("openai", {"data": [{"id": "gpt-7-sol"}, {"id": "gpt-6-sol"},
+                                                                              {"id": "gpt-6.2-sol-2026-11-01"}, {"id": "whisper-1"}]}))
+        self.assertEqual([m["name"] for m in g if not m["known"]], ["GPT-7 Sol"])
+
+    def test_stat_and_limit(self):
+        """켜짐 표시와 한도: 보내는 중 → 켜짐, 80% 알림은 한 번, 다 차면 멈추고 올리면 바로 이어진다."""
+        import urllib.error
+        from nfcedit import aiapi
+        seen = []
+        c, _ = self.make(lambda b, k, t: self.ok(tin=100_000, tout=0), limit=1.0, get_list=lambda k: {"data": []},
+                         on_stat=lambda pv: seen.append(c_[0].stat()["state"]) if c_ else None)
+        c_ = [c]
+        self.assertEqual(c.stat()["state"], "wait")
+        c.send("t", "a", use_cache=False)
+        self.assertIn("send", seen)
+        self.assertEqual(c.stat()["state"], "ok")
+        self.assertFalse(c.near_limit())
+        for _i in range(3):
+            c.send("t", "a", use_cache=False)
+        self.assertTrue(c.near_limit())
+        self.assertFalse(c.near_limit())                                   # 한 달에 한 번만
+        c.send("t", "a", use_cache=False)
+        self.assertEqual(c.stat()["state"], "limit")
+        with self.assertRaises(aiapi.AILimit):
+            c.send("t", "a", use_cache=False)
+        c.set(limit=50)                                                    # 올리면 바로 이어진다
+        self.assertEqual(c.stat()["state"], "ok")
+        c.send("t", "a", use_cache=False)
+
+        def bad(k):
+            raise urllib.error.HTTPError("u", 401, "x", {}, None)
+        c._get_list = bad
+        with self.assertRaises(aiapi.AIError):
+            c.check()
+        self.assertEqual(c.stat()["state"], "bad")
+        c.set(on=False)
+        self.assertEqual(c.stat()["state"], "off")
+
+    def test_schema_and_plain_fallback(self):
+        """정해진 답 형식을 붙이고, 그것을 받지 않는 모델이면 글로만 다시 묻는다 (다음부터는 처음부터)."""
+        import io
+        import urllib.error
+        from nfcedit import aicheck as ac
+        bodies = []
+
+        def post(b, k, t):
+            bodies.append(json.loads(json.dumps(b)))
+            if "output_config" in b:
+                raise urllib.error.HTTPError("u", 400, "x", {}, io.BytesIO(b'{"error":{"type":"invalid_request_error","message":"no"}}'))
+            return self.ok("{}")
+        c, _ = self.make(post)
+        c.send("t", "a", schema=ac.KIND_SCHEMA, use_cache=False)
+        self.assertEqual(bodies[0]["output_config"]["format"]["type"], "json_schema")
+        self.assertNotIn("output_config", bodies[1])
+        c.send("t", "b", schema=ac.KIND_SCHEMA, use_cache=False)
+        self.assertEqual(len(bodies), 3)
+
+        def walk(x):                                                       # 두 회사 모두 받는 모양: 모든 칸 필수·다른 칸 없음
+            if isinstance(x, dict):
+                if x.get("type") == "object":
+                    self.assertEqual(sorted(x["required"]), sorted(x["properties"]))
+                    self.assertIs(x["additionalProperties"], False)
+                for v in x.values():
+                    walk(v)
+        for sc in (ac.SEAM_SCHEMA, ac.GEN_SCHEMA, ac.KIND_SCHEMA, ac.CONFIRM_SCHEMA):
+            walk(sc)
+
 
 class AIEvalTest(unittest.TestCase):
     """중간본 40: AI 검사 공통 부품과 정확도 시험 — 답 읽기·판정·두 AI·보고서(장면·키·경로 없음)."""
@@ -1806,11 +1897,17 @@ class AIEvalTest(unittest.TestCase):
                                     ("s_ok", "seam", {"bad": False, "codes": []}, "shot"),
                                     ("g_ok", "gen", {"defects": [], "tag": "clear"}, None),
                                     ("g_un", "gen", {"defects": [], "tag": "unsure"}, None),
+                                    ("g_pop", "gen", {"defects": [], "tag": "clear"}, None),
+                                    ("g_bad", "gen", {"defects": ["ghost"], "tag": "clear"}, None),
                                     ("k_c", "kind", {"kind": "cont", "amb": False}, None),
                                     ("k_amb", "kind", {"kind": "cont", "amb": True}, None)):
             os.makedirs(os.path.join(d, "cases", cid))
             cv2.imwrite(os.path.join(d, "cases", cid, "01.jpg"), np.full((64, 96, 3), 90, np.uint8))
-            c = {"id": cid, "group": g, "truth": truth, "note": cid, "layout": [{"text": "t=+0"}, {"img": "01.jpg", "w": 96, "h": 64}]}
+            c = {"id": cid, "group": g, "truth": truth, "note": cid, "layout": [{"text": "s=1.0" if g == "gen" else "t=+0"}, {"img": "01.jpg", "w": 96, "h": 64}]}
+            if g == "gen":
+                shade = {"g_pop": 40, "g_bad": 200}.get(cid, 90)          # 가짜 AI가 사례를 알아보게 밝기를 다르게
+                cv2.imwrite(os.path.join(d, "cases", cid, "01.jpg"), np.full((64, 96, 3), shade, np.uint8))
+                c["dense"] = [{"s": round(i * 0.2, 1), "img": "01.jpg", "w": 96, "h": 64} for i in range(7)]
             if kind:
                 c["kind"] = kind
             cases.append(c)
@@ -1826,7 +1923,18 @@ class AIEvalTest(unittest.TestCase):
             return '{"issues": [{"code": "double", "t": [0, 1], "where": "안개", "severity": 3, "sure": 0.9}], "note": "겹침"}'
         if "This join is a SHOT CHANGE" in s:
             return '앞 설명 {"issues": [{"code": "nope", "severity": 2}, {"code": "sharp", "t": [1], "severity": 1, "sure": 0.4}]}'
+        if "Suspected defect" in s:                                        # 촘촘히 다시 봄: 등장은 자연스럽고, 반투명은 진짜
+            return '{"what": "걸어 들어옴", "real": %s, "severity": 2, "sure": 0.9}' % ("false" if "Suspected defect: pop" in s else "true")
         if "defects" in s:
+            import base64
+            import cv2
+            import numpy as np
+            im = next(x for x in body.get("messages", body.get("input"))[0]["content"] if "image" in x["type"])
+            b = im["source"]["data"] if "source" in im else im["image_url"].split(",")[1]
+            v = cv2.imdecode(np.frombuffer(base64.b64decode(b), np.uint8), 1).mean()
+            code = "pop" if v < 60 else "ghost" if v > 180 else None
+            if code:
+                return '{"defects": [{"code": "%s", "s": [1.0], "where": "가운데", "severity": 2, "sure": 0.5}], "note": ""}' % code
             return '{"defects": [], "note": "깨끗"}'
         return '{"kind": "shot", "sure": 0.7, "why": "다른 각도"}'
 
@@ -1853,17 +1961,19 @@ class AIEvalTest(unittest.TestCase):
         self.assertEqual(r["issues"], [{"code": "warp", "t": [0, 1], "where": "", "severity": 3, "sure": 1.0}])
         bad = {"group": "seam", "truth": {"bad": True, "codes": ["double"]}}
         ok = {"group": "seam", "truth": {"bad": False, "codes": []}}
-        j = aieval.judge
+        shp = {"group": "seam", "truth": {"bad": True, "codes": ["sharp"]}}
+
+        def j(c, t, over=False):
+            return aieval.judge(c, None if t is None else ac.read_seam(t), over)
         self.assertEqual(j(bad, '{"issues": [{"code": "double", "severity": 2}]}')["verdict"], "right")
-        self.assertEqual(j(bad, '{"issues": [{"code": "sharp", "severity": 2}]}')["verdict"], "code")
+        self.assertEqual(j(bad, '{"issues": [{"code": "warp", "severity": 2}]}')["verdict"], "code")
         self.assertEqual(j(bad, '{"issues": [{"code": "double", "severity": 1}]}')["verdict"], "miss")
-        v = j(ok, '{"issues": [{"code": "sharp", "severity": 1}]}')
-        self.assertEqual((v["verdict"], v["verdict1"]), ("right", "false"))
-        self.assertEqual(j(ok, "읽을 수 없는 답")["verdict"], "unread")
-        k = j({"group": "kind", "truth": {"kind": "cont", "amb": True}}, '{"kind": "shot"}')
+        self.assertEqual(j(ok, '{"issues": [{"code": "sharp", "severity": 3}]}')["verdict"], "right")   # 과선명은 AI 답을 쓰지 않음
+        self.assertEqual(j(shp, '{"issues": []}', True)["verdict"], "right")                             # NFC가 잰 값으로
+        self.assertEqual(j(ok, '{"issues": []}', True)["verdict"], "false")
+        self.assertEqual(j(ok, None)["verdict"], "unread")
+        k = aieval.judge({"group": "kind", "truth": {"kind": "cont", "amb": True}}, ac.read_kind('{"kind": "shot"}'))
         self.assertEqual((k["verdict"], k["scored"]), ("wrong", False))
-        g = j({"group": "gen", "truth": {"defects": ["pop"], "tag": "clear"}}, '{"defects": [{"code": "pop", "severity": 2}]}')
-        self.assertEqual(g["verdict"], "right")
         with self.assertRaises(Exception):
             ac.read_kind('{"kind": "maybe"}')
 
@@ -1887,6 +1997,24 @@ class AIEvalTest(unittest.TestCase):
         self.assertEqual(len(t), 8)
         self.assertTrue(max(t) <= 9.75 and min(t) > 0)
 
+    def test_over_sharp_and_confirm_times(self):
+        import cv2
+        import numpy as np
+        from nfcedit import aicheck as ac
+        rng = np.random.default_rng(4)
+        a = cv2.GaussianBlur(np.clip(rng.normal(110, 60, (540, 960, 3)), 0, 255).astype(np.uint8), (0, 0), 1.6)
+        soft = cv2.GaussianBlur(a, (0, 0), 1.5)
+        hard = cv2.addWeighted(a, 3.0, cv2.GaussianBlur(a, (0, 0), 1.2), -2.0, 0)
+        self.assertTrue(ac.over_sharp([hard], a, soft)[0])
+        self.assertFalse(ac.over_sharp([a], a, soft)[0])                    # 흐린 뒤 컷을 앞 컷만큼 맞춘 것은 괜찮다
+        self.assertEqual(ac.over_sharp([], a, soft), (False, 0.0))
+        t = ac.confirm_times([3.0, 3.8], 10)
+        self.assertEqual(len(t), ac.CONFIRM_N)
+        self.assertTrue(t[0] <= 3.0 and t[-1] >= 3.8)
+        self.assertLessEqual(max(ac.confirm_times([4.9], 5.0)), 4.95)
+        self.assertLessEqual(ac.confirm_times([1.0, 9.0], 10)[0], 1.0)       # 구간이 길면 처음 의심된 때
+        self.assertTrue(ac.confirm_times([], 0.5))
+
     def test_seam_layout(self):
         import numpy as np
         from nfcedit import aicheck as ac
@@ -1908,18 +2036,28 @@ class AIEvalTest(unittest.TestCase):
         from nfcedit import aieval
         d = self.ev_folder()
         ev = aieval.load(d)
-        self.assertEqual(aieval.counts(ev), {"seam": 2, "gen": 2, "kind": 2})
+        self.assertEqual(aieval.counts(ev), {"seam": 2, "gen": 4, "kind": 2})
         ais = self.ais(tempfile.mkdtemp())
-        self.assertGreater(aieval.estimate(ev, ais["claude"]), 0)
-        res = aieval.run(ev, ais, "both")
-        s = res["summary"]
-        self.assertEqual((s["claude:seam"]["right"], s["claude:seam"]["scored"]), (2, 2))   # 쉬운 쪽 1단계 답은 무시
-        self.assertEqual(s["claude:seam"]["by_code"], {"double": [1, 1]})
-        self.assertEqual((s["openai:gen"]["scored"], s["openai:gen"]["right"]), (1, 1))      # unsure는 점수 밖
-        self.assertEqual((s["claude:kind"]["scored"], s["claude:kind"]["wrong"]), (1, 1))
-        self.assertEqual(s["both:seam"], {"cases": 2, "agree": 2, "agree_right": 2})
+        cl_ = ais["claude"]
+        self.assertGreater(aieval.estimate(ev, cl_, "claude-opus-5-6"), aieval.estimate(ev, cl_, "claude-sonnet-5-6"))
+        tg = [(cl_, "claude-sonnet-5-6", "Sonnet 5.6"), (cl_, "claude-opus-5-6", "Opus 5.6"), (ais["openai"], "gpt-6.2-sol", "GPT-6.2 Sol")]
+        res = aieval.run(ev, tg)
+        for w in res["whos"]:
+            s = res["summary"][w]
+            self.assertEqual((s["seam"]["right"], s["seam"]["scored"]), (2, 2))
+            self.assertEqual(s["seam"]["by_code"], {"double": [1, 1]})
+            self.assertEqual((s["gen"]["scored"], s["gen"]["right"], s["gen"]["dropped"]), (3, 3, 1))   # 등장은 다시 보고 뺌
+            self.assertEqual((s["kind"]["scored"], s["kind"]["wrong"]), (1, 1))
+        t = aieval.table(res)
+        self.assertEqual(t["head"], ["Sonnet 5.6", "Opus 5.6", "GPT-6.2 Sol"])
+        self.assertTrue(all(len(r) == 5 for r in t["rows"]))
+        m = res["money"]
+        self.assertAlmostEqual(m["claude|claude-opus-5-6"]["cost"], 2 * m["claude|claude-sonnet-5-6"]["cost"], places=3)
+        again = aieval.run(ev, tg[:1])                                       # 다시 하면 기억해 둔 답: 비용 0, 값은 그대로 보임
+        self.assertEqual(again["usd"], 0)
+        self.assertEqual(again["money"]["claude|claude-sonnet-5-6"]["cost"], m["claude|claude-sonnet-5-6"]["cost"])
         txt = aieval.report_text(res)
-        self.assertIn("맞힘 2/2", txt)
+        self.assertIn("Sonnet 5.6 | Opus 5.6", txt)
         self.assertNotIn(AIBaseTest.KEY, txt)
         self.assertNotIn(d, txt)                                            # 폴더 경로 없음
         self.assertNotIn("base64", txt)
@@ -1944,7 +2082,7 @@ class AIEvalTest(unittest.TestCase):
         d = self.ev_folder()
         ev = aieval.load(d)
         with self.assertRaises(Stop):
-            aieval.run(ev, self.ais(tempfile.mkdtemp()), "claude", ctx=Ctx())
+            aieval.run(ev, [(self.ais(tempfile.mkdtemp())["claude"], "claude-sonnet-5-6", "S")], ctx=Ctx())
         os.remove(os.path.join(d, "cases", "s_ok", "01.jpg"))
         with self.assertRaises(aieval.EvalError):
             aieval.load(d)
@@ -1970,13 +2108,15 @@ class AIEvalTest(unittest.TestCase):
         self.assertFalse(a.aieval_info()["loaded"])
         self.assertTrue(a.aieval_pick()["picked"])
         info = a.aieval_info()
-        self.assertTrue(info["loaded"] and info["est"]["claude"]["usd"] > 0)
+        self.assertTrue(info["loaded"] and info["ais"][0]["models"][0]["usd"] > 0)
         done = threading.Event()
         a._notify = lambda e: e.get("type") == "aieval" and done.set()
-        self.assertTrue(a.aieval_run()["ok"])
+        self.assertTrue(a.aieval_run([["claude", "claude-sonnet-5-6"], ["claude", "claude-opus-5-6"]])["ok"])
         self.assertTrue(done.wait(30))
         r = a.aieval_result()
         self.assertTrue(r["has"] and r["table"])
+        self.assertFalse(a.aieval_run([])["ok"])
+        self.assertTrue(Api(d).aieval_result()["has"])                      # 껐다 켜도 지난 결과가 남는다
         self.assertTrue(a.aieval_save()["saved"])
         with open(Dlg.out, encoding="utf-8") as f:
             t = f.read()

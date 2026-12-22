@@ -5,6 +5,7 @@
   프로젝트·설정·기록 파일에는 키를 절대 쓰지 않는다. 기록에는 상태 번호와 크기만 남긴다.
 - 보내는 것은 작게 줄인 정지 화면과 측정 숫자·짧은 글뿐 (영상·소리·파일 이름·경로는 보내지 않는다).
 - 'API 사용'을 끄면 그쪽으로는 아무것도 보내지 않는다. 한 달 한도에 닿으면 API 기능만 멈춘다.
+- 연결 확인은 모델 목록만 받는다 (글·장면을 보내지 않음). 새 모델은 목록에서 저절로 더해진다 (중간본 41).
 - 같은 요청(같은 장면·같은 글·같은 모델)은 결과를 기억해 다시 보내지 않는다.
 - 추가 설치 없음: 인터넷 요청은 파이썬 기본 urllib, 키 보관은 Windows advapi32를 바로 부른다.
 
@@ -17,6 +18,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -28,25 +30,38 @@ RETRY_AFTER_MAX = 20
 LIMIT_MAX = 1000.0
 IMG_EDGE = 1024              # 보내는 정지 화면의 긴 변 (px) — 작게 줄여 비용을 낮춘다
 
-# 모델: 짧은 이름 → (API 이름, 입력 $/백만 토큰, 출력 $/백만 토큰, 화면에 보일 이름)
-# 가격·이름은 2026-12 공식 가격표 (platform.claude.com · developers.openai.com)
+# 모델: API 이름 → (입력 $/백만 토큰, 출력 $/백만 토큰, 화면에 보일 이름)
+# 가격·이름은 2026-12-22 공식 가격표 (platform.claude.com · developers.openai.com).
+# 새 모델은 목록 받기(fetch_models)로 저절로 더해지고, 가격은 여기 넣기 전까지 가장 비싼 값으로 셈한다.
 PROVIDERS = {
     "claude": {
         "name": "Claude", "url": "https://api.anthropic.com/v1/messages", "cred": "NoFrameCat/ClaudeAPI",
-        "usage": "claude_usage.json", "default": "sonnet", "patch": 28, "where": "Anthropic",
-        "models": {"haiku": ("claude-haiku-5-5", 0.10, 0.50, "Haiku 5.5 (가장 쌈)"),
-                   "sonnet": ("claude-sonnet-5-5", 2.0, 10.0, "Sonnet 5.5 (기본)"),
-                   "opus": ("claude-opus-5-5", 4.0, 20.0, "Opus 5.5 (가장 정확·비쌈)")},
+        "list": "https://api.anthropic.com/v1/models?limit=100",
+        "usage": "claude_usage.json", "default": "claude-sonnet-5-5", "patch": 28, "where": "Anthropic",
+        "models": {"claude-fable-5-2": (8.0, 40.0, "Fable 5.2"),
+                   "claude-opus-5-6": (4.0, 20.0, "Opus 5.6"),
+                   "claude-sonnet-5-6": (2.0, 10.0, "Sonnet 5.6"),
+                   "claude-opus-5-5": (4.0, 20.0, "Opus 5.5"),
+                   "claude-sonnet-5-5": (2.0, 10.0, "Sonnet 5.5"),
+                   "claude-haiku-5-5": (0.10, 0.50, "Haiku 5.5")},
+        "old": {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5"},
     },
     "openai": {
         "name": "ChatGPT", "url": "https://api.openai.com/v1/responses", "cred": "NoFrameCat/OpenAIAPI",
-        "usage": "openai_usage.json", "default": "sol", "patch": 32, "where": "OpenAI",
-        "models": {"luna": ("gpt-6-luna", 0.10, 0.50, "GPT-6 Luna (가장 쌈)"),
-                   "terra": ("gpt-6.1-terra", 1.0, 5.0, "GPT-6.1 Terra"),
-                   "sol": ("gpt-6.2-sol", 2.0, 10.0, "GPT-6.2 Sol (기본)"),
-                   "astra": ("gpt-6.3-astra", 8.0, 40.0, "GPT-6.3 Astra (가장 정확·비쌈)")},
+        "list": "https://api.openai.com/v1/models",
+        "usage": "openai_usage.json", "default": "gpt-6.2-sol", "patch": 32, "where": "OpenAI",
+        "models": {"gpt-6.3-astra": (8.0, 40.0, "GPT-6.3 Astra"),
+                   "gpt-6.2-sol": (2.0, 10.0, "GPT-6.2 Sol"),
+                   "gpt-6.1-terra": (1.0, 5.0, "GPT-6.1 Terra"),
+                   "gpt-6-luna": (0.10, 0.50, "GPT-6 Luna")},
+        "old": {"luna": "gpt-6-luna", "terra": "gpt-6.1-terra", "sol": "gpt-6.2-sol", "astra": "gpt-6.3-astra"},
     },
 }
+LIST_FILE = "ai_models.json"           # 받은 모델 목록 (키·내용 없음)
+LIST_DAY = 86400                       # 하루 지나면 켤 때 다시 받는다
+WARN_AT = 0.8                          # 한도의 이만큼 쓰면 미리 알린다
+THINK_ROOM = 3000                      # 생각하는 데 쓰는 토큰도 출력 한도에 들어간다 — 답이 잘리지 않게 더 두는 몫
+THINK_USUAL = 250                      # 예상 비용에 넣는 보통의 몫
 CLAUDE_VERSION = "2026-10-21"
 HAIKU_LONG = (100_000, 0.50, 2.50)     # Haiku는 입력이 10만 토큰을 넘으면 값이 달라진다
 DEFAULTS = {"on": False, "limit": 5.0, "notice": False}
@@ -205,9 +220,17 @@ class KeyStore:
 
 
 # ── 비용 ───────────────────────────────────────────────────
+def known_price(pv, model):
+    return model in PROVIDERS[pv]["models"]
+
+
 def price(pv, model, tin, tout):
-    name, pin, pout, _n = PROVIDERS[pv]["models"][model]
-    if pv == "claude" and model == "haiku" and tin > HAIKU_LONG[0]:
+    ms = PROVIDERS[pv]["models"]
+    if model in ms:
+        pin, pout = ms[model][:2]
+    else:                                    # 가격을 모르는 새 모델: 한도를 넘지 않게 가장 비싼 값으로
+        pin, pout = max(m[0] for m in ms.values()), max(m[1] for m in ms.values())
+    if model == "claude-haiku-5-5" and tin > HAIKU_LONG[0]:
         pin, pout = HAIKU_LONG[1], HAIKU_LONG[2]
     return (tin * pin + tout * pout) / 1e6
 
@@ -307,6 +330,71 @@ def _post(pv, body, key, timeout):
         return json.loads(r.read().decode("utf-8"))
 
 
+# ── 모델 목록 ───────────────────────────────────────────────
+_CLAUDE_ID = re.compile(r"^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$")
+_GPT_ID = re.compile(r"^gpt-(\d+)(?:\.(\d+))?-(luna|terra|sol|astra)$")
+
+
+def _get_list(pv, key, timeout=20):
+    h = {"Authorization": "Bearer " + key}
+    if pv == "claude":
+        h["anthropic-version"] = CLAUDE_VERSION
+    req = urllib.request.Request(PROVIDERS[pv]["list"], headers=h)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _line_ver(pv, mid):
+    """모델 이름 → (계열, 판 번호) 또는 None (날짜가 붙은 이름·다른 쓰임의 모델은 뺀다)."""
+    m = (_CLAUDE_ID if pv == "claude" else _GPT_ID).match(mid or "")
+    if not m:
+        return None
+    if pv == "claude":
+        return m.group(1), (int(m.group(2)), int(m.group(3) or 0))
+    return m.group(3), (int(m.group(1)), int(m.group(2) or 0))
+
+
+def read_list(pv, raw):
+    """받은 목록 → [{"id", "name", "end"}] 쓸 수 있는 이름만."""
+    out = []
+    for m in (raw.get("data") or []) if isinstance(raw, dict) else []:
+        mid = m.get("id") if isinstance(m, dict) else None
+        lv = _line_ver(pv, mid) if isinstance(mid, str) else None
+        if not lv or m.get("lifecycle") == "retired":
+            continue
+        name = m.get("display_name") if pv == "claude" else None
+        name = (name or "").replace("Claude ", "")[:40]
+        if not name:
+            v = f"{lv[1][0]}.{lv[1][1]}" if lv[1][1] else str(lv[1][0])
+            name = f"GPT-{v} {lv[0].title()}" if pv == "openai" else f"{lv[0].title()} {v}"
+        out.append({"id": mid, "name": name, "end": m.get("lifecycle") == "deprecated"})
+    return out
+
+
+def merge_models(pv, got):
+    """가격표에 있는 모델 + 목록에만 있는 새 모델 → [{"id", "name", "price", "known", "end", "gone"}].
+    새 모델은 같은 계열의 가격표 판보다 새것이거나 처음 보는 계열일 때만 (옛 모델이 줄줄이 붙지 않게)."""
+    ms = PROVIDERS[pv]["models"]
+    ids = {m["id"]: m for m in got or []}
+    newest = {}
+    for mid in ms:
+        ln, v = _line_ver(pv, mid)
+        newest[ln] = max(newest.get(ln, (0, 0)), v)
+    top = max(newest.values())
+    fresh = []
+    for m in got or []:
+        if m["id"] in ms:
+            continue
+        ln, v = _line_ver(pv, m["id"])
+        if v > newest.get(ln, (top[0], -1)):
+            fresh.append({"id": m["id"], "name": m["name"], "price": None, "known": False, "end": m["end"], "gone": False})
+    out = fresh
+    for mid, (pin, pout, name) in ms.items():
+        out.append({"id": mid, "name": name, "price": [pin, pout], "known": True,
+                    "end": bool(ids.get(mid, {}).get("end")), "gone": bool(got) and mid not in ids})
+    return out
+
+
 def as_parts(text, images=(), parts=None):
     """보낼 내용 → [글 또는 (바이트, mime, 너비, 높이)] (글과 장면을 섞어 순서대로 — 장면마다 이름표를 붙일 때)."""
     if parts is not None:
@@ -314,7 +402,8 @@ def as_parts(text, images=(), parts=None):
     return [*images, text]
 
 
-def build_body(pv, name, parts, max_tokens, system):
+def build_body(pv, name, parts, max_tokens, system, schema=None):
+    """schema: 답을 받을 JSON 모양 (있으면 정해진 형식으로만 답하게 한다)."""
     content = []
     for p in parts:
         if isinstance(p, str):
@@ -330,10 +419,14 @@ def build_body(pv, name, parts, max_tokens, system):
         body = {"model": name, "max_tokens": int(max_tokens), "messages": [{"role": "user", "content": content}]}
         if system:
             body["system"] = system
+        if schema:
+            body["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
         return body
     body = {"model": name, "max_output_tokens": int(max_tokens), "input": [{"role": "user", "content": content}]}
     if system:
         body["instructions"] = system
+    if schema:
+        body["text"] = {"format": {"type": "json_schema", "name": "answer", "strict": True, "schema": schema}}
     return body
 
 
@@ -381,10 +474,13 @@ def _fail_text(pv, code, etype):
 STOP_TYPES = ("contract_spend_limit_reached", "enforced_spend_limit_reached", "insufficient_quota")
 
 
+_LIST_LOCK = threading.Lock()
+
+
 class AI:
     """API 하나(Claude 또는 ChatGPT)를 부르는 곳. 모든 요청은 net 작업 안에서 send()로 (편집 화면을 붙잡지 않음)."""
 
-    def __init__(self, pv, data_dir, settings, save, cache_dir, log, keys=None, post=None):
+    def __init__(self, pv, data_dir, settings, save, cache_dir, log, keys=None, post=None, get_list=None, on_stat=None):
         self.pv, self.P = pv, PROVIDERS[pv]
         self._s = settings                   # editor_settings.json 의 그 API 칸 (dict, 함께 쓰는 것)
         self._save = save
@@ -395,12 +491,108 @@ class AI:
         self._post = post or (lambda body, key, timeout: _post(pv, body, key, timeout))   # 시험에서 가짜 서버로
         for k, v in DEFAULTS.items():
             self._s.setdefault(k, v)
-        if self._s.get("model") not in self.P["models"]:
-            self._s["model"] = self.P["default"]
+        self._get_list = get_list or (lambda key: _get_list(pv, key))
+        self._on_stat = on_stat              # 상태가 바뀌면 부른다 (화면의 켜짐 표시)
+        self._list_path = os.path.join(data_dir, LIST_FILE)
+        self._got, self._got_when = self._load_list()
+        self._stat = ("", "")                # 마지막으로 확인한 결과: ("ok"|"bad"|"", 이유)
+        self._busy = 0
+        self._lock = threading.Lock()
+        self._plain = set()                  # 정해진 답 형식을 받지 않는 모델 (한 번 거절되면 글로만 묻는다)
+        m = self._s.get("model")
+        m = self.P["old"].get(m, m)          # 중간본 39·40의 짧은 이름
+        ids = {x["id"] for x in self.models()}
+        self._s["model"] = m if m in ids else self.P["default"]
 
     @property
     def name(self):
         return self.P["name"]
+
+    # 모델 목록
+    def _load_list(self):
+        try:
+            with open(self._list_path, encoding="utf-8") as f:
+                d = json.load(f).get(self.pv) or {}
+            return [m for m in d.get("models") or [] if _line_ver(self.pv, m.get("id"))], float(d.get("when") or 0)
+        except (OSError, ValueError, AttributeError, TypeError):
+            return [], 0.0
+
+    def models(self):
+        return merge_models(self.pv, self._got)
+
+    def model_name(self, mid=None):
+        mid = mid or self._s["model"]
+        return next((m["name"] for m in self.models() if m["id"] == mid), mid)
+
+    def list_old(self):
+        return time.time() - self._got_when > LIST_DAY
+
+    def check(self):
+        """연결 확인 겸 모델 목록 받기 (글·장면을 보내지 않아 토큰 비용이 없다). 돌려줌: 새로 생긴 모델 이름들."""
+        key, _w = self.keys._get()
+        if not key:
+            raise AIOff(f"{self.name} API 키가 없습니다.")
+        before = {m["id"] for m in self.models()}
+        had = bool(self._got)
+        try:
+            got = read_list(self.pv, self._get_list(key))
+        except urllib.error.HTTPError as e:
+            self._log.warning("%s 모델 목록: HTTP %s", self.name, e.code)
+            t = _fail_text(self.pv, e.code, "")
+            self.set_stat("bad", t)
+            raise AIError(t) from None
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+            self._log.warning("%s 모델 목록: %s", self.name, type(e).__name__)
+            self.set_stat("bad", "인터넷에 연결되지 않습니다.")
+            raise AIError(f"인터넷 연결이 되지 않아 {self.name}에 연결하지 못했습니다.") from None
+        if got:
+            self._got, self._got_when = got, time.time()
+            try:
+                with _LIST_LOCK:
+                    try:
+                        with open(self._list_path, encoding="utf-8") as f:
+                            d = json.load(f)
+                    except (OSError, ValueError):
+                        d = {}
+                    d = d if isinstance(d, dict) else {}
+                    d[self.pv] = {"when": self._got_when, "models": got}
+                    with open(self._list_path + ".tmp", "w", encoding="utf-8") as f:
+                        json.dump(d, f, ensure_ascii=False)
+                    os.replace(self._list_path + ".tmp", self._list_path)
+            except OSError:
+                pass
+        self.set_stat("ok", "")
+        new = [m["name"] for m in self.models() if m["id"] not in before]
+        self._log.info("%s 모델 목록: %d개%s", self.name, len(got), (" · 새 모델 " + ", ".join(new)) if new else "")
+        return new if had or new else []
+
+    # 화면에 보일 상태
+    def set_stat(self, st, why=""):
+        self._stat = (st, why)
+        self._tell()
+
+    def _tell(self):
+        if self._on_stat:
+            try:
+                self._on_stat(self.pv)
+            except Exception:          # noqa: BLE001  화면 알림이 실패해도 보내기는 계속
+                pass
+
+    def stat(self):
+        """{"state": off|nokey|limit|bad|send|ok|wait, "text": 짧은 말, "why": 이유}"""
+        s = self._s
+        if not s["on"]:
+            return {"state": "off", "text": "꺼짐", "why": ""}
+        if not self.keys.where()["where"]:
+            return {"state": "nokey", "text": "키 없음", "why": "키를 넣어야 쓸 수 있습니다."}
+        if self.usage.now()["usd"] >= float(s["limit"]):
+            return {"state": "limit", "text": "한도 도달", "why": "한 달 한도를 올리면 바로 이어서 쓸 수 있습니다."}
+        if self._busy:
+            return {"state": "send", "text": "보내는 중", "why": ""}
+        st, why = self._stat
+        if st == "bad":
+            return {"state": "bad", "text": "확인 필요", "why": why}
+        return {"state": "ok", "text": "켜짐", "why": ""} if st == "ok" else {"state": "wait", "text": "연결 확인 중", "why": ""}
 
     # 설정
     def view(self):
@@ -408,19 +600,21 @@ class AI:
         u = self.usage.now()
         return {"pv": self.pv, "name": self.name, "on": bool(s["on"]), "model": s["model"], "limit": float(s["limit"]),
                 "notice": bool(s["notice"]), "key": k["where"], "tail": k["tail"], "remember_ok": self.keys.can_remember(),
-                "models": [[m, v[3]] for m, v in self.P["models"].items()], "usage": u,
+                "models": self.models(), "list_when": self._got_when, "stat": self.stat(), "usage": u,
                 "left": round(max(0.0, float(s["limit"]) - u["usd"]), 4), "notice_text": notice_text(self.pv)}
 
     def set(self, on=None, model=None, limit=None, notice=None):
         s = self._s
         if model is not None:
-            if model not in self.P["models"]:
+            if model not in {m["id"] for m in self.models()}:
                 raise AIError("알 수 없는 모델입니다.")
             s["model"] = model
         if limit is not None:
             v = float(limit)
             if not (0 <= v <= LIMIT_MAX):
                 raise AIError(f"한 달 한도는 0~{LIMIT_MAX:.0f}달러 사이로 넣어 주세요.")
+            if round(v, 2) > float(s["limit"]):
+                s.pop("warned", None)            # 한도를 올리면 80% 알림도 새로
             s["limit"] = round(v, 2)
         if notice is not None:
             s["notice"] = bool(notice)
@@ -429,6 +623,19 @@ class AI:
                 raise AIError("처음 켤 때는 보내는 내용 안내를 먼저 확인해 주세요.")
             s["on"] = bool(on)
         self._save()
+        self._tell()
+
+    def near_limit(self):
+        """한도의 80%를 처음 넘은 때 한 번만 True (한 달에 한 번, 한도를 올리면 다시)."""
+        lim, m = float(self._s["limit"]), Usage.month()
+        if lim <= 0 or self._s.get("warned") == m or self.usage.now()["usd"] < lim * WARN_AT:
+            return False
+        with self._lock:
+            if self._s.get("warned") == m:
+                return False
+            self._s["warned"] = m
+        self._save()
+        return True
 
     def ready(self, need_on=True):
         """지금 보낼 수 있으면 None, 아니면 이유."""
@@ -445,18 +652,21 @@ class AI:
         d = os.path.join(self._cache_dir(), "ai")
         return d, os.path.join(d, h + ".json")
 
-    def send(self, task, text="", images=(), max_tokens=800, system=None, ctx=None, use_cache=True, need_on=True, parts=None):
-        """images: [(바이트, mime, 너비, 높이)] (또는 parts: 글과 장면을 순서대로). 돌려줌: {"who", "text", "usd", "cached", "model"}.
+    def send(self, task, text="", images=(), max_tokens=800, system=None, ctx=None, use_cache=True, need_on=True,
+             parts=None, schema=None, model=None):
+        """images: [(바이트, mime, 너비, 높이)] (또는 parts: 글과 장면을 순서대로). schema: 답 형식 (JSON).
+        model: 이번만 다른 모델로 (정확도 시험). 돌려줌: {"who", "text", "usd", "cached", "model"}.
         실패하면 AIError(쉬운 말). 키·장면 내용은 기록에 남기지 않는다."""
         why = self.ready(need_on)
         if why:
             raise (AILimit if "한도" in why else AIOff)(why)
-        model = self._s["model"]
-        name = self.P["models"][model][0]
+        model = model or self._s["model"]
         max_tokens = self._out_cap(max_tokens)
+        if model in self._plain:
+            schema = None
         parts = as_parts(text, images, parts)
         n_img = sum(1 for p in parts if not isinstance(p, str))
-        body = build_body(self.pv, name, parts, max_tokens, system)
+        body = build_body(self.pv, model, parts, max_tokens, system, schema)
         h = hashlib.md5((self.pv + json.dumps(body, sort_keys=True)).encode("utf-8")).hexdigest()
         cdir, cpath = self._cache_path(h)
         if use_cache:
@@ -468,7 +678,7 @@ class AI:
                 return {**got, "usd": 0.0, "cached": True}
             except (OSError, ValueError):
                 pass
-        est = self.estimate(parts, max_tokens, system, scaled=True)
+        est = price(self.pv, model, est_tokens(self.pv, parts, system), max_tokens)
         left = float(self._s["limit"]) - self.usage.now()["usd"]
         if est > left:
             raise AILimit(f"{self.name} API의 이번 달 사용 한도 안에서 보낼 수 없습니다 (남은 한도보다 비쌈).")
@@ -476,62 +686,90 @@ class AI:
         if not key:
             raise AIOff(f"{self.name} API 키가 없습니다.")
         t0 = time.time()
-        out = None
-        for i in range(len(RETRY) + 1):
+        self._mark(1)
+        try:
+            out = self._try(task, body, key, model, ctx)
+        finally:
+            self._mark(-1)
+        txt, tin, tout, whole = read_out(self.pv, out)
+        usd = price(self.pv, model, tin, tout)
+        self.usage.add(calls=1, **{"in": tin, "out": tout, "usd": usd})
+        self.set_stat("ok")
+        self._log.info("%s %s: %s 장 %d · 입력 %d 출력 %d 토큰 · 약 $%.4f · %.1f초",
+                       self.name, task, model, n_img, tin, tout, usd, time.time() - t0)
+        got = {"who": self.pv, "text": txt, "model": model, "whole": whole, "cost": usd}
+        if use_cache and whole and txt:
+            try:
+                os.makedirs(cdir, exist_ok=True)
+                tmp = f"{cpath}.{threading.get_ident()}.tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(got, f, ensure_ascii=False)
+                os.replace(tmp, cpath)
+            except OSError:
+                pass
+        return {**got, "usd": usd, "cached": False}
+
+    def _mark(self, d):
+        """보내는 중 표시 (여러 요청이 함께 나가도 한 번만 바뀐다)."""
+        with self._lock:
+            was = self._busy > 0
+            self._busy += d
+            now = self._busy > 0
+        if was != now:
+            self._tell()
+
+    def _try(self, task, body, key, model, ctx):
+        i = 0
+        while True:
             if ctx is not None:
                 ctx.check()
             try:
-                out = self._post(body, key, TIMEOUT)
-                break
+                return self._post(body, key, TIMEOUT)
             except urllib.error.HTTPError as e:
-                etype, wait = "", None
+                etype, msg, wait = "", "", None
                 try:
                     err = json.loads(e.read().decode("utf-8")).get("error") or {}
                     etype = "insufficient_quota" if err.get("code") == "insufficient_quota" else (err.get("type") or "")
+                    msg = str(err.get("message") or "")[:200]
+                    if e.code == 400 and "credit balance" in msg.lower():
+                        etype = "insufficient_quota"         # 남은 금액 없음: 400으로 온다
                 except Exception:          # noqa: BLE001
                     pass
                 try:
                     wait = float(e.headers.get("retry-after") or "")
                 except (TypeError, ValueError, AttributeError):
                     wait = None
-                self._log.warning("%s %s: HTTP %s %s", self.name, task, e.code, etype)
+                self._log.warning("%s %s: HTTP %s %s %s", self.name, task, e.code, etype, msg if e.code == 400 else "")
+                if e.code == 400 and etype not in STOP_TYPES and ("output_config" in body or "text" in body):
+                    body.pop("output_config", None)      # 답 형식을 받지 않는 모델: 글로만 다시 묻는다
+                    body.pop("text", None)
+                    self._plain.add(model)
+                    continue
                 again = e.code in (429, 500, 502, 503, 504, 529) and etype not in STOP_TYPES
-                if not again or i == len(RETRY):
+                if not again or i >= len(RETRY):
                     self.usage.add(fail=1)
-                    raise AIError(_fail_text(self.pv, e.code, etype)) from None
+                    t = _fail_text(self.pv, e.code, etype)
+                    if e.code in (401, 402, 403) or etype in STOP_TYPES:
+                        self.set_stat("bad", t)
+                    raise AIError(t) from None
                 self._sleep(min(RETRY_AFTER_MAX, wait) if wait else RETRY[i], ctx)
             except (urllib.error.URLError, TimeoutError, OSError) as e:
                 self._log.warning("%s %s: 연결 실패 %s", self.name, task, type(e).__name__)
-                if i == len(RETRY):
+                if i >= len(RETRY):
                     self.usage.add(fail=1)
+                    self.set_stat("bad", "인터넷에 연결되지 않습니다.")
                     raise AIError(f"인터넷 연결이 되지 않아 {self.name}에게 보내지 못했습니다.") from None
                 self._sleep(RETRY[i], ctx)
-        txt, tin, tout, whole = read_out(self.pv, out)
-        usd = price(self.pv, model, tin, tout)
-        self.usage.add(calls=1, **{"in": tin, "out": tout, "usd": usd})
-        self._log.info("%s %s: %s 장 %d · 입력 %d 출력 %d 토큰 · 약 $%.4f · %.1f초",
-                       self.name, task, model, n_img, tin, tout, usd, time.time() - t0)
-        got = {"who": self.pv, "text": txt, "model": model, "whole": whole}
-        if use_cache and whole and txt:
-            try:
-                os.makedirs(cdir, exist_ok=True)
-                with open(cpath + ".tmp", "w", encoding="utf-8") as f:
-                    json.dump(got, f, ensure_ascii=False)
-                os.replace(cpath + ".tmp", cpath)
-            except OSError:
-                pass
-        return {**got, "usd": usd, "cached": False}
+            i += 1
 
-    def _out_cap(self, n):
-        """ChatGPT는 생각하는 데 쓰는 토큰도 출력에 들어가 넉넉히 (모자라면 답이 잘려 읽지 못함)."""
-        n = int(n)
-        return max(n * 3, n + 1200) if self.pv == "openai" else n
+    @staticmethod
+    def _out_cap(n):
+        """답 길이 한도. 생각하는 데 쓰는 토큰도 출력에 들어가므로 넉넉히 (모자라면 답이 잘려 읽지 못함)."""
+        return int(n) + THINK_ROOM
 
-    def estimate(self, parts, max_tokens=800, system=None, scaled=False):
-        """보내기 전 추정 비용 (달러): 입력은 셈, 출력은 최대치."""
-        if not scaled:
-            max_tokens = self._out_cap(max_tokens)
-        return price(self.pv, self._s["model"], est_tokens(self.pv, parts, system), max_tokens)
+    def estimate(self, parts, out_tokens=250, system=None, model=None):
+        """화면에 보일 예상 비용 (달러): 보통의 답 길이 + 생각하는 몫."""
+        return price(self.pv, model or self._s["model"], est_tokens(self.pv, parts, system), out_tokens + THINK_USUAL)
 
     @staticmethod
     def _sleep(sec, ctx):
@@ -546,7 +784,8 @@ class AI:
         return self.send("연결 확인", "Reply with exactly: OK", max_tokens=16, ctx=ctx, use_cache=False, need_on=False)
 
 
-def ask(ais, use, task, text="", images=(), max_tokens=800, system=None, ctx=None, parts=None, use_cache=True):
+def ask(ais, use, task, text="", images=(), max_tokens=800, system=None, ctx=None, parts=None, use_cache=True,
+        schema=None):
     """기능 ①~④가 부르는 한 곳. use: claude | openai | both.
     돌려줌: 받은 답 목록 [{who, text, …}] (둘 다일 때 한쪽이 안 되면 다른 쪽 답만, 이유는 'skip'에).
     아무 쪽도 못 보내면 AIError. 멈춤(취소)은 그대로 위로 올린다."""
@@ -555,7 +794,7 @@ def ask(ais, use, task, text="", images=(), max_tokens=800, system=None, ctx=Non
 
     def one(pv):
         try:
-            res.append(ais[pv].send(task, text, images, max_tokens, system, ctx, use_cache=use_cache, parts=parts))
+            res.append(ais[pv].send(task, text, images, max_tokens, system, ctx, use_cache=use_cache, parts=parts, schema=schema))
         except AIError as e:
             (skip if isinstance(e, (AIOff, AILimit)) else errs).append((pv, str(e)))
         except BaseException as e:      # noqa: BLE001  취소 등 — 스레드 밖으로 넘긴다

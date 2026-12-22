@@ -70,6 +70,8 @@ if os.environ.get("NFC_DEV_FAKE_AI"):            # 시험: 진짜 API 대신 가
                 t = '{"issues": [{"code": "double", "t": [0], "where": "안개", "severity": 2, "sure": 0.8}], "note": ""}'
             elif "This join is a SHOT CHANGE" in s:
                 t = '{"issues": [], "note": ""}'
+            elif "Suspected defect" in s:
+                t = '{"what": "걸어 들어옴", "real": false, "severity": 1, "sure": 0.8}'
             elif "defects" in s:
                 t = '{"defects": [], "note": ""}'
             else:
@@ -78,12 +80,24 @@ if os.environ.get("NFC_DEV_FAKE_AI"):            # 시험: 진짜 API 대신 가
             return ({"content": [{"type": "text", "text": t}], "usage": u} if pv == "claude" else
                     {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": t}]}], "usage": u})
         return post
+
+    def _list(pv):                               # 가짜 모델 목록 (새 모델 하나 더)
+        def get(key):
+            time.sleep(0.6)
+            if "BAD" in key:
+                raise __import__("urllib.error").error.HTTPError("u", 401, "x", {}, None)
+            if pv == "claude":
+                return {"data": [{"id": m, "display_name": "Claude " + v[2], "lifecycle": "active"} for m, v in
+                                 _aa.PROVIDERS[pv]["models"].items()] + [{"id": "claude-sonnet-6", "display_name": "Claude Sonnet 6", "lifecycle": "active"}]}
+            return {"data": [{"id": m} for m in _aa.PROVIDERS[pv]["models"]] + [{"id": "whisper-1"}]}
+        return get
     _orig_ai = api.ai
 
     def _ai(pv, _o=_orig_ai):
         if pv not in api._ai_objs:
             api._ai_objs[pv] = _aa.AI(pv, api._data, api._settings.setdefault(pv, {}), api._save_settings,
-                                      lambda: api._cache, api._log, keys=_aa.KeyStore(_Mem()), post=_fake(pv))
+                                      lambda: api._cache, api._log, keys=_aa.KeyStore(_Mem()), post=_fake(pv),
+                                      get_list=_list(pv), on_stat=api._ai_changed)
         return api._ai_objs[pv]
     api.ai = _ai
 

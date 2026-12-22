@@ -101,6 +101,7 @@ class Api:
         self._diag = DiagDesk(self)
         self._cmp = None                     # 비교 화면: {"mode": diag|ba|ref, …} — diag: 진단 제안 하나 적용 · ba: 처리 전 · ref: 기준 한 장
         self._refs = RefDesk(self)
+        self._ai_stat = {}                   # 화면에 마지막으로 보낸 API 상태
         self._ai_objs = {}                   # AI API (Claude·ChatGPT) — 쓸 때만 불러온다 (꺼 두면 아무 영향 없음)
         self._cl_edits, self._cl_wait = {}, {}   # 컷 체크리스트: 고친 칸(창을 닫아도 남게) · 새 창이 열면서 고를 줄
         self._clwin = None                   # 컷 체크리스트 창 (main.py · 시험 서버가 넣어 준다): show() · hide() · is_open()
@@ -179,8 +180,59 @@ class Api:
         if pv not in self._ai_objs:
             from . import aiapi
             self._ai_objs[pv] = aiapi.AI(pv, self._data, self._settings.setdefault(pv, {}), self._save_settings,
-                                         lambda: self._cache, self._log)
+                                         lambda: self._cache, self._log, on_stat=self._ai_changed)
         return self._ai_objs[pv]
+
+    def _ai_changed(self, pv):
+        """API 상태가 바뀜 → 화면의 켜짐 표시 (같은 상태면 보내지 않음), 한도 80%·100% 알림."""
+        a = self._ai_objs.get(pv)
+        if a is None:
+            return
+        st = a.stat()
+        if self._ai_stat.get(pv) != st:
+            self._ai_stat[pv] = st
+            self._notify({"type": "aistat", "pv": pv, "stat": st})
+        if st["state"] != "limit" and a.near_limit():
+            v = a.view()
+            self._notify({"type": "ailimit", "pv": pv, "text": f"{a.name} API: 이번 달 한도의 {v['usage']['usd'] / v['limit'] * 100:.0f}%를 썼습니다 "
+                          f"(약 ${v['usage']['usd']:.2f} / ${v['limit']:.2f})."})
+
+    def _ai_check(self, pv, quiet=True):
+        """연결 확인 겸 모델 목록 받기 (net 작업, 글·장면을 보내지 않음)."""
+        a = self.ai(pv)
+
+        def run(ctx):
+            from . import aiapi
+            try:
+                new = a.check()
+                if new:
+                    self._notify({"type": "ai", "ok": True, "pv": pv, "text": f"{a.name}에 새 모델이 있습니다: {', '.join(new)} — 설정에서 고를 수 있습니다."})
+                elif not quiet:
+                    self._notify({"type": "ailist", "ok": True, "pv": pv, "text": "목록을 새로 받았습니다. 새 모델은 없습니다."})
+            except aiapi.AIError as e:
+                if not quiet:
+                    self._notify({"type": "ailist", "ok": False, "pv": pv, "text": str(e)})
+        self._q.add("ai", run, lane="net", prio=6, key=f"ai:check:{pv}", label=f"{a.name} 연결 확인")
+
+    @safe
+    def ai_boot(self):
+        """화면이 뜬 뒤 한 번: 켜 둔 API만 연결을 확인한다 (꺼 두면 모듈도 불러오지 않는다)."""
+        out = {}
+        for pv in ("claude", "openai"):
+            if (self._settings.get(pv) or {}).get("on"):
+                a = self.ai(pv)
+                out[pv] = self._ai_stat[pv] = a.stat()
+                if a.keys.where()["where"]:
+                    self._ai_check(pv)
+        return {"stat": out}
+
+    @safe
+    def ai_list(self, pv):
+        """'목록 새로 받기'."""
+        if not self.ai(pv).keys.where()["where"]:
+            raise ValueError("키를 먼저 넣어 주세요")
+        self._ai_check(pv, quiet=False)
+        return {}
 
     def ai_use(self):
         """기능 ①~④에 쓸 AI: claude | openai | both."""
@@ -193,12 +245,12 @@ class Api:
         want = [pv for pv in want if (self._settings.get(pv) or {}).get("on")]
         return any(self.ai(pv).ready() is None for pv in want)
 
-    def ai_ask(self, task, text, images=(), max_tokens=800, system=None, ctx=None):
+    def ai_ask(self, task, text, images=(), max_tokens=800, system=None, ctx=None, parts=None, schema=None):
         """기능 ①~④가 부르는 한 곳 (net 작업 안에서). → 받은 답 목록. 못 보내면 aiapi.AIError."""
         from . import aiapi
         use = self.ai_use()
         ais = {pv: self.ai(pv) for pv in (["claude", "openai"] if use == "both" else [use])}
-        return aiapi.ask(ais, use, task, text, images, max_tokens, system, ctx)
+        return aiapi.ask(ais, use, task, text, images, max_tokens, system, ctx, parts=parts, schema=schema)
 
     def _ai_err(self, pv, e):
         from . import aiapi
@@ -219,6 +271,8 @@ class Api:
         c = self._settings[pv]
         self._log.info("%s API 설정: 사용 %s · 모델 %s · 한도 $%.2f", self.ai(pv).name, c.get("on"), c.get("model"),
                        float(c.get("limit", 0)))
+        if self.ai(pv).stat()["state"] == "wait":          # 켰는데 아직 확인하지 않음 → 바로 연결 확인
+            self._ai_check(pv)
         return {"ai": self.ai(pv).view(), "settings": self._public_settings()}
 
     @safe
@@ -226,6 +280,7 @@ class Api:
         """키 넣기 (가려진 칸에서 바로 온다). 키는 기록·설정 파일에 남기지 않는다."""
         try:
             self.ai(pv).keys.set(key, remember=bool(remember))
+            self.ai(pv).set_stat("")
         except Exception as e:     # noqa: BLE001
             return self._ai_err(pv, e)
         self._log.info("%s API 키를 넣었습니다 (%s)", self.ai(pv).name, "이 PC에 기억" if remember else "켜 둔 동안만")
@@ -234,6 +289,7 @@ class Api:
     @safe
     def ai_forget(self, pv):
         self.ai(pv).keys.clear()
+        self.ai(pv).set_stat("")
         self._log.info("%s API 키를 지웠습니다", self.ai(pv).name)
         return {"ai": self.ai(pv).view()}
 
@@ -245,11 +301,12 @@ class Api:
         def run(ctx):
             from . import aiapi
             try:
-                r = c.test(ctx)
-                txt = "연결됐습니다." + (f" (약 ${r['usd']:.4f})" if r.get("usd") else "")
-                self._notify({"type": "ai", "ok": True, "text": f"{c.name} API: {txt}"})
+                c.check()                    # 키가 맞는지 + 모델 목록
+                r = c.test(ctx)              # 고른 모델이 실제로 답하는지
+                txt = f"연결됐습니다. {c.model_name()}이(가) 답했습니다" + (f" (약 ${r['usd']:.4f})" if r.get("usd") else "") + "."
+                self._notify({"type": "aitest", "pv": pv, "ok": True, "text": txt})
             except aiapi.AIError as e:
-                self._notify({"type": "ai", "ok": False, "text": f"{c.name} API: {e}"})
+                self._notify({"type": "aitest", "pv": pv, "ok": False, "text": str(e)})
         self._q.add("ai", run, lane="net", prio=5, key=f"ai:test:{pv}", label=f"{c.name} 연결 확인")
         return {}
 
@@ -263,8 +320,8 @@ class Api:
         """시험 묶음 상태와 켜진 AI별 추정 비용."""
         from . import aieval
         folder = self._settings.get("aieval_dir", "")
-        out = {"folder": folder, "ok": True, "loaded": False, "use": self.ai_use(), "est": {}, "why": "",
-               "last": bool(getattr(self, "_aieval_last", None))}
+        out = {"folder": folder, "ok": True, "loaded": False, "use": self.ai_use(), "ais": [], "why": "",
+               "last": bool(self._eval_last())}
         if not folder:
             return out
         try:
@@ -274,10 +331,19 @@ class Api:
             return out
         out.update(loaded=True, name=ev["name"], counts=aieval.counts(ev),
                    groups={g: n for g, n in aieval.GROUPS.items()})
-        for pv in (["claude", "openai"] if self.ai_use() == "both" else [self.ai_use()]):
+        on = [pv for pv in ("claude", "openai") if (self._settings.get(pv) or {}).get("on")]
+        use = ["claude", "openai"] if self.ai_use() == "both" else [self.ai_use()]
+        out["ais"] = []
+        for pv in ("claude", "openai"):
+            if pv not in on:
+                if pv in use:
+                    out["ais"].append({"pv": pv, "name": "Claude" if pv == "claude" else "ChatGPT", "why": "API가 꺼져 있습니다.", "models": []})
+                continue
             a = self.ai(pv)
-            out["est"][pv] = {"usd": aieval.estimate(ev, a), "why": a.ready() or "", "name": a.name,
-                              "model": a.view()["model"], "left": a.view()["left"]}
+            v = a.view()
+            ms = [{"id": m["id"], "name": m["name"], "usd": aieval.estimate(ev, a, m["id"]), "known": m["known"],
+                   "pick": pv in use and m["id"] == v["model"]} for m in v["models"] if not m["gone"]]
+            out["ais"].append({"pv": pv, "name": a.name, "why": a.ready() or "", "left": v["left"], "models": ms})
         return out
 
     @safe
@@ -295,18 +361,21 @@ class Api:
         return {"picked": True}
 
     @safe
-    def aieval_run(self):
-        """AI 검사 시험 (net 작업). 끝나면 'aieval' 알림."""
+    def aieval_run(self, picks):
+        """AI 검사 시험 (net 작업). picks: [[pv, 모델]…] — 여러 모델을 함께 시험해 비교. 끝나면 'aieval' 알림."""
         from . import aieval
         ev = self._eval_load()
-        use = self.ai_use()
-        whos = ["claude", "openai"] if use == "both" else [use]
-        ok = [w for w in whos if self.ai(w).ready() is None]
-        if not ok:
-            raise ValueError(self.ai(whos[0]).ready())
-        if len(ok) < len(whos):
-            use = ok[0]
-        ais = {w: self.ai(w) for w in (["claude", "openai"] if use == "both" else [use])}
+        targets = []
+        for pv, mid in picks or []:
+            a = self.ai(pv)
+            why = a.ready()
+            if why:
+                raise ValueError(why)
+            if mid not in {m["id"] for m in a.models()}:
+                raise ValueError("알 수 없는 모델입니다")
+            targets.append((a, mid, a.model_name(mid)))
+        if not targets:
+            raise ValueError("시험할 모델을 하나 이상 골라 주세요")
 
         def run(ctx):
             from . import aiapi
@@ -314,33 +383,46 @@ class Api:
             def prog(i, n):
                 ctx.progress(i / n, f"AI 검사 시험 중 ({i} / {n})")
             try:
-                res = aieval.run(ev, ais, use, ctx=ctx, progress=prog)
+                res = aieval.run(ev, targets, ctx=ctx, progress=prog)
             except (aiapi.AIError, aieval.EvalError, OSError) as e:
                 self._notify({"type": "aieval", "ok": False, "text": str(e)})
                 return
             self._aieval_last = res
-            self._log.info("AI 검사 시험: %s · 약 $%.3f · %.0f초", ", ".join(f"{t} {x}" for t, x in aieval.table(res)),
-                           res["usd"], res["sec"])
+            try:
+                with open(os.path.join(self._data, "aieval_last.json"), "w", encoding="utf-8") as f:
+                    json.dump(res, f, ensure_ascii=False)
+            except OSError:
+                pass
+            self._log.info("AI 검사 시험: %s · 약 $%.3f · %.0f초", ", ".join(t[2] for t in targets), res["usd"], res["sec"])
             self._notify({"type": "aieval", "ok": True})
         self._q.add("ai", run, lane="net", prio=3, key="ai:eval", label="AI 검사 시험")
         self._push_jobs()
-        return {"use": use}
+        return {}
+
+    def _eval_last(self):
+        """지난 시험 결과 (프로그램을 껐다 켜도 남는다. 장면·키·경로 없음)."""
+        if getattr(self, "_aieval_last", None) is None:
+            try:
+                with open(os.path.join(self._data, "aieval_last.json"), encoding="utf-8") as f:
+                    d = json.load(f)
+                self._aieval_last = d if d.get("names") and d.get("money") else None
+            except (OSError, ValueError, AttributeError):
+                self._aieval_last = None
+        return self._aieval_last
 
     @safe
     def aieval_result(self):
         from . import aieval
-        res = getattr(self, "_aieval_last", None)
+        res = self._eval_last()
         if not res:
             return {"has": False}
-        return {"has": True, "when": res["when"], "usd": res["usd"], "sec": res["sec"],
-                "models": {aieval.NAME[w]: self.ai(w).P["models"].get(res["models"][w], ("", 0, 0, res["models"][w]))[3]
-                           for w in res["whos"]},
-                "table": aieval.table(res), "misses": aieval.misses(res)[:60]}
+        return {"has": True, "when": res["when"], "usd": res["usd"], "sec": res["sec"], "table": aieval.table(res),
+                "misses": aieval.misses(res)[:80]}
 
     @safe
     def aieval_save(self):
         from . import aieval
-        res = getattr(self, "_aieval_last", None)
+        res = self._eval_last()
         if not res:
             raise ValueError("저장할 시험 결과가 없습니다")
         if not self._dialogs or not hasattr(self._dialogs, "save_file"):

@@ -1014,8 +1014,8 @@ function renderInspector0() {
     <div class="row" style="display:flex;gap:6px"><button class="small" data-act="cache">위치 바꾸기</button>
     <button class="small" data-act="logo">로고 선: ${(S.settings.logo || "red") === "red" ? "빨강" : "하양"}</button></div>
     <h4>AI API</h4>
-    <div class="prop"><span class="k">Claude</span><span class="v">${S.settings.claude_on ? "켜짐" : "꺼짐"}</span>
-    <span class="k">ChatGPT</span><span class="v">${S.settings.openai_on ? "켜짐" : "꺼짐"}</span>
+    <div class="prop"><span class="k">Claude</span><span class="v">${aiStatHtml("claude")}</span>
+    <span class="k">ChatGPT</span><span class="v">${aiStatHtml("openai")}</span>
     <span class="k">검사에 쓸 AI</span><span class="v"><select id="aiUse" title="컷 검사·애매한 판단·프롬프트 쓰기·색감 추천에 쓸 AI">${Object.entries(AI_USE).map(([k, n]) => `<option value="${k}"${k === (S.settings.ai_use || "claude") ? " selected" : ""}>${n}</option>`).join("")}</select></span></div>
     ${aiUseNote()}
     <div class="row" style="display:flex;gap:6px"><button class="small primary" data-act="ai_claude">Claude API 설정</button>
@@ -1033,55 +1033,152 @@ function aiUseNote() {
   if (!off.length) return "";
   return `<div class="note" style="margin:6px 0">${off.join("·")} API가 꺼져 있어 ${u === "both" && off.length === 1 ? "켜진 쪽만 씁니다" : "AI 기능을 쓰지 않습니다"}.</div>`;
 }
+// 켜짐 표시: 실제로 연결된 때만 연두색 (연결 확인은 모델 목록만 받아 본다)
+S.ai = {};
+function aiStat(pv) {
+  if (!S.settings[pv + "_on"]) return { state: "off", text: "꺼짐", why: "" };
+  const st = S.ai[pv];
+  return st && st.state !== "off" ? st : { state: "wait", text: "연결 확인 중", why: "" };
+}
+function aiStatHtml(pv) {
+  const st = aiStat(pv);
+  return `<span class="aist" data-aist="${pv}" data-st="${st.state}"><i class="aidot"></i><b>${esc(st.text)}</b></span>`
+    + `<span class="aiwhy" data-aiwhy="${pv}">${esc(st.why || "")}</span>`;
+}
+function aiStatPaint(pv) {                 // 칸 전체를 다시 그리지 않고 표시만 바꾼다
+  const st = aiStat(pv);
+  document.querySelectorAll(`[data-aist="${pv}"]`).forEach(e => { e.dataset.st = st.state; e.querySelector("b").textContent = st.text; });
+  document.querySelectorAll(`[data-aiwhy="${pv}"]`).forEach(e => { e.textContent = st.why || ""; });
+}
 function clUsage(c) {
   const u = c.usage || {};
   return `이번 달 ${u.calls || 0}회 · 약 $${(u.usd || 0).toFixed(2)} / 한도 $${(+c.limit).toFixed(2)}`
     + (u.cached ? ` · 기억해 둔 답 ${u.cached}회` : "") + (u.fail ? ` · 실패 ${u.fail}회` : "");
 }
-async function aiDialog(pv) {
-  let r = await api.ai_state(pv);
-  if (!r || !r.ok) { toast((r && r.error) || "API 설정을 열지 못했습니다", { err: true }); return; }
-  for (;;) {
-    const c = r.ai;
-    const keyTxt = c.key ? `${CL_KEY[c.key]} <span class="mono">····${esc(c.tail)}</span>` : "없음";
-    const html = `<h3>${esc(c.name)} API</h3>
-      <div class="prop"><span class="k">키</span><span class="v">${keyTxt}</span>
-      <span class="k">새 키</span><span class="v"><input id="clKey" type="password" autocomplete="off" spellcheck="false" placeholder="${c.key ? "바꿀 때만 넣으세요" : "발급받은 키를 붙여 넣으세요"}" style="width:100%"></span>
-      <span class="k"></span><span class="v"><label><input id="clRem" type="checkbox" ${c.remember_ok ? "checked" : "disabled"}> 이 PC에 기억하기 (Windows 자격 증명 관리자)</label></span>
-      <span class="k">사용</span><span class="v"><label><input id="clOn" type="checkbox" ${c.on ? "checked" : ""}> ${esc(c.name)} API 사용</label></span>
-      <span class="k">모델</span><span class="v"><select id="clModel">${c.models.map(([k, n]) => `<option value="${k}"${k === c.model ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></span>
-      <span class="k">한 달 한도</span><span class="v">$ <input id="clLimit" type="number" min="0" max="1000" step="0.5" value="${c.limit}" style="width:80px"></span>
-      <span class="k">사용량</span><span class="v">${esc(clUsage(c))}</span></div>
-      <div class="note" style="margin-top:8px">${esc(c.notice_text)}<br>키는 프로젝트·설정·기록 파일에 남기지 않습니다.</div>`;
-    const act = await ask(html, [["닫기", null], ["키 지우기", "forget"], ["연결 확인", "test"], ["저장", "save", "primary"]]);
-    const key = ($("clKey") || {}).value || "", rem = !!($("clRem") || {}).checked;
-    const on = !!($("clOn") || {}).checked, model = ($("clModel") || {}).value, limit = +(($("clLimit") || {}).value || 0);
-    $("mBody").innerHTML = "";                       // 가려진 칸의 키를 화면에서 바로 지운다
-    if (act === null) return;
-    if (act === "forget") {
-      if (!c.key || !(await ask(`<h3>${esc(c.name)} API 키를 지울까요?</h3><div class="note">Windows 자격 증명 관리자에서도 지웁니다. 다시 쓰려면 키를 새로 넣어야 합니다.</div>`, [["취소", false], ["지우기", true, "primary"]]))) continue;
-      r = await api.ai_forget(pv); if (r.ok) status(`${c.name} API 키를 지웠습니다`); continue;
-    }
+function aiModelName(m) {
+  return m.name + (m.price ? ` — 입력 $${m.price[0]} · 출력 $${m.price[1]}` : " — 새 모델, 가격 미확인")
+    + (m.end ? " · 종료 예정" : "") + (m.gone ? " · 이 키로는 쓸 수 없음" : "");
+}
+function aiLimitHtml(c, limit) {
+  const u = (c.usage || {}).usd || 0, p = limit > 0 ? Math.min(100, u / limit * 100) : 100;
+  const full = u >= limit, near = !full && p >= 80;
+  return `<div class="aibar ${full ? "full" : near ? "near" : ""}"><i style="width:${p.toFixed(1)}%"></i></div>
+    <div class="aibarT">이번 달 약 $${u.toFixed(2)} 사용 · 한도 $${limit.toFixed(2)} (${Math.round(limit > 0 ? u / limit * 100 : 100)}%) · 남은 금액 $${Math.max(0, limit - u).toFixed(2)}</div>
+    <div class="aibarN">${full ? "<b>한도를 다 썼습니다.</b> 위 칸에 더 큰 금액을 넣고 저장하면 바로 이어서 쓸 수 있습니다."
+      : near ? "한도에 가까워졌습니다. 다 쓰면 AI 기능만 멈추고, 한도를 올리면 바로 이어집니다."
+      : "다 쓰면 AI 기능만 멈춥니다. 한도를 올리면 바로 이어서 쓸 수 있고, 매달 1일에 0부터 다시 셉니다."}</div>`;
+}
+async function aiDialog(pv, opt = {}) {
+  const r0 = await api.ai_state(pv);
+  if (!r0 || !r0.ok) { toast((r0 && r0.error) || "API 설정을 열지 못했습니다", { err: true }); return; }
+  let c = r0.ai, on = c.on, testing = false;
+  const err = t => note(t, "bad");
+  const note = (t, k) => { const e = $("clNote"); if (e) { e.textContent = t || ""; e.className = "ainote " + (k || ""); e.hidden = !t; } };
+  const limitNow = () => { const v = parseFloat(($("clLimit") || {}).value); return isFinite(v) ? v : NaN; };
+  const paint = () => {                       // 켬·끔 스위치, 안내, 한도 막대
+    const sw = $("clOn"); if (!sw) return;
+    sw.setAttribute("aria-checked", on ? "true" : "false");
+    $("clOnT").textContent = !$("clAgree").hidden ? "켜기 전에 아래 안내를 확인해 주세요"
+      : on !== c.on ? (on ? "'저장'을 누르면 켜집니다" : "'저장'을 누르면 꺼집니다") : on ? "켜짐 — AI 검사에 씁니다" : "꺼짐 — 아무것도 보내지 않습니다";
+    const l = limitNow(); $("clBar").innerHTML = aiLimitHtml(c, isFinite(l) ? l : c.limit);
+    const need = !c.on && !on && !!c.key;
+    $("clHint").hidden = !need;
+    $("clKeyT").innerHTML = c.key ? `${CL_KEY[c.key]} <span class="mono">····${esc(c.tail)}</span>` : "없음";
+    const dirty = isDirty(); $("clDirty").hidden = !dirty;
+  };
+  const fill = () => {
+    const sel = $("clModel"), cur = sel.value || c.model;
+    sel.innerHTML = c.models.filter(m => !m.gone || m.id === c.model).map(m => `<option value="${esc(m.id)}">${esc(aiModelName(m))}</option>`).join("");
+    sel.value = [...sel.options].some(o => o.value === cur) ? cur : c.model;
+    $("clWhen").textContent = c.list_when ? `목록 받은 때 ${new Date(c.list_when * 1000).toLocaleDateString("ko-KR")}` : "아직 목록을 받지 않음";
+  };
+  const isDirty = () => !!$("clKey") && (!!$("clKey").value || on !== c.on || $("clModel").value !== c.model || limitNow() !== +c.limit);
+  // 넣은 값을 모두 저장 (어느 버튼을 눌러도 같은 길) → 되면 true
+  const save = async (turnOn) => {
+    const key = $("clKey").value, rem = $("clRem").checked, model = $("clModel").value, limit = limitNow();
+    if (turnOn) on = true;
+    if (!isFinite(limit)) { err("한 달 한도에 숫자를 넣어 주세요."); return false; }
     if (key) {
       const k = await api.ai_key(pv, key, rem);
-      if (!k.ok) { toast(k.error, { err: true }); r = k.ai ? { ok: true, ai: k.ai } : r; continue; }
-      r = k;
+      if (!k.ok) { err(k.error); return false; }
+      $("clKey").value = ""; c = k.ai;                   // 가려진 칸의 키를 화면에서 바로 지운다
     }
-    if (act === "test") {
-      if (!r.ai.key) { toast("키를 먼저 넣어 주세요", { err: true }); continue; }
-      api.ai_test(pv); status(`${c.name} 연결을 확인하는 중…`); return;
-    }
+    if (on && !c.key) { on = c.on; paint(); err("키를 먼저 넣어 주세요."); return false; }
     let notice = c.notice;
-    if (on && !c.notice) {
-      notice = await ask(`<h3>보내는 내용 안내</h3><div class="note">${esc(c.notice_text)}</div>`, [["켜지 않기", false], ["확인하고 켜기", true, "primary"]]);
+    if (on && !notice) {
+      if ($("clAgree").hidden) {                          // 처음 켤 때 한 번: 보내는 내용 안내 (같은 창 안에서)
+        $("clAgree").hidden = false; paint(); $("clAgreeOk").focus();
+        const yes = await new Promise(res => { $("clAgreeOk").onclick = () => res(true); $("clAgreeNo").onclick = () => res(false); });
+        if (!$("clAgree")) return false;
+        $("clAgree").hidden = true; notice = yes; if (!yes) on = false;
+      } else return false;
     }
-    const s = await api.ai_set(pv, { on: on && notice, model, limit, notice });
-    if (!s.ok) { toast(s.error, { err: true }); r = s.ai ? { ok: true, ai: s.ai } : r; continue; }
-    S.settings = s.settings; renderInspector();
-    if (S.ptab === "diag") loadDiag();
-    status(S.settings[pv + "_on"] ? `${c.name} API를 켰습니다` : `${c.name} API 설정을 저장했습니다`);
-    return;
-  }
+    const s = await api.ai_set(pv, { on, model, limit, notice });
+    if (!$("clKey")) return false;
+    if (!s.ok) { err(s.error); if (s.ai) { c = s.ai; on = c.on; } paint(); return false; }
+    c = s.ai; on = c.on; S.settings = s.settings; S.ai[pv] = c.stat;
+    renderInspector(); if (S.ptab === "diag") loadDiag();
+    paint(); return true;
+  };
+  const html = `<h3>${esc(c.name)} API</h3>
+    <div class="airow"><button id="clOn" class="aisw" role="switch" aria-label="${esc(c.name)} API 사용"><i></i></button><span id="clOnT"></span><span class="grow"></span>${aiStatHtml(pv)}</div>
+    <div id="clHint" class="ainote warn">키는 연결됐지만 <b>아직 꺼져 있어</b> AI 검사를 하지 않습니다. <button id="clNow" class="small primary">지금 켜기</button></div>
+    <div id="clAgree" class="ainote warn" hidden>${esc(c.notice_text)}
+      <div class="row" style="display:flex;gap:6px;margin-top:8px"><button id="clAgreeNo" class="small">켜지 않기</button><button id="clAgreeOk" class="small primary">확인하고 켜기</button></div></div>
+    <div class="prop" style="margin-top:12px"><span class="k">키</span><span class="v" id="clKeyT"></span>
+    <span class="k">새 키</span><span class="v"><input id="clKey" type="password" autocomplete="off" spellcheck="false" placeholder="${c.key ? "바꿀 때만 넣으세요" : "발급받은 키를 붙여 넣으세요"}" style="width:100%">
+      <label style="display:block;margin-top:5px"><input id="clRem" type="checkbox" ${c.remember_ok ? "checked" : "disabled"}> 이 PC에 기억하기 (Windows 자격 증명 관리자)</label></span>
+    <span class="k">모델</span><span class="v"><select id="clModel" style="max-width:100%"></select>
+      <span style="display:block;margin-top:5px" class="mute"><button id="clList" class="small">목록 새로 받기</button> <span id="clWhen"></span> · 가격은 백만 토큰당</span></span>
+    <span class="k">한 달 한도</span><span class="v">$ <input id="clLimit" type="number" min="0" max="1000" step="1" value="${c.limit}" style="width:90px"><div id="clBar"></div></span></div>
+    <div id="clNote" class="ainote" hidden></div>
+    <div class="note" style="margin-top:8px">작게 줄인 정지 화면 몇 장과 측정 숫자만 보냅니다. 키는 프로젝트·설정·기록 파일에 남기지 않습니다.
+      <span id="clDirty" style="color:var(--amber)" hidden><br>저장하지 않은 변경이 있습니다.</span></div>`;
+  const pr = ask(html, [
+    ["닫기", async (b, done) => {
+      if (isDirty() && !b.dataset.sure) { note("저장하지 않은 변경이 있습니다. 저장하려면 '저장', 버리려면 '닫기'를 한 번 더 누르세요.", "warn"); b.dataset.sure = "1"; return; }
+      done(null);
+    }],
+    ["키 지우기", async b => {
+      if (!c.key) { err("지울 키가 없습니다."); return; }
+      if (!b.dataset.sure) { note("Windows 자격 증명 관리자에서도 지웁니다. 지우려면 '키 지우기'를 한 번 더 누르세요.", "warn"); b.dataset.sure = "1"; return; }
+      delete b.dataset.sure;
+      const r = await api.ai_forget(pv); if (r.ok && $("clKey")) { c = r.ai; S.ai[pv] = c.stat; aiStatPaint(pv); paint(); note(`${c.name} API 키를 지웠습니다.`, "ok"); }
+    }],
+    ["연결 확인", async () => {
+      if (testing || !(await save())) return;
+      if (!c.key) { err("키를 먼저 넣어 주세요."); return; }
+      testing = true; note("설정을 저장했습니다. 연결을 확인하는 중…", ""); api.ai_test(pv);
+    }],
+    ["저장", async (b, done) => {
+      if (!(await save())) return;
+      status(c.on ? `${c.name} API가 켜져 있습니다` : `${c.name} API 설정을 저장했습니다 (꺼짐)`);
+      if (c.key && !c.on) { note("저장했습니다. 아직 꺼져 있어 AI 검사를 하지 않습니다.", "warn"); paint(); return; }
+      done("saved");
+    }, "primary"]]);
+  fill(); paint();
+  $("clOn").onclick = () => { on = !on; paint(); };
+  $("clNow").onclick = async () => { if (await save(true)) note(c.on ? "켰습니다. 이제 AI 검사에 씁니다." : "", "ok"); };
+  $("clList").onclick = async () => { note("모델 목록을 받는 중…"); const r = await api.ai_list(pv); if (!r.ok) err(r.error); };
+  $("clKey").oninput = $("clModel").onchange = $("clLimit").oninput = () => {
+    document.querySelectorAll("#mBtns [data-sure]").forEach(b => delete b.dataset.sure); paint();
+  };
+  if (opt.focus === "limit") { $("clLimit").focus(); $("clLimit").select(); }
+  S.aiDlg = async e => {                       // 열려 있는 동안 오는 알림: 연결 확인 결과·모델 목록·상태
+    if (e.pv !== pv || !$("clNote")) return false;
+    if (e.type === "aitest" || e.type === "ailist" || (e.type === "ai" && e.ok)) {
+      if (e.type === "aitest") testing = false;
+      const r = await api.ai_state(pv);
+      if (!$("clNote")) return true;
+      if (r.ok) { c = r.ai; S.ai[pv] = c.stat; aiStatPaint(pv); fill(); paint(); }
+      note(e.text + (e.type === "aitest" && e.ok && !c.on ? " 아직 꺼져 있으니 '지금 켜기'를 눌러 주세요." : ""), e.ok ? "ok" : "bad");
+      return true;
+    }
+    return false;
+  };
+  const out = await pr;
+  S.aiDlg = null; $("mBody").innerHTML = "";
+  return out;
 }
 // ── AI 검사 시험 (중간본 40) — 시험 묶음으로 AI가 문제를 얼마나 잡는지 재 본다 ──
 const EVAL_GROUP = { seam: "① 컷 연결 눈 검사", gen: "A 생성 결함 찾기", kind: "② 이어진 컷인지" };
@@ -1098,23 +1195,38 @@ async function aiEvalDialog() {
       if (!p.ok || p.picked) continue;
       return;
     }
-    const est = Object.values(r.est);
-    const can = est.filter(x => !x.why);
-    const total = can.reduce((a, x) => a + x.usd, 0);
+    const ok = r.ais.filter(x => !x.why), bad = r.ais.filter(x => x.why);
     const html = `<h3>AI 검사 시험</h3>
-      <div class="prop" style="grid-template-columns:150px 1fr">${Object.entries(r.counts).map(([g, n]) => `<span class="k">${EVAL_GROUP[g]}</span><span class="v">${n}곳</span>`).join("")}
-      <span class="k">검사에 쓸 AI</span><span class="v">${AI_USE[r.use]}</span>
-      ${est.map(x => `<span class="k">${esc(x.name)}</span><span class="v">${x.why ? esc(x.why) : `${esc(x.model)} · 예상 약 $${x.usd.toFixed(2)} (남은 한도 $${x.left.toFixed(2)})`}</span>`).join("")}</div>
-      <div class="note" style="margin-top:8px">시험 묶음의 장면을 실제 기능과 같은 방법으로 AI에게 보내 정답과 맞춰 봅니다. 몇 분 걸립니다.
-      끝나면 결과를 보여 드리고, '보고서 저장'으로 파일을 저장할 수 있습니다 (장면·키는 들어가지 않습니다).</div>`;
+      <div class="prop" style="grid-template-columns:150px 1fr">${Object.entries(r.counts).map(([g, n]) => `<span class="k">${EVAL_GROUP[g]}</span><span class="v">${n}곳</span>`).join("")}</div>
+      ${ok.length ? `<h4 style="margin:12px 0 4px">시험할 모델 (여러 개를 고르면 나란히 비교합니다)</h4>
+      <div class="aipick">${ok.map(x => x.models.map(m => `<label><input type="checkbox" data-ev="${x.pv}|${esc(m.id)}" data-usd="${m.usd}" ${m.pick ? "checked" : ""}> ${esc(x.name)} ${esc(m.name)}<span class="mute"> 약 $${m.usd.toFixed(2)}${m.known ? "" : " (가격 미확인)"}</span></label>`).join("")).join("")}</div>
+      <div id="evSum" class="note" style="margin-top:8px"></div>` : ""}
+      ${bad.map(x => `<div class="ainote warn">${esc(x.why.startsWith(x.name) ? x.why : x.name + " " + x.why)} <button class="small primary" data-evset="${x.pv}">설정 열기</button></div>`).join("")}
+      <div class="note" style="margin-top:8px">시험 묶음의 장면을 실제 기능과 같은 방법으로 AI에게 보내 정답과 맞춰 봅니다. 이미 시험한 모델은 기억해 둔 답을 써서 비용이 들지 않습니다.
+      '보고서 저장'으로 결과를 파일로 저장할 수 있습니다 (장면·키는 들어가지 않습니다).</div>`;
     const btns = [["닫기", null], ["폴더 바꾸기", "pick"]];
     if (r.last) btns.push(["지난 결과", "last"]);
-    if (can.length) btns.push([`시험 시작 (약 $${total.toFixed(2)})`, "run", "primary"]);
-    const act = await ask(html, btns);
+    let picks = [];
+    if (ok.length) btns.push(["시험 시작", (b, done) => { if (picks.length) done("run"); }, "primary"]);
+    const pr = ask(html, btns);
+    const sum = () => {
+      const on = [...document.querySelectorAll("[data-ev]:checked")];
+      picks = on.map(e => { const i = e.dataset.ev.indexOf("|"); return [e.dataset.ev.slice(0, i), e.dataset.ev.slice(i + 1)]; });
+      const usd = on.reduce((t, e) => t + +e.dataset.usd, 0), left = Math.min(...ok.map(x => x.left));
+      const e = $("evSum"); if (!e) return;
+      e.innerHTML = picks.length ? `모델 ${picks.length}개 · 예상 비용 약 <b style="font-size:inherit">$${usd.toFixed(2)}</b> · 이번 달 남은 한도 $${left.toFixed(2)}${usd > left ? `<br><span style="color:var(--amber)">남은 한도보다 많습니다. 설정에서 한도를 올려 주세요.</span>` : ""}` : "시험할 모델을 하나 이상 골라 주세요.";
+      $("mBtns").lastChild.disabled = !picks.length;
+    };
+    document.querySelectorAll("[data-ev]").forEach(e => { e.onchange = sum; });
+    if (ok.length) sum();
+    let setPv = null;
+    document.querySelectorAll("[data-evset]").forEach(e => { e.onclick = () => { setPv = e.dataset.evset; $("mBtns").firstChild.click(); }; });
+    const act = await pr;
+    if (setPv) { await aiDialog(setPv); continue; }
     if (act === "pick") { const p = await api.aieval_pick(); if (!p.ok) toast(p.error, { err: true }); continue; }
     if (act === "last") return aiEvalResult();
     if (act !== "run") return;
-    const g = await api.aieval_run();
+    const g = await api.aieval_run(picks);
     if (!g.ok) { toast(g.error, { err: true }); return; }
     status("AI 검사 시험을 시작했습니다 — 끝나면 결과를 보여 드립니다");
     return;
@@ -1124,10 +1236,11 @@ async function aiEvalResult() {
   const r = await api.aieval_result();
   if (!r || !r.ok || !r.has) { toast("시험 결과가 없습니다", { err: true }); return; }
   const html = `<h3>AI 검사 시험 결과</h3>
-    <div class="note">${esc(r.when)} · ${Object.entries(r.models).map(([n, m]) => `${esc(n)} ${esc(m)}`).join(", ")} · 든 비용 약 $${r.usd.toFixed(3)} · ${Math.round(r.sec)}초</div>
-    <div class="prop" style="margin-top:8px;grid-template-columns:240px 1fr">${r.table.map(([t, x]) => `<span class="k">${esc(t)}</span><span class="v">${esc(x)}</span>`).join("")}</div>
+    <div class="note">${esc(r.when)} · 이번에 든 비용 약 $${r.usd.toFixed(2)} · ${Math.round(r.sec)}초</div>
+    <table class="evtab"><tr><th></th>${r.table.head.map(h => `<th>${esc(h)}</th>`).join("")}</tr>
+    ${r.table.rows.map(x => `<tr class="${x[x.length - 1] ? "b" : ""}">${x.slice(0, -1).map((c, i) => i ? `<td>${esc(c)}</td>` : `<th>${esc(c)}</th>`).join("")}</tr>`).join("")}</table>
     <h4 style="margin:10px 0 4px">틀린 곳</h4>
-    <div class="mono" style="max-height:260px;overflow:auto;font-size:11.5px;line-height:1.5">${r.misses.length ? r.misses.map(esc).join("<br>") : "없음"}</div>`;
+    <div class="mono" style="font-size:11.5px;line-height:1.5">${r.misses.length ? r.misses.map(esc).join("<br>") : "없음"}</div>`;
   $("modal").classList.add("wide");
   const act = await ask(html, [["닫기", null], ["보고서 저장", "save", "primary"]]);
   $("modal").classList.remove("wide");
@@ -1227,14 +1340,15 @@ function status(text) {
   statusTimer = setTimeout(() => renderStatus(), 2500);
   return keep;
 }
-function ask(html, buttons) {
+function ask(html, buttons) {        // buttons: [글, 값, 모양] — 값이 함수면 창을 닫지 않고 그 함수만 부른다
   return new Promise(res => {
     S.modal = true; sendLayout();
     $("mBody").innerHTML = html;
     $("mBtns").innerHTML = "";
     for (const [label, val, cls] of buttons) {
       const b = document.createElement("button"); b.textContent = label; if (cls) b.className = cls;
-      b.onclick = () => { $("modal").hidden = true; S.modal = false; sendLayout(); res(val); };
+      b.onclick = typeof val === "function" ? () => val(b, v => { $("modal").hidden = true; S.modal = false; sendLayout(); res(v); })
+        : () => { $("modal").hidden = true; S.modal = false; sendLayout(); res(val); };
       $("mBtns").appendChild(b);
     }
     $("modal").hidden = false;
@@ -1323,7 +1437,12 @@ window.nfc = {
     else if (e.type === "status") status(e.text);
     else if (e.type === "toast") toast(e.text, { undo: true });
     else if (e.type === "notice") toast(e.text, { long: true });
-    else if (e.type === "ai") { toast(e.text, { err: !e.ok }); if (S.ptab === "diag") loadDiag(); }
+    else if (e.type === "aistat") { S.ai[e.pv] = e.stat; aiStatPaint(e.pv); }
+    else if (e.type === "ai" || e.type === "aitest" || e.type === "ailist") {        // 설정 창이 열려 있으면 그 안에, 아니면 알림으로
+      Promise.resolve(S.aiDlg ? S.aiDlg(e) : false).then(done => { if (!done) toast((e.type === "ai" ? "" : AI_NAME[e.pv] + " API: ") + e.text, { err: !e.ok, long: true }); });
+      if (S.ptab === "diag") loadDiag();
+    }
+    else if (e.type === "ailimit") toast(e.text, { buttons: [{ label: "한도 올리기", fn: () => aiDialog(e.pv, { focus: "limit" }) }] });
     else if (e.type === "aieval") { if (e.ok) aiEvalResult(); else toast("AI 검사 시험: " + e.text, { err: true, long: true }); }
     else if (e.type === "seam_still") stillToast(e);
     else if (e.type === "seam_table") openChecklistSoon();        // 분석이 끝나면 체크리스트 창을 저절로 (첫 확인 전 줄을 골라)
@@ -2091,6 +2210,8 @@ async function start() {
   loadWaves();
   zoomTo(S.pps, 0);
   initTasks();
+  if (S.settings.claude_on || S.settings.openai_on)      // 켜 둔 API만 연결 확인 (모델 목록만 받는다)
+    api.ai_boot().then(x => { if (x && x.ok) for (const pv in x.stat) { S.ai[pv] = x.stat[pv]; aiStatPaint(pv); } });
   if (!/[?&]noparts\b/.test(location.search))           // 시험 주소(?dev&noparts)에서는 묻지 않음
     setTimeout(() => { const pt = S.v && S.v.parts; if (pt && !pt.ok && pt.state !== "busy" && pt.missing > 0) partsAsk(); }, 900);
   if (DEV) {

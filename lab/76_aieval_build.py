@@ -225,7 +225,8 @@ def build_seam():
         op = OPS[code]
         if code == "warp" and nn in WARP_AT:
             op = lambda fr, c, at=WARP_AT[nn]: op_warp(fr, c, at)      # noqa: E731
-        seam_case(f"syn_{code}_{nn}", B31, cut, ra, rb, "cont", {"bad": True, "codes": [code]},
+        amb = {"amb": True} if (code, nn) == ("sharp", "23") else {}     # 눈으로도 재어도 앞 컷보다 선명하지 않아 점수 밖
+        seam_case(f"syn_{code}_{nn}", B31, cut, ra, rb, "cont", {"bad": True, "codes": [code], **amb},
                   f"31컷 {nn}번 결과에 '{ac.SEAM_CODES[code]}'를 일부러 만든 것", ops=op, src=src)
 
 
@@ -247,69 +248,111 @@ def gen_frames(nn):
     return fs
 
 
-def g_pop(fs):            # 3~5번째 장에만 다른 곳의 인물 조각이 나타남
-    out = list(fs)
-    x0, y0, sd = ac.focus_box(fs[0][1])
-    patch = fs[0][1][y0:y0 + sd, x0:x0 + sd]
-    tx = 40 if x0 > 960 else 1920 - sd - 40
-    for k in (3, 4, 5):
-        f = fs[k][1].copy()
-        f[y0:y0 + sd, tx:tx + sd] = patch
-        out[k] = (fs[k][0], f)
-    return out
+def gen_dense(nn):
+    """0.2초마다 한 장 (의심되는 곳을 다시 볼 때 쓰는 촘촘한 장면)."""
+    r = subprocess.run([FF, "-v", "error", "-i", clip[nn], "-vf", f"fps={1 / ac.CONFIRM_STEP:g}", "-f", "rawvideo",
+                        "-pix_fmt", "bgr24", "-"], capture_output=True, check=True).stdout
+    return [(round(i * ac.CONFIRM_STEP, 2), f.copy()) for i, f in enumerate(np.frombuffer(r, np.uint8).reshape(-1, 1080, 1920, 3))]
+
+
+# 흉내 낸 결함: 처음 보는 장면과 촘촘한 장면에 같은 시각이면 같은 결함이 있게 시각으로 정한다. fs → (시각, 장면) → 장면
+POP_AT = (700, 200, 460)
+FACE_AT = (820, 190, 620)
+
+
+def g_pop(fs):            # 가운데 잠깐, 다른 곳에 있던 인물이 갑자기 나타났다 사라짐
+    ts = [t for t, _f in fs]
+    lo, hi = (ts[2] + ts[3]) / 2, (ts[5] + ts[6]) / 2
+    x0, y0, sd = POP_AT                                     # 인물 머리·어깨
+    patch = fs[0][1][y0:y0 + sd, x0:x0 + sd].astype(np.float32)
+    tx = 1920 - sd - 20
+    yy, xx = np.mgrid[0:sd, 0:sd].astype(np.float32) / sd - 0.5
+    m = np.clip((0.47 - np.sqrt(xx ** 2 + yy ** 2)) / 0.10, 0, 1)[..., None]     # 네모 조각이 아니라 부드러운 둘레
+
+    def ap(t, f):
+        if not lo <= t <= hi:
+            return f
+        f = f.copy()
+        q = f[y0:y0 + sd, tx:tx + sd].astype(np.float32)
+        f[y0:y0 + sd, tx:tx + sd] = (q * (1 - m) + patch * m).astype(np.uint8)
+        return f
+    return ap
 
 
 def g_ghost(fs):          # 인물이 반투명하게 하나 더
-    out = []
-    for k, (t, f) in enumerate(fs):
-        if k >= 2:
-            g = cv2.warpAffine(f, np.float32([[1, 0, -420], [0, 1, 0]]), (1920, 1080), borderMode=cv2.BORDER_REFLECT)
-            x0, y0, sd = ac.focus_box(f)
-            m = np.zeros((1080, 1920), np.float32)
-            m[y0:y0 + sd, max(0, x0 - 420):max(0, x0 - 420) + sd] = 0.38
-            m = cv2.GaussianBlur(m, (0, 0), 25)[..., None]
-            f = (f * (1 - m) + g * m).astype(np.uint8)
-        out.append((t, f))
-    return out
+    lo = (fs[1][0] + fs[2][0]) / 2
+
+    def ap(t, f):
+        if t < lo:
+            return f
+        g = cv2.warpAffine(f, np.float32([[1, 0, -420], [0, 1, 0]]), (1920, 1080), borderMode=cv2.BORDER_REFLECT)
+        x0, y0, sd = ac.focus_box(f)
+        m = np.zeros((1080, 1920), np.float32)
+        m[y0:y0 + sd, max(0, x0 - 420):max(0, x0 - 420) + sd] = 0.38
+        m = cv2.GaussianBlur(m, (0, 0), 25)[..., None]
+        return (f * (1 - m) + g * m).astype(np.uint8)
+    return ap
 
 
-def g_collapse(fs):       # 끝 두 장이 녹아 무너짐
-    out = list(fs)
+def g_collapse(fs):       # 끝 1초 동안 점점 녹아 무너짐
+    lo, hi = fs[-3][0] - 0.1, fs[-1][0]
     yy, xx = np.mgrid[0:1080, 0:1920].astype(np.float32)
     rng = np.random.default_rng(3)
-    for k, a in ((len(fs) - 2, 26), (len(fs) - 1, 44)):
-        n = cv2.GaussianBlur(rng.standard_normal((1080, 1920)).astype(np.float32), (0, 0), 18) * a * 9
-        n2 = cv2.GaussianBlur(rng.standard_normal((1080, 1920)).astype(np.float32), (0, 0), 18) * a * 9
-        f = cv2.remap(fs[k][1], xx + n, yy + n2, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
-        out[k] = (fs[k][0], cv2.GaussianBlur(f, (0, 0), 1.5))
-    return out
+    n1, n2 = (cv2.GaussianBlur(rng.standard_normal((1080, 1920)).astype(np.float32), (0, 0), 18) for _ in range(2))
+
+    def ap(t, f):
+        if t < lo:
+            return f
+        a = 1000 * min(1.0, 0.15 + 0.85 * (t - lo) / (hi - lo))
+        return cv2.GaussianBlur(cv2.remap(f, xx + n1 * a, yy + n2 * a, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT), (0, 0), 1.5)
+    return ap
 
 
-def g_face(fs):           # 가운데 두 장에서 얼굴이 녹아내림
-    out = list(fs)
+def g_face(fs):           # 가운데에서 얼굴이 녹아내림
+    ts = [t for t, _f in fs]
+    lo, hi = (ts[3] + ts[4]) / 2, (ts[5] + ts[6]) / 2
     yy, xx = np.mgrid[0:1080, 0:1920].astype(np.float32)
-    for k in (4, 5):
-        x0, y0, sd = ac.focus_box(fs[k][1], 0.35)
-        cx, cy = x0 + sd / 2, y0 + sd / 2
-        r = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2) / (sd / 2)
+
+    def ap(t, f):
+        if not lo <= t <= hi:
+            return f
+        x0, y0, sd = FACE_AT
+        r = np.sqrt((xx - x0 - sd / 2) ** 2 + (yy - y0 - sd / 2) ** 2) / (sd / 2)
         fall = np.clip(1 - r, 0, 1) ** 1.5
-        my = yy - 60 * fall * (0.6 + 0.4 * np.sin(xx / 17.0))
-        mx = xx + 25 * fall * np.sin(yy / 13.0)
-        out[k] = (fs[k][0], cv2.remap(fs[k][1], mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT))
-    return out
+        return cv2.remap(f, xx + 25 * fall * np.sin(yy / 13.0), yy - 60 * fall * (0.6 + 0.4 * np.sin(xx / 17.0)),
+                         cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    return ap
 
 
 GEN_SYN = [("pop", "08", g_pop), ("ghost", "05", g_ghost), ("collapse", "20", g_collapse), ("face", "14", g_face)]
 
 
+def save_gen(cid, nn, truth, note, op=None):
+    if ONLY and cid not in ONLY:
+        return
+    fs, ds = gen_frames(nn), gen_dense(nn)
+    if op:
+        ap = op(fs)
+        fs, ds = [(t, ap(t, f)) for t, f in fs], [(t, ap(t, f)) for t, f in ds]
+    save(cid, "gen", ac.gen_parts(fs)[:-1], truth, note)
+    d = os.path.join(OUT, "cases", cid)
+    dense = []
+    for t, f in ds:
+        b, _m, w, h = ac.img(f, ac.CONFIRM_EDGE)
+        fn = f"d{int(round(t * 100)):05d}.jpg"
+        with open(os.path.join(d, fn), "wb") as o:
+            o.write(b)
+        dense.append({"s": t, "img": fn, "w": w, "h": h})
+    cases[-1]["dense"] = dense
+
+
 def build_gen():
     for nn, t in sorted(GEN.items()):
-        p = clip[nn]
-        save(f"gen_{nn}", "gen", ac.gen_parts(gen_frames(nn))[:-1], {k: v for k, v in t.items() if k != "why"},
-             f"31컷 {nn}번 클립 ({os.path.basename(p)[3:-9]})" + (f" — {t['why']}" if t.get("why") else ""))
+        save_gen(f"gen_{nn}", nn, {k: v for k, v in t.items() if k != "why"},
+                 f"31컷 {nn}번 클립 ({os.path.basename(clip[nn])[3:-9]})" + (f" — {t['why']}" if t.get("why") else ""))
     for code, nn, op in GEN_SYN:
-        save(f"gen_syn_{code}_{nn}", "gen", ac.gen_parts(op(gen_frames(nn)))[:-1], {"defects": [code], "tag": "clear"},
-             f"31컷 {nn}번 클립에 '{ac.GEN_CODES[code]}'를 일부러 만든 것")
+        save_gen(f"gen_syn_{code}_{nn}", nn, {"defects": [code], "tag": "clear"},
+                 f"31컷 {nn}번 클립에 '{ac.GEN_CODES[code]}'를 일부러 만든 것", op)
 
 
 # ── ② 이어진 컷인지 ───────────────────────────────────────

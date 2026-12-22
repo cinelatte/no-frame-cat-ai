@@ -1,4 +1,4 @@
-"""AI 검사 정확도 시험 (중간본 40).
+"""AI 검사 정확도 시험 (중간본 40 · 41: 여러 모델을 한 번에 시험해 나란히 비교).
 
 시험 묶음 폴더(truth.json + cases/<id>/NN.jpg)를 읽어, 실제 기능과 같은 장면·묻는 글로 고른 AI에게 묻고
 정답과 맞춰 본다. 보고서에는 장면·키·파일 경로를 넣지 않는다 (사례 이름·정답·AI의 답 글·숫자만).
@@ -14,7 +14,7 @@ from . import aiapi, aicheck as ac
 
 GROUPS = {"seam": "① 컷 연결 눈 검사", "gen": "A 생성 결함 찾기", "kind": "② 이어진 컷인지"}
 MAX_TOK = {"seam": 700, "gen": 700, "kind": 250}
-WORKERS = 3
+WORKERS = 4
 MIN_SEV = 2                  # 보통 정도(2) 이상만 '문제'로 본다 — 보고서에는 1 이상으로 본 결과도 함께
 
 
@@ -34,7 +34,7 @@ def load(folder):
     if not cases:
         raise EvalError("시험 묶음에 사례가 없습니다.")
     for c in cases:
-        for it in c["layout"]:
+        for it in c["layout"] + (c.get("dense") or []):
             if "img" in it and not os.path.exists(os.path.join(folder, "cases", c["id"], it["img"])):
                 raise EvalError(f"시험 묶음 파일이 빠져 있습니다 ({c['id']}). 묶음을 다시 풀어 주세요.")
     return {"name": d.get("name", ""), "cases": cases, "folder": folder}
@@ -47,173 +47,196 @@ def counts(ev):
     return out
 
 
-def parts(ev, c):
-    """사례 → 보낼 내용 (장면 + 그때의 묻는 글)."""
-    out = []
-    for it in c["layout"]:
-        if "text" in it:
-            out.append(it["text"])
-        else:
-            with open(os.path.join(ev["folder"], "cases", c["id"], it["img"]), "rb") as f:
-                out.append((f.read(), "image/jpeg", int(it["w"]), int(it["h"])))
+def _read(ev, c, it):
+    with open(os.path.join(ev["folder"], "cases", c["id"], it["img"]), "rb") as f:
+        return f.read(), "image/jpeg", int(it["w"]), int(it["h"])
+
+
+def layout(ev, c, blank=False):
+    """사례의 장면들 (이름표 + 이미지). blank: 비용 셈용 (파일을 읽지 않음)."""
+    return [it["text"] if "text" in it else ((b"", "image/jpeg", int(it["w"]), int(it["h"])) if blank else _read(ev, c, it))
+            for it in c["layout"]]
+
+
+def question(c):
+    """사례에 붙일 묻는 글 (실제 기능과 같은 것)."""
     g = c["group"]
-    if g == "seam":
-        out += ac.seam_ask(c.get("kind", "cont"))
-    elif g == "gen":
-        out.append(ac.GEN_ASK)
-    else:
-        out.append(ac.KIND_ASK)
-    return out
+    return ac.seam_ask(c.get("kind", "cont")) if g == "seam" else [ac.GEN_ASK if g == "gen" else ac.KIND_ASK]
 
 
-def system(g):
-    return {"seam": ac.SEAM_SYS, "gen": ac.GEN_SYS, "kind": ac.KIND_SYS}[g]
+SYS = {"seam": ac.SEAM_SYS, "gen": ac.GEN_SYS, "kind": ac.KIND_SYS}
+SCHEMA = {"seam": ac.SEAM_SCHEMA, "gen": ac.GEN_SCHEMA, "kind": ac.KIND_SCHEMA}
 
 
-def estimate(ev, ai):
-    """이 AI로 전부 물을 때 추정 비용 (달러)."""
+def estimate(ev, ai, model=None):
+    """이 모델로 전부 물을 때 예상 비용 (달러). A는 다시 확인하는 몫도 넣는다 (셋에 하나꼴)."""
     usd = 0.0
     for c in ev["cases"]:
-        layout_imgs = [(b"", "image/jpeg", int(it["w"]), int(it["h"])) if "img" in it else it["text"] for it in c["layout"]]
-        g = c["group"]
-        tail = ac.seam_ask(c.get("kind", "cont")) if g == "seam" else [ac.GEN_ASK if g == "gen" else ac.KIND_ASK]
-        usd += ai.estimate(layout_imgs + tail, MAX_TOK[g], system(g))
+        usd += ai.estimate(layout(ev, c, blank=True) + question(c), 250, SYS[c["group"]], model)
+        if c["group"] == "gen" and c.get("dense"):
+            it = c["dense"][0]
+            usd += ai.estimate([(b"", "", int(it["w"]), int(it["h"]))] * ac.CONFIRM_N, 120, ac.CONFIRM_SYS, model) / 3
     return round(usd, 3)
 
 
+def dense_of(ev, c):
+    """사례의 촘촘한 장면에서 원하는 시각에 가장 가까운 것을 준다 (실제 기능에서는 영상에서 바로 뽑는다)."""
+    ds = c.get("dense") or []
+
+    def get(ts):
+        out, used = [], set()
+        for t in ts:
+            if not ds:
+                break
+            k = min(range(len(ds)), key=lambda i: abs(ds[i]["s"] - t))
+            if abs(ds[k]["s"] - t) <= 0.15 and k not in used:
+                used.add(k)
+                out.append((ds[k]["s"], _read(ev, c, ds[k])))
+        return out
+    return get
+
+
+def measure(ev, c):
+    """① 과선명을 NFC가 잰 값 (AI를 쓰지 않음): (문제인지, 배수)."""
+    import cv2
+    import numpy as np
+    im, lab = {}, ""
+    for it in c["layout"]:
+        if "text" in it:
+            lab = it["text"].split(" (")[0]
+        elif lab in ("REF_A", "REF_B", "t=+1", "t=+4"):
+            im[lab] = cv2.imdecode(np.frombuffer(_read(ev, c, it)[0], np.uint8), cv2.IMREAD_COLOR)
+    after = [im[k] for k in ("t=+1", "t=+4") if im.get(k) is not None]
+    if im.get("REF_A") is None or im.get("REF_B") is None:
+        return False, 0.0
+    return ac.over_sharp(after, im["REF_A"], im["REF_B"])
+
+
 # ── 맞춰 보기 ──────────────────────────────────────────────
-def judge(c, text):
-    """사례 하나와 AI 답 글 → 판정 {"read", "got", "verdict", "scored", …}.
-    verdict: right | miss(놓침) | false(잘못 찾음) | code(문제는 맞췄지만 항목이 다름) | unsure(모르겠음) | unread(읽지 못함)."""
+def judge(c, r, over=False):
+    """사례 하나와 읽은 답(r, 읽지 못했으면 None) → 판정. over: NFC가 잰 과선명.
+    verdict: right | miss(놓침) | false(잘못 찾음) | code(문제는 맞췄지만 항목이 다름) | wrong(틀림) | unsure(모르겠음) | unread."""
     g, t = c["group"], c["truth"]
-    try:
-        if g == "seam":
-            r = ac.read_seam(text)
-            items = r["issues"]
-        elif g == "gen":
-            r = ac.read_gen(text)
-            items = r["defects"]
-        else:
-            r = ac.read_kind(text)
-            items = None
-    except aiapi.AIError:
-        return {"read": False, "verdict": "unread", "scored": True, "got": None}
-    out = {"read": True, "got": r}
+    scored = t.get("tag") == "clear" if g == "gen" else not t.get("amb")
+    if r is None:
+        return {"read": False, "verdict": "unread", "scored": scored, "got": None}
+    out = {"read": True, "got": r, "scored": scored}
     if g == "kind":
-        out["scored"] = not t.get("amb")
         out["verdict"] = "unsure" if r["kind"] == "unsure" else ("right" if r["kind"] == t["kind"] else "wrong")
         return out
     want = set(t.get("codes") or t.get("defects") or [])
-    bad = bool(t.get("bad")) if g == "seam" else bool(want)
-    out["scored"] = (not t.get("amb")) if g == "seam" else t.get("tag") == "clear"
-    for sev, key in ((MIN_SEV, "verdict"), (1, "verdict1")):
-        f = {i["code"] for i in ac.found(items, sev)}
-        if bad and not f:
-            v = "miss"
-        elif not bad and f:
-            v = "false"
-        elif bad and want and not (f & want):
-            v = "code"
-        else:
-            v = "right"
-        out[key] = v
+    f = {i["code"] for i in ac.found(r["issues"] if g == "seam" else r["defects"], MIN_SEV)}
+    if over:
+        f.add("sharp")
+    out["codes"] = sorted(f)
+    if want and not f:
+        out["verdict"] = "miss"
+    elif not want and f:
+        out["verdict"] = "false"
+    elif want and not (f & want):
+        out["verdict"] = "code"
+    else:
+        out["verdict"] = "right"
     return out
 
 
 def summarize(rows, whos):
-    """판정 모음 → AI별·묶음별 숫자."""
+    """판정 모음 → {모델: {묶음: 숫자들}}."""
     out = {}
-    for who in whos:
+    for w in whos:
+        out[w] = {}
         for g in GROUPS:
-            rs = [r for r in rows if r["group"] == g and who in r["ans"]]
+            rs = [r for r in rows if r["group"] == g and w in r["ans"]]
             if not rs:
                 continue
-            s = {"cases": len(rs), "scored": 0, "right": 0, "miss": 0, "false": 0, "code": 0, "wrong": 0,
-                 "unsure": 0, "unread": 0, "error": 0, "right1": 0, "by_code": {}}
+            s = {k: 0 for k in ("cases", "scored", "right", "miss", "false", "code", "wrong", "unsure", "unread", "error", "dropped")}
+            s["by_code"] = {}
             for r in rs:
-                a = r["ans"][who]
+                s["cases"] += 1
+                a = r["ans"][w]
                 if a.get("error"):
                     s["error"] += 1
                     continue
+                s["dropped"] += len((a["judge"].get("got") or {}).get("dropped") or [])
                 j = a["judge"]
                 if not j["scored"]:
                     continue
                 s["scored"] += 1
-                s[j["verdict"]] = s.get(j["verdict"], 0) + 1
-                if j.get("verdict1") == "right":
-                    s["right1"] += 1
-                if g == "seam" and r["truth"].get("bad"):
-                    for code in r["truth"].get("codes") or []:
-                        b = s["by_code"].setdefault(code, [0, 0])
-                        b[1] += 1
-                        b[0] += j["verdict"] == "right"
-            out[f"{who}:{g}"] = s
-    if len(whos) == 2:                         # 둘 다: 같게 판단한 곳과 그때 맞은 수
-        for g in GROUPS:
-            rs = [r for r in rows if r["group"] == g and all(w in r["ans"] and not r["ans"][w].get("error") for w in whos)]
-            rs = [r for r in rs if r["ans"][whos[0]]["judge"]["scored"]]
-            if not rs:
-                continue
-            same = [r for r in rs if r["ans"][whos[0]]["judge"]["verdict"] == r["ans"][whos[1]]["judge"]["verdict"]
-                    or _same_call(r, whos)]
-            ok = [r for r in same if r["ans"][whos[0]]["judge"]["verdict"] == "right"]
-            out[f"both:{g}"] = {"cases": len(rs), "agree": len(same), "agree_right": len(ok)}
+                s[j["verdict"]] += 1
+                for code in r["truth"].get("codes") or r["truth"].get("defects") or []:
+                    b = s["by_code"].setdefault(code, [0, 0])
+                    b[1] += 1
+                    b[0] += j["verdict"] == "right"
+            out[w][g] = s
     return out
 
 
-def _same_call(r, whos):
-    """두 AI가 같은 결론(문제 있음/없음, 이어짐/다른 숏)을 냈는지."""
-    js = [r["ans"][w]["judge"] for w in whos]
-    if not all(j["read"] for j in js):
-        return False
-    if r["group"] == "kind":
-        return js[0]["got"]["kind"] == js[1]["got"]["kind"]
-    key = "issues" if r["group"] == "seam" else "defects"
-    return ac.agree(js[0]["got"][key], js[1]["got"][key], MIN_SEV)
-
-
 # ── 돌리기 ─────────────────────────────────────────────────
-def run(ev, ais, use, ctx=None, progress=None, use_cache=True):
-    """모든 사례를 묻는다 (사례 3개씩 함께). 돌려줌: {"rows", "summary", "usd", "sec", "whos", …}."""
-    whos = ["claude", "openai"] if use == "both" else [use]
-    rows = [None] * len(ev["cases"])
-    lock = threading.Lock()
-    nxt = [0]
-    done = [0]
-    stop = []
-    t0 = time.time()
+def ask_case(ev, c, ai, model, over, ctx=None, use_cache=True):
+    """사례 하나를 모델 하나에게 (실제 기능과 같은 순서로) → 답 칸."""
+    usd, cost, cached, texts = [0.0], [0.0], [True], []
+
+    def send(kind, pp, system, schema):
+        a = ai.send("AI 검사 시험", parts=pp, system=system, schema=schema, model=model, ctx=ctx, use_cache=use_cache,
+                    max_tokens=MAX_TOK.get(kind, 400))
+        usd[0] += a["usd"]
+        cost[0] += a.get("cost", a["usd"])
+        cached[0] = cached[0] and a["cached"]
+        texts.append(a["text"][:900])
+        return a["text"]
+    g = c["group"]
+    try:
+        if g == "gen":
+            fs = [(float(l[2:]), im) for l, im in _pairs(layout(ev, c))]
+            r = ac.gen_check(send, fs, dense_of(ev, c))
+            r.pop("texts", None)
+        else:
+            t = send(g, layout(ev, c) + question(c), SYS[g], SCHEMA[g])
+            r = ac.read_seam(t) if g == "seam" else ac.read_kind(t)
+    except aiapi.AIOff as e:
+        return {"error": str(e)}
+    except aiapi.AILimit as e:
+        return {"error": str(e), "limit": True}
+    except aiapi.AIError as e:
+        if not texts:
+            return {"error": str(e)}
+        r = None                              # 답은 왔지만 읽지 못함
+    return {"texts": texts, "usd": round(usd[0], 5), "cost": round(cost[0], 5), "cached": cached[0], "judge": judge(c, r, over)}
+
+
+def _pairs(lay):
+    return [(lay[i], lay[i + 1]) for i in range(0, len(lay) - 1, 2)]
+
+
+def run(ev, targets, ctx=None, progress=None, use_cache=True):
+    """모든 사례를 묻는다. targets: [(AI, 모델 이름, 화면에 보일 이름)]. 같은 사례를 모델마다 따로 묻는다."""
+    whos = [f"{ai.pv}|{m}" for ai, m, _n in targets]
+    jobs = [(i, k) for i in range(len(ev["cases"])) for k in range(len(targets))]
+    rows = [{"id": c["id"], "group": c["group"], "note": c.get("note", ""), "truth": c["truth"], "kind": c.get("kind"),
+             "over": measure(ev, c) if c["group"] == "seam" else None, "ans": {}} for c in ev["cases"]]
+    lock, nxt, done, stop, t0 = threading.Lock(), [0], [0], [], time.time()
 
     def work():
         while not stop:
             with lock:
-                i = nxt[0]
+                j = nxt[0]
                 nxt[0] += 1
-            if i >= len(ev["cases"]):
+            if j >= len(jobs):
                 return
-            c = ev["cases"][i]
-            row = {"id": c["id"], "group": c["group"], "note": c.get("note", ""), "truth": c["truth"],
-                   "kind": c.get("kind"), "ans": {}}
+            i, k = jobs[j]
+            ai, m, _n = targets[k]
             try:
-                got = aiapi.ask(ais, use, "AI 검사 시험", system=system(c["group"]), parts=parts(ev, c),
-                                max_tokens=MAX_TOK[c["group"]], ctx=ctx, use_cache=use_cache)
-                for a in got:
-                    row["ans"][a["who"]] = {"text": a["text"][:1200], "usd": round(a["usd"], 5), "cached": a["cached"],
-                                            "model": a["model"], "judge": judge(c, a["text"])}
-                for s in got[0].get("skip") or []:
-                    who = "claude" if s.startswith("Claude") else "openai"
-                    row["ans"].setdefault(who, {"error": s})
-            except aiapi.AIError as e:
-                for w in whos:
-                    row["ans"][w] = {"error": str(e)}
+                a = ask_case(ev, ev["cases"][i], ai, m, bool(rows[i]["over"] and rows[i]["over"][0]), ctx, use_cache)
             except BaseException as e:     # noqa: BLE001  취소 — 다른 일꾼도 멈춘다
                 stop.append(e)
                 return
-            rows[i] = row
             with lock:
+                rows[i]["ans"][whos[k]] = a
                 done[0] += 1
-                if progress:
-                    progress(done[0], len(rows))
-    th = [threading.Thread(target=work, daemon=True) for _ in range(min(WORKERS, len(rows)))]
+                n = done[0]
+            if progress:
+                progress(n, len(jobs))
+    th = [threading.Thread(target=work, daemon=True) for _ in range(min(WORKERS, len(jobs)))]
     for t in th:
         t.start()
     for t in th:
@@ -227,69 +250,64 @@ def run(ev, ais, use, ctx=None, progress=None, use_cache=True):
                     raise
     if stop and not isinstance(stop[0], bool):
         raise stop[0]
-    rows = [r for r in rows if r]
-    usd = sum(a.get("usd", 0) for r in rows for a in r["ans"].values())
-    models = {w: ais[w]._s.get("model") for w in whos}
-    return {"ver": ac.VER, "name": ev.get("name", ""), "use": use, "whos": whos, "models": models, "rows": rows,
-            "summary": summarize(rows, whos), "usd": round(usd, 4), "sec": round(time.time() - t0, 1),
-            "when": time.strftime("%Y-%m-%d %H:%M")}
+    tot = {w: {k: round(sum(r["ans"][w].get(k, 0) for r in rows), 4) for k in ("usd", "cost")} for w in whos}
+    return {"ver": ac.VER, "name": ev.get("name", ""), "whos": whos, "names": {w: t[2] for w, t in zip(whos, targets)},
+            "rows": rows, "summary": summarize(rows, whos), "money": tot, "usd": round(sum(t["usd"] for t in tot.values()), 4),
+            "sec": round(time.time() - t0, 1), "when": time.strftime("%Y-%m-%d %H:%M")}
 
 
 # ── 보고서 ─────────────────────────────────────────────────
 VERDICT = {"right": "맞힘", "miss": "놓침", "false": "잘못 찾음", "code": "항목 다름", "wrong": "틀림",
            "unsure": "모르겠다고 함", "unread": "답을 읽지 못함"}
-NAME = {"claude": "Claude", "openai": "ChatGPT"}
 
 
 def table(res):
-    """화면에 보일 요약 줄들 [(제목, 글)]."""
-    lines = []
-    s = res["summary"]
-    for w in res["whos"]:
-        for g, gname in GROUPS.items():
-            x = s.get(f"{w}:{g}")
-            if not x:
-                continue
-            parts_ = [f"맞힘 {x['right']}/{x['scored']}"]
-            for k in ("miss", "false", "code", "wrong", "unsure", "unread"):
-                if x.get(k):
-                    parts_.append(f"{VERDICT[k]} {x[k]}")
-            if x["error"]:
-                parts_.append(f"보내지 못함 {x['error']}")
-            if g == "seam" and x["by_code"]:
-                parts_.append("항목별 " + ", ".join(f"{ac.SEAM_CODES[k]} {v[0]}/{v[1]}" for k, v in sorted(x["by_code"].items())))
-            lines.append((f"{NAME[w]} · {gname}", " · ".join(parts_)))
+    """나란히 비교하는 표: {"head": [모델 이름…], "rows": [[줄 이름, 칸…, 굵게?]…]}."""
+    ws, S = res["whos"], res["summary"]
+    rows = []
     for g, gname in GROUPS.items():
-        x = s.get(f"both:{g}")
-        if x:
-            lines.append((f"둘 다 · {gname}", f"같게 판단 {x['agree']}/{x['cases']} (그중 맞힘 {x['agree_right']})"))
-    return lines
+        if not any(g in S[w] for w in ws):
+            continue
+        rows.append([gname] + [f"{S[w][g]['right']} / {S[w][g]['scored']}" if g in S[w] else "" for w in ws] + [True])
+        for k in ("miss", "false", "code", "wrong", "unsure", "unread", "error"):
+            v = [S[w][g][k] if g in S[w] else 0 for w in ws]
+            if any(v):
+                rows.append([VERDICT.get(k, "보내지 못함")] + [str(x) for x in v] + [False])
+        if g == "gen" and any(S[w][g]["dropped"] for w in ws if g in S[w]):
+            rows.append(["다시 보고 뺀 의심"] + [str(S[w][g]["dropped"]) if g in S[w] else "" for w in ws] + [False])
+        names = ac.SEAM_CODES if g == "seam" else ac.GEN_CODES
+        for code in names if g != "kind" else ():
+            v = [S[w][g]["by_code"].get(code) if g in S[w] else None for w in ws]
+            if any(v):
+                rows.append([names[code] + (" (NFC가 잼)" if g == "seam" and code in ac.NOT_BY_AI else "")]
+                            + [f"{x[0]} / {x[1]}" if x else "" for x in v] + [False])
+    rows.append(["비용"] + [f"약 ${res['money'][w]['cost']:.2f}" for w in ws] + [True])
+    return {"head": [res["names"][w] for w in ws], "rows": rows}
 
 
 def misses(res):
     """틀린 사례 줄들 (화면용)."""
     out = []
     for r in res["rows"]:
-        for w, a in r["ans"].items():
+        for w in res["whos"]:
+            a = r["ans"].get(w) or {}
+            n = res["names"][w]
             if a.get("error"):
-                out.append(f"{r['id']} · {NAME[w]}: 보내지 못함 — {a['error']}")
+                out.append(f"{r['id']} · {n}: 보내지 못함 — {a['error']}")
                 continue
-            j = a["judge"]
-            if j["scored"] and j["verdict"] != "right":
-                got = j.get("got") or {}
-                what = (", ".join(f"{i['code']}({i['severity']})" for i in got.get("issues") or got.get("defects") or [])
-                        if r["group"] != "kind" else got.get("kind", "")) or "문제 없음"
-                out.append(f"{r['id']} · {NAME[w]}: {VERDICT.get(j['verdict'], j['verdict'])} — AI: {what}")
+            j = a.get("judge") or {}
+            if j.get("scored") and j["verdict"] != "right":
+                what = (j.get("got") or {}).get("kind", "") if r["group"] == "kind" else ", ".join(j.get("codes") or [])
+                out.append(f"{r['id']} · {n}: {VERDICT.get(j['verdict'], j['verdict'])} — 답: {what or '문제 없음'}")
     return out
 
 
 def report_text(res):
-    L = [f"NO FRAME CAT · AI 검사 시험 보고서 ({res['when']})",
-         f"시험 묶음: {res['name']} · 묻는 글 판 {res['ver']}",
-         "AI: " + ", ".join(f"{NAME[w]} {res['models'][w]}" for w in res["whos"]) +
-         f" · 든 비용 약 ${res['usd']:.3f} · {res['sec']:.0f}초", ""]
-    for t, x in table(res):
-        L.append(f"{t}: {x}")
+    L = [f"NO FRAME CAT · AI 검사 시험 보고서 ({res['when']})", f"시험 묶음: {res['name']} · 묻는 글 판 {res['ver']}",
+         f"모델: {', '.join(res['names'][w] for w in res['whos'])} · 이번에 든 비용 약 ${res['usd']:.3f} · {res['sec']:.0f}초", ""]
+    t = table(res)
+    L.append(" | ".join(["항목"] + t["head"]))
+    L += [" | ".join(r[:-1]) for r in t["rows"]]
     L += ["", "틀린 곳"] + (misses(res) or ["없음"]) + ["", "----- 자료 (Claude가 읽는 부분) -----",
                                                    json.dumps(res, ensure_ascii=False)]
     return "\n".join(L)

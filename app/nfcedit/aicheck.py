@@ -3,6 +3,7 @@
 기능 ①(컷 연결 눈 검사)·A(생성 결함 찾기)·②(이어진 컷인지)가 같은 부품을 쓰고, 정확도 시험(aieval)도
 실제 기능과 똑같은 장면 고르기와 묻는 글로 시험한다 — 시험 결과가 실제 기능의 정확도와 같게.
 
+중간본 41: 과선명은 NFC가 재고(over_sharp), A에서 의심되는 곳은 촘촘한 장면으로 다시 확인한다(gen_check).
 AI는 정해진 항목(code) 중에서 고르기만 한다. 화면을 바꾸는 숫자는 늘 NFC가 잰다.
 답은 JSON 하나. 모르는 항목·범위 밖 값은 버린다 (검사 통과 못 한 답은 '읽지 못함').
 """
@@ -13,7 +14,19 @@ import numpy as np
 
 from . import aiapi
 
-VER = 1                      # 묻는 글이나 장면 고르기를 바꾸면 올린다 (기억해 둔 답과 보고서를 나눔)
+
+def _obj(**props):
+    """답 형식 (JSON 스키마): 적은 칸을 모두 채운 물건 하나."""
+    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+
+
+def _list_schema(key, codes, at_key, at_type):
+    item = _obj(code={"type": "string", "enum": list(codes)}, **{at_key: {"type": "array", "items": {"type": at_type}}},
+                where={"type": "string"}, severity={"type": "integer", "enum": [1, 2, 3]}, sure={"type": "number"})
+    return _obj(**{key: {"type": "array", "items": item}, "note": {"type": "string"}})
+
+
+VER = 2                      # 묻는 글이나 장면 고르기를 바꾸면 올린다 (기억해 둔 답과 보고서를 나눔)
 
 # ── ① 컷 연결 눈 검사 ──────────────────────────────────────
 SEAM_CODES = {
@@ -63,6 +76,12 @@ Return JSON exactly in this shape:
 "severity": 1, "sure": 0.0}], "note": "<one short Korean sentence>"}
 "sure" is your confidence 0.0-1.0. Use an empty list when there is no problem."""
 
+SEAM_SCHEMA = _list_schema("issues", SEAM_CODES, "t", "integer")
+# 과선명은 AI가 잘 못 잡는다 (중간본 40 시험: 0/2, 원본이 원래 선명한 04번은 잘못 찾음) → AI 답에서는 빼고 NFC가 잰다.
+# 묻는 글의 항목에는 남겨 둔다 (빼면 다른 항목 이름으로 답할 수 있다).
+NOT_BY_AI = ("sharp",)
+OVER_SHARP = 1.4             # 처리 뒤 잔결이 두 원본 중 선명한 쪽의 이 배를 넘으면 과선명 (시험 묶음: 정상 1.14배 이하, 과선명 4.9배)
+
 # ── A 생성 결함 찾기 ────────────────────────────────────────
 GEN_CODES = {
     "hand": "손·손가락 이상",
@@ -92,6 +111,28 @@ Return JSON exactly in this shape:
 {"defects": [{"code": "<code>", "s": [<seconds where visible>], "where": "<short Korean phrase: what and where>",
 "severity": 1, "sure": 0.0}], "note": "<one short Korean sentence>"}
 "sure" is your confidence 0.0-1.0. Use an empty list when the clip is clean."""
+GEN_SCHEMA = _list_schema("defects", GEN_CODES, "s", "number")
+
+# 의심되는 곳 다시 보기: 처음에는 0.6~0.8초 간격이라 그 사이의 움직임(걸어 들어옴·떠오름·안개에 묻힘)을 못 본다.
+# '문제'라고 한 곳만 촘촘한 장면으로 다시 물어, 확인된 것만 알린다.
+CONFIRM_N = 10
+CONFIRM_STEP = 0.2           # 초
+CONFIRM_EDGE = 768
+CONFIRM_SYS = """You are a meticulous film editor double-checking one suspected defect in an AI-generated video clip.
+The first look used frames far apart in time, so natural motion may have looked like a defect. You now see
+consecutive frames close together. Decide what really happens.
+It is NOT a defect when there is a natural explanation: someone or something enters or leaves through the frame edge,
+the camera moves and reveals it, it rises out of water, walks into fog, smoke or darkness, or is covered by something
+in front; people standing in a line overlap in perspective; motion blur; an intended make-up or costume detail.
+It IS a defect when a real camera could not have recorded it: something appears or vanishes in place with no cause,
+is see-through although it should be solid, melts, deforms or loses its structure."""
+CONFIRM_ASK = """Frames are labeled by s = seconds from the start of the clip.
+Suspected defect: %s — %s
+First describe in one short Korean sentence what happens across the frames ("what"), then decide.
+Return JSON exactly in this shape:
+{"what": "<one short Korean sentence>", "real": true | false, "severity": 1, "sure": 0.0}"""
+CONFIRM_SCHEMA = _obj(what={"type": "string"}, real={"type": "boolean"}, severity={"type": "integer", "enum": [1, 2, 3]},
+                      sure={"type": "number"})
 
 # ── ② 이어진 컷인지 ────────────────────────────────────────
 KIND_CODES = {"cont": "이어진 화면", "shot": "다른 숏", "unsure": "모르겠음"}
@@ -99,10 +140,13 @@ KIND_SYS = """You are a film editor. Two AI-generated clips are placed one after
 CONTINUES the same shot as clip A (same camera setup and same moment continuing, as if the camera kept rolling —
 the generator was asked to extend clip A), or is a DIFFERENT SHOT (an intentional cut: new angle, framing, subject,
 place or time). Small differences in color, sharpness or a slight jump can happen even when it continues.
-Answer with one JSON object only, no other text."""
+Compare the background, camera direction and framing first. A camera that keeps moving toward or away from the same
+people is still the same shot. If clip B starts slightly earlier or later in that same movement than clip A ended,
+it still CONTINUES. Answer with one JSON object only, no other text."""
 KIND_ASK = """Frames labeled A are the end of clip A, frames labeled B are the start of clip B.
 Return JSON exactly in this shape:
-{"kind": "cont" | "shot" | "unsure", "sure": 0.0, "why": "<one short Korean sentence>"}"""
+{"why": "<one short Korean sentence>", "kind": "cont" | "shot" | "unsure", "sure": 0.0}"""
+KIND_SCHEMA = _obj(why={"type": "string"}, kind={"type": "string", "enum": ["cont", "shot", "unsure"]}, sure={"type": "number"})
 KIND_A = (-12, -1)
 KIND_B = (0, 12)
 KIND_EDGE = 768
@@ -224,6 +268,69 @@ def seam_ask(kind):
     return [ctx, SEAM_ASK]
 
 
+def over_sharp(frames, ref_a, ref_b):
+    """과선명 (NFC가 잰 값): 처리 뒤 장면들의 초점 맞은 곳 잔결 ÷ 두 원본 중 선명한 쪽. → (문제인지, 배수).
+    뒤 영상을 앞 영상만큼 선명하게 맞춘 것은 과선명이 아니므로 '선명한 쪽'과 비교한다.
+    인물이 다가오면 원본도 몇 장 뒤 잔결이 늘어나므로(22번: 1.08 → 1.61배) 가장 작은 값으로 본다 — 과선명이면 모든 장이 높다."""
+    from nfc import texture
+
+    def lv(f):
+        m = texture.focus_mask(f)
+        return texture.lap_var(f, m) if int(m.sum()) >= 500 else 0.0
+    base = max(lv(ref_a), lv(ref_b))
+    if base < 1.0 or not frames:
+        return False, 0.0
+    r = min(lv(f) for f in frames) / base
+    return r > OVER_SHARP, round(r, 2)
+
+
+def confirm_times(at, dur):
+    """다시 볼 시각(초): 의심되는 때를 가운데 두고 촘촘히. 구간이 길면 처음 의심된 때의 앞뒤를 본다."""
+    at = sorted(a for a in at if 0 <= a <= dur) or [dur / 2]
+    span = CONFIRM_STEP * (CONFIRM_N - 1)
+    lo, hi = at[0], at[-1]
+    mid = (lo + hi) / 2 if hi - lo <= span else lo
+    a = min(max(0.0, mid - span / 2), max(0.0, dur - 0.1 - span))
+    return [round(a + i * CONFIRM_STEP, 2) for i in range(CONFIRM_N) if a + i * CONFIRM_STEP <= max(0.0, dur - 0.05)]
+
+
+def confirm_parts(frames_at, d):
+    """다시 묻기 보낼 내용. frames_at: [(초, 장면 또는 만든 이미지)], d: 의심되는 결함 하나."""
+    parts = []
+    for t, f in frames_at:
+        parts += [f"s={t:.1f}", f if isinstance(f, tuple) else img(f, CONFIRM_EDGE)]
+    parts.append(CONFIRM_ASK % (d["code"], d["where"] or GEN_CODES[d["code"]]))
+    return parts
+
+
+def gen_check(send, frames_at, dense):
+    """A 한 컷 검사. send(묶음 이름, parts, system, schema) → 답 글, dense(초 목록) → [(초, 장면)] (읽을 수 있는 것만).
+    → {"defects": 확인된 것과 약한 것, "dropped": 다시 보고 뺀 것, "note", "desc", "texts": 받은 글들}."""
+    t1 = send("gen", gen_parts(frames_at), GEN_SYS, GEN_SCHEMA)
+    r = read_gen(t1)
+    keep, drop, texts = [], [], [t1]
+    dur = max(t for t, _f in frames_at) + 0.25
+    for d in r["defects"]:
+        if d["severity"] < 2:
+            keep.append(d)
+            continue
+        ts = confirm_times(d["s"], dur)
+        fs = dense(ts)
+        if len(fs) < 3:                      # 다시 볼 장면이 없으면 첫 판단을 그대로 둔다
+            keep.append(d)
+            continue
+        t2 = send("confirm", confirm_parts(fs, d), CONFIRM_SYS, CONFIRM_SCHEMA)
+        texts.append(t2)
+        try:
+            c = read_confirm(t2)
+        except aiapi.AIError:
+            keep.append(d)
+            continue
+        (keep if c["real"] else drop).append({**d, "severity": c["severity"] if c["real"] else d["severity"],
+                                              "sure": c["sure"], "what": c["what"]})
+    return {**r, "defects": keep, "dropped": drop, "texts": texts}
+
+
 def gen_times(dur, n=GEN_N):
     """A 보낼 시각(초): 고르게 n-2장 + 끝 1.5초 안에 2장 (생성 영상은 끝에서 잘 무너진다)."""
     if dur <= 0:
@@ -234,10 +341,10 @@ def gen_times(dur, n=GEN_N):
 
 
 def gen_parts(frames_at):
-    """A 보낼 내용. frames_at: [(초, 장면)]."""
+    """A 보낼 내용. frames_at: [(초, 장면 또는 만든 이미지)]."""
     parts = []
     for t, f in frames_at:
-        parts += [f"s={t:.1f}", img(f)]
+        parts += [f"s={t:.1f}", f if isinstance(f, tuple) else img(f)]
     parts.append(GEN_ASK)
     return parts
 
@@ -286,6 +393,14 @@ def read_gen(text):
             "desc": ""}           # 컷 설명 자리 (나중 기능)
 
 
+def read_confirm(text):
+    raw = aiapi.parse_json(text)
+    if not isinstance(raw.get("real"), bool):
+        raise aiapi.AIError("AI의 답을 읽지 못했습니다.")
+    return {"real": raw["real"], "what": str(raw.get("what") or "")[:120],
+            "severity": int(_num(raw.get("severity"), 1, 3, 1)), "sure": round(_num(raw.get("sure"), 0, 1, 0.5), 2)}
+
+
 def read_kind(text):
     raw = aiapi.parse_json(text)
     k = raw.get("kind")
@@ -295,8 +410,8 @@ def read_kind(text):
 
 
 def found(issues, min_sev=2, min_sure=0.0):
-    """문제라고 볼 것 (보통 정도 이상)."""
-    return [i for i in issues if i["severity"] >= min_sev and i["sure"] >= min_sure]
+    """문제라고 볼 것 (보통 정도 이상). AI가 못 재는 항목(과선명)은 뺀다."""
+    return [i for i in issues if i["severity"] >= min_sev and i["sure"] >= min_sure and i["code"] not in NOT_BY_AI]
 
 
 def agree(a, b, min_sev=2):
