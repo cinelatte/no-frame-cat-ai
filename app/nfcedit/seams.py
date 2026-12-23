@@ -13,6 +13,7 @@ import threading
 import time
 
 from nfcore import ops, resolve
+from nfcore.jobs import Cancelled
 from nfcore.model import Fx
 from nfcore.resolve import cache_key
 from nfcore.time import TPS
@@ -568,62 +569,28 @@ class SeamDesk:
                    label="색감 맞춤" if color else "선명도 맞춤", tag="-".join(pair))
         api._push_jobs()
 
-    def _queue_sharp(self, pair):
-        """이어짐 + 선명도 맞춤: 붙인 뒤 뒤 클립의 잔결을 앞 클립만큼 (색은 컷 연결 처리가 맞춘 그대로).
-        처리 구간 화면에는 선명도 맞춤이 들어가지 않으므로 처리 구간이 끝난 뒤 1초 동안 서서히 켠다."""
-        api = self.api
-        with api._lock:
-            tl, by = api._ed.project.timeline, api._ed.project.media_by_id()
-            try:
-                (_, a), (_, b) = tl.find(pair[0]), tl.find(pair[1])
-            except KeyError:
-                self.sharp_wait.discard(pair)
-                return
-            pa, pb, am = by[a.media].path, by[b.media].path, a.media
-            ar, br = _rng(a), _rng(b)
-        key = "sharp-" + "-".join(pair)
-
-        def run(ctx):
-            afx = self._a_fx(a, ctx)
-            bfx = self._chain(b, [x for x in b.fx if x.id not in (ops.SEAM_MATCH, ops.USER_MATCH)], ctx)
-            # 뒤 클립은 컷 연결 처리가 붙인 크기·위치 고정과 색감을 입힌 모습으로 잰다 (확대 보정은 잔결을 줄임)
-            mp = sw.color_match(pa, ar, pb, br, _Cancel(ctx), ref_fx=afx, tgt_fx=bfx)
-            return {"ck": sw.save_obj(self.root, mp, "c"), "info": sw._clean(mp.info)}
-
-        def done(job):
-            self.sharp_wait.discard(pair)
-            res = job.result
-            shp = res["info"].get("sharp") or {}
-            if (shp.get("gain") or 0) < SHARP_NONE:
-                # 잰 차이가 없으면 효과를 붙이지 않는다 — 붙이면 뒤 클립 모습이 바뀐 것으로 보여 처리 화면을 다시 만든다 (중간본 37)
-                api._log.info("선명도 맞춤 %s: %s %s → 차이가 없어 그대로", pair, shp.get("by"), shp.get("gain"))
-                if not self.after.get(pair) and pair not in self.go:
-                    self.flow.pop(pair, None)
-                api._changed_async()
-                return
-            with api._lock:
-                tl = api._ed.timeline
-                try:
-                    (_, a), (_, b) = tl.find(pair[0]), tl.find(pair[1])
-                except KeyError:
-                    return
-                s = self.seam_of(tl, a, b)
-                if not s or _rng(b) != br:
-                    api._log.info("선명도 맞춤 건너뜀 (그사이 바뀜) %s", pair)
-                    return
-                f0 = int((b.src_in + (s.post or 0)) // sw.FRAME)
-                fx = Fx("color_match", ops.SEAM_MATCH, p={"ck": res["ck"], "strength": 0.0, "sharp": 1.0, "ramp": [f0, 24],
-                                                          "ref": os.path.basename(pa), "info": res["info"],
-                                                          "src": {"ref": am, "rr": list(ar), "tr": list(br)}})
-                api._ed.do("set_user_match", merge=self.flow.get(pair), clip_id=b.id, fx=fx, drop=[ops.USER_MATCH])
-            shp = res["info"].get("sharp") or {}
-            api._log.info("선명도 맞춤 %s: %s %s", pair, shp.get("by"), shp.get("gain"))
-            if not self.after.get(pair) and pair not in self.go:
-                self.flow.pop(pair, None)
-            api._changed_async()
-        api._after[key] = done
-        api._q.add("seamsharp", run, lane="seam", prio=9, key=key, label="선명도 맞춤", tag="-".join(pair))
-        api._push_jobs()
+    def _sharp_fx(self, tl, pair, ctx):
+        """이어짐 + 선명도 맞춤: 컷 연결을 적용한 타임라인(tl)에서 뒤 클립의 잔결을 재어 붙일 효과를 돌려준다. 차이가 없으면 None.
+        색은 컷 연결 처리가 맞춘 그대로. 처리 구간 화면에는 선명도 맞춤이 들어가지 않으므로 처리 구간이 끝난 뒤 1초 동안 서서히 켠다."""
+        by = self.api._ed.project.media_by_id()
+        (_, a), (_, b) = tl.find(pair[0]), tl.find(pair[1])
+        s = self.seam_of(tl, a, b)
+        pa, ar, br = by[a.media].path, _rng(a), _rng(b)
+        afx = self._a_fx(a, ctx)
+        bfx = self._chain(b, [x for x in b.fx if x.id not in (ops.SEAM_MATCH, ops.USER_MATCH)], ctx)
+        # 뒤 클립은 컷 연결 처리가 붙인 크기·위치 고정과 색감을 입힌 모습으로 잰다 (확대 보정은 잔결을 줄임)
+        mp = sw.color_match(pa, ar, by[b.media].path, br, _Cancel(ctx), ref_fx=afx, tgt_fx=bfx)
+        info = sw._clean(mp.info)
+        shp = info.get("sharp") or {}
+        if (shp.get("gain") or 0) < SHARP_NONE:
+            # 잰 차이가 없으면 효과를 붙이지 않는다 — 붙이면 화면만 다시 만들 뿐이다 (중간본 37)
+            self.api._log.info("선명도 맞춤 %s: %s %s → 차이가 없어 그대로", pair, shp.get("by"), shp.get("gain"))
+            return None
+        self.api._log.info("선명도 맞춤 %s: %s %s", pair, shp.get("by"), shp.get("gain"))
+        f0 = int((b.src_in + (s.post or 0)) // sw.FRAME)
+        return Fx("color_match", ops.SEAM_MATCH, p={"ck": sw.save_obj(self.root, mp, "c"), "strength": 0.0, "sharp": 1.0, "ramp": [f0, 24],
+                                                    "ref": os.path.basename(pa), "info": info,
+                                                    "src": {"ref": a.media, "rr": list(ar), "tr": list(br)}})
 
     # ── 편집할 때마다 ──────────────────────────────────────
     def mark_all_seen(self, tl, by):
@@ -1019,6 +986,8 @@ class SeamDesk:
         self.fails[key] = self.fails.get(key, 0) + 1
         self.note.clear()
         if self.busy_pair:
+            self.sharp_req.pop(self.busy_pair, None)
+            self.sharp_wait.discard(self.busy_pair)
             self.seen.add(self.busy_pair)              # 같은 자리를 자꾸 다시 하지 않게
             self.errors[self.busy_pair] = str(job.error)[:200]
         self.api._notify({"type": "error", "text": f"컷 연결을 처리하지 못했습니다: {job.error}"})
@@ -1061,9 +1030,10 @@ class SeamDesk:
                 self._apply_failed(pair, dec, ranges, auto, e)
                 return
             todo = self._needed(p, tl2, pair)
-            if todo and check and self.busy:
+            sharp = pair in self.sharp_req and dec.get("method") != "plain"
+            if (todo or sharp) and check and self.busy:
                 raise ValueError("다른 컷 연결을 계산하는 중입니다. 잠시 뒤 다시 눌러 주세요")
-        if not todo:
+        if not todo and not sharp:
             if not check:
                 self.busy = None
                 self.note.pop(pair, None)
@@ -1072,15 +1042,28 @@ class SeamDesk:
         key = "prep-" + "-".join(pair) + "-" + str(dec["p"].get("vi", dec["method"]))
         self.busy, self.busy_pair = key, pair
         self.note[pair] = "처리 화면 만드는 중"
-        names = ", ".join(t[0] for t in todo)
 
         def run(ctx):
-            t0 = time.time()
-            for i, (_, fn) in enumerate(todo):
-                ctx.progress(i / len(todo), "컷 연결 처리 화면 만드는 중")
+            t0, dec2, need = time.time(), dec, todo
+            if sharp:
+                # 선명도까지 다 정한 뒤 화면을 만든다 → 뒤 클립 전체 화면과 처리 구간을 한 번만 만든다.
+                # (중간본 46까지는 적용한 뒤에 선명도를 재어 같은 화면을 처음부터 다시 만들었다)
+                ctx.progress(0, "선명도를 재는 중")
+                try:
+                    fx = self._sharp_fx(tl2, pair, ctx)
+                except Exception as e:      # noqa: BLE001  선명도를 못 재도 컷 연결은 그대로 한다
+                    if isinstance(e, Cancelled):
+                        raise
+                    api._log.exception("선명도 맞춤을 계산하지 못함 %s", pair)
+                    api._notify({"type": "error", "text": f"선명도를 맞추지 못했습니다 (컷 연결은 그대로 합니다): {e}"})
+                    fx = None
+                dec2 = dict(dec, sharpfx=fx)
+                need = self._needed(p, ops.set_user_match(tl2, pair[1], fx, drop=[ops.USER_MATCH]) if fx else tl2, pair)
+            for i, (_, fn) in enumerate(need):
+                ctx.progress(i / len(need), "컷 연결 처리 화면 만드는 중")
                 fn(ctx)
-            api._log.info("컷 연결 처리 화면 준비 끝 %s (%s, %.1f초) → 적용", pair, names, time.time() - t0)
-            return {"pair": pair, "dec": dec, "ranges": ranges, "auto": auto, "msg": msg}
+            api._log.info("컷 연결 처리 화면 준비 끝 %s (%s, %.1f초) → 적용", pair, ", ".join(t[0] for t in need), time.time() - t0)
+            return {"pair": pair, "dec": dec2, "ranges": ranges, "auto": auto, "msg": msg}
         api._q.add("seamprep", run, lane="seam", prio=11, key=key, label="컷 연결 처리 화면", tag="-".join(pair))
         api._push_jobs()
         api._notify({"type": "seams"})
@@ -1132,10 +1115,13 @@ class SeamDesk:
             a, b = ab
             ar, br = ranges
             self._clamp_end(dec, a, api._ed.project.media_by_id())
+            mk = self.flow.get(pair) or (f"seamapply-{b.id}-{api._ed.history.rev}" if dec.get("sharpfx") else None)     # 선명도까지 되돌리기 한 단계
             try:
-                api._ed.do("set_nfc_seam", merge=self.flow.get(pair), left=a.id, right=b.id, a_end=dec["a_end"], b_start=dec["b_start"],
+                api._ed.do("set_nfc_seam", merge=mk, left=a.id, right=b.id, a_end=dec["a_end"], b_start=dec["b_start"],
                            pre=dec["pre"], post=dec["post"], p=dec["p"], info=dec["info"], grade=dec["grade"],
                            media_dur=api._ed.media_dur(), fit=dec.get("fit"), match=dec.get("match"))
+                if dec.get("sharpfx"):
+                    api._ed.do("set_user_match", merge=mk, clip_id=b.id, fx=dec["sharpfx"], drop=[ops.USER_MATCH])
             except ops.EditError as e:
                 api._log.warning("컷 연결 적용 실패 %s: %s", pair, e)
                 self.sharp_req.pop(pair, None)
@@ -1143,10 +1129,8 @@ class SeamDesk:
                 self._apply_failed(pair, dec, ranges, auto, e)
                 return
         self.seen.add(pair)
-        if self.sharp_req.pop(pair, False) and dec.get("method") != "plain":
-            self._queue_sharp(pair)            # 이어짐 + 선명도 맞춤: 붙인 뒤 뒤 클립에 (처리 구간이 끝난 뒤부터 서서히)
-        elif pair not in self.sharp_req:
-            self.sharp_wait.discard(pair)
+        self.sharp_req.pop(pair, None)
+        self.sharp_wait.discard(pair)
         api._log.info("컷 연결 적용 %s: %s%s, 앞 끝 %s · 뒤 시작 %s, 처리 구간 %d/%d프레임", pair, dec["method"],
                       " (자동)" if auto else "", dec["a_end"], dec["b_start"], dec["pre"] // sw.FRAME, dec["post"] // sw.FRAME)
         if msg != "":

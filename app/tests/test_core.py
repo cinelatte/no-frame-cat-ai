@@ -726,7 +726,7 @@ class OpsTest(unittest.TestCase):
         end(a)
         self.assertIsNone(card("c1-c2"))                 # 이 자리 끝 → 카드 끝 (화면은 Done!)
         self.assertEqual(bubble(), "Processing cuts 1/2")   # 말풍선 = 끝난 곳 수
-        s1 = add("seamsharp", 3, "c2-c3")
+        s1 = add("seamprep", 3, "c2-c3")
         end(b)
         c = card("c2-c3")
         self.assertIsNotNone(c)                          # 이음매는 끝났어도 뒷일이 남아 카드가 남음
@@ -734,7 +734,7 @@ class OpsTest(unittest.TestCase):
         self.assertGreater(c["f"], 0.4)
         self.assertIn("처리 중", c["title"])
         s1.status = "run"
-        self.assertIn("선명도 맞추는 중", card("c2-c3")["detail"])
+        self.assertIn("처리 화면 준비하는 중", card("c2-c3")["detail"])
         end(s1)
         self.assertIsNone(card("c2-c3"))
         self.assertIsNone(bubble())
@@ -1918,6 +1918,75 @@ class OutfitTest(unittest.TestCase):
         k0 = resolve.seam_key(s, a, b, {"m1": "s1", "m2": "s2"})
         ed.do("set_outfit", sets={a.id: {"mult": 1.0}})
         self.assertNotEqual(k0, resolve.seam_key(s, ed.timeline.find(a.id)[1], b, {"m1": "s1", "m2": "s2"}))
+
+
+class SharpOnceTest(unittest.TestCase):
+    """중간본 47: 이어짐 + 선명도 맞춤 — 선명도까지 정한 뒤에 화면을 만들어, 같은 화면을 두 번 만들지 않는다."""
+
+    def setup(self, gain, need=True):
+        from nfcedit.api import Api
+        a = Api(tempfile.mkdtemp())
+        self.made, q = [], []
+        ed = editor(3)
+        a._ed.history = History(ed.project)
+        d = a._seams
+        d.auto = False
+        a._changed_async = a._push_jobs = lambda *x: None
+        a._q.add = lambda kind, fn, **k: q.append((kind, fn, k)) or type("J", (), {})()
+        fx = Fx("color_match", ops.SEAM_MATCH, p={"ck": "c-1", "strength": 0.0, "sharp": 1.0}) if gain else None
+
+        def sharp(tl, pair, ctx):
+            if gain == "error":
+                raise RuntimeError("시험")
+            self.assertEqual(tl.find(pair[1])[1].src_in, 6 * F)               # 다시 자른 뒤 클립으로 잰다
+            return fx
+        d._sharp_fx = sharp
+
+        def needed(p, tl, pair):
+            has = any(x.id == ops.SEAM_MATCH for x in tl.find(pair[1])[1].fx)
+            return [("색감 화면", lambda ctx: self.made.append(has))] if need else []
+        d._needed = needed
+        x, y, _ = vclips(a._ed.timeline)
+        pair, rg = (x.id, y.id), ((x.src_in, x.src_in + x.dur), (y.src_in, y.src_in + y.dur))
+        d.sharp_req[pair] = True
+        d.sharp_wait.add(pair)
+        dec = {"method": "hold", "a_end": 110 * F, "b_start": 6 * F, "pre": 2 * F, "post": 2 * F, "grade": {"gk": "g"}, "fit": None,
+               "p": {"orig": rg[0] + rg[1], "method": "hold"}, "info": {}}
+        return a, d, pair, dec, rg, q
+
+    def run_job(self, a, d, q):
+        kind, fn, _ = q.pop()
+        self.assertEqual(kind, "seamprep")
+        ctx = type("C", (), {"progress": lambda *x: None, "check": lambda *x: None})()
+        d.on_done(type("J", (), {"kind": kind, "result": fn(ctx)})())
+
+    def test_measured_before_rendering(self):
+        a, d, pair, dec, rg, q = self.setup(True)
+        before = a._ed.project
+        d._prepare(pair, dec, rg)
+        self.assertEqual(len(q), 1)
+        self.assertEqual(a._ed.project, before)                               # 다 만들 때까지 타임라인은 그대로
+        self.run_job(a, d, q)
+        self.assertEqual(self.made, [True])                                   # 선명도가 든 모습으로 한 번만
+        self.assertEqual([x.id for x in vclips(a._ed.timeline)[1].fx], [ops.SEAM_GRADE, ops.SEAM_MATCH])
+        self.assertEqual((q, d.sharp_wait, d.sharp_req), ([], set(), {}))
+        a._ed.undo()
+        self.assertEqual(a._ed.project, before)                               # 되돌리기 한 번
+
+    def test_measured_even_if_nothing_to_render(self):
+        a, d, pair, dec, rg, q = self.setup(True, need=False)
+        d._prepare(pair, dec, rg)
+        self.run_job(a, d, q)
+        self.assertIn(ops.SEAM_MATCH, [x.id for x in vclips(a._ed.timeline)[1].fx])
+
+    def test_no_difference_or_failure_keeps_the_join(self):
+        for gain in (None, "error"):
+            a, d, pair, dec, rg, q = self.setup(gain)
+            d._prepare(pair, dec, rg)
+            self.run_job(a, d, q)
+            self.assertEqual(self.made, [False])
+            self.assertEqual([x.id for x in vclips(a._ed.timeline)[1].fx], [ops.SEAM_GRADE])
+            self.assertEqual((d.sharp_wait, d.sharp_req), (set(), {}))
 
 
 class LongVideoTest(unittest.TestCase):

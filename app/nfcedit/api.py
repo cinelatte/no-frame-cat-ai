@@ -1419,7 +1419,7 @@ class Api:
         self._tasks.on_job(job, what)
         if job.kind == "diag":
             self._diag.on_job_end(job, what)
-        if what in ("error", "cancel") and job.kind == "seamsharp" and job.tag:
+        if what in ("error", "cancel") and job.kind == "seamprep" and job.tag:
             self._seams.sharp_wait.discard(tuple(job.tag.split("-")))        # 기다리는 자리가 막히지 않게
         if what in ("error", "cancel") and str(job.key or "").startswith("aiseam-"):
             self._seams.eye.on_fail(job)

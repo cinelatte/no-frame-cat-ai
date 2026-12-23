@@ -13,13 +13,13 @@ import time
 
 GROUPS = {   # 말풍선 묶음: (수를 세는 일, 묶음을 이어 주는 일)
     "cutscan": ({"seamkind"}, {"seamkind", "seamstill"}),
-    "cutwork": ({"seamsimple", "seam"}, {"seamsimple", "seam", "seamapply", "seamprep", "seamsharp"}),
+    "cutwork": ({"seamsimple", "seam"}, {"seamsimple", "seam", "seamapply", "seamprep"}),
 }
-CUT_KINDS = {"seamkind", "seamstill", "seamsimple", "seam", "seamapply", "seamprep", "seamsharp"}
-CUT_WORK = {"seamsimple", "seam", "seamapply", "seamprep", "seamsharp"}
+CUT_KINDS = {"seamkind", "seamstill", "seamsimple", "seam", "seamapply", "seamprep"}
+CUT_WORK = {"seamsimple", "seam", "seamapply", "seamprep"}
 STAGE = {"seamkind": "컷 연결 판단하는 중", "seamstill": "정지 구간 찾는 중", "seam": "이음매 만드는 중",
          "seamsimple": "바로 붙이는 중", "seamapply": "적용하는 중", "seamprep": "처리 화면 준비하는 중",
-         "seamsharp": "선명도 맞추는 중", "colormatch": "색감 맞추는 중"}
+         "colormatch": "색감 맞추는 중"}
 SMALL = [   # 말풍선에만: (일 종류, 영어 문구)
     ({"cadence"}, "Checking frames"),
     ({"proxy"}, "Making proxies"),
