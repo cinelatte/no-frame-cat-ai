@@ -27,6 +27,7 @@ from .player import NullViewer
 from .outfitdesk import OutfitDesk
 from .punchdesk import PunchDesk
 from .trimdesk import TrimDesk
+from .leveldesk import LevelDesk
 from .seams import SeamDesk
 from .sound import SoundDesk
 from .tasks import Tasks
@@ -102,6 +103,7 @@ class Api:
         self._seams = SeamDesk(self)
         self._outfit = OutfitDesk(self)
         self._trim = TrimDesk(self)
+        self._levels = LevelDesk(self)
         self._punch = PunchDesk(self)
         self._sound = SoundDesk(self)
         self._tasks = Tasks(self)
@@ -585,7 +587,7 @@ class Api:
         if op not in ops.OPS:
             raise ValueError(f"알 수 없는 동작: {op}")
         kw = dict(kw or {})
-        if op in ("trim", "trim_cut", "set_xfade"):
+        if op in ("trim", "trim_cut", "sound_cut", "sound_pull", "set_xfade"):
             kw.setdefault("media_dur", self._ed.media_dur())
         if op == "set_fx" and isinstance(kw.get("fx"), dict):
             kw["fx"] = Fx.load(kw["fx"])
@@ -2033,6 +2035,18 @@ class Api:
         return self._outfit.ai_check(clip_id, pos)
 
     # ── 펀치 인 (중간본 48) ───────────────────────────────
+    @safe
+    def sound_join(self, left, right):
+        """두 영상 사이의 소리가 어디서 바뀌는지와 옮길 수 있는 길이."""
+        tl = self._ed.timeline
+        room = ops.sound_room(tl, left, right, self._ed.media_dur())
+        return {"off": ops.sound_offset(tl, left, right), "room": room and list(room)}
+
+    @safe
+    def levels(self, clip_ids=(), ref=None, kinds=None):
+        """컷마다 다른 음량 고르게: 지금 크기와 제안."""
+        return {"rows": self._levels.look(clip_ids or (), ref, kinds)}
+
     @safe
     def trim_frames(self, clip_id, first, n=1, width=200):
         """트림 화면: 그 클립 소재의 프레임들 {번호: 화면}."""

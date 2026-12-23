@@ -2121,6 +2121,97 @@ class TrimCutTest(unittest.TestCase):
         self.assertEqual((live(tl), live(x), live(ops.trim_cut(x, a.id, b.id, a_end=120 * F))), (True, False, True))
 
 
+class SoundJoinTest(unittest.TestCase):
+    """중간본 49: 소리 잇기 · 음량 고르게."""
+
+    def setUp(self):
+        self.ed = ed = editor(3)
+        a, b, _ = vclips(ed.timeline)
+        self.p = dict(left=a.id, right=b.id)
+        self.md = ed.media_dur()
+        self.a = lambda: [(c.start // F, c.dur // F, c.src_in // F) for c in aclips(ed.timeline)]
+        self.v = lambda: [(c.start // F, c.dur // F, c.src_in // F) for c in vclips(ed.timeline)]
+
+    def do(self, op, **k): self.ed.do(op, media_dur=self.md, **self.p, **k)
+
+    def test_nothing_left(self):
+        """생성한 영상을 끝까지 다 썼으면 넘길 소리가 없다 → 화면을 줄여서 넘긴다."""
+        self.assertEqual(ops.sound_room(self.ed.timeline, **self.p, media_dur=self.md), (0, 0))
+        rev = self.ed.history.rev
+        self.do("sound_cut", off=12 * F)
+        self.assertEqual(self.ed.history.rev, rev)
+        self.do("sound_pull", d=12 * F)
+        self.assertEqual(self.v(), [(0, 108, 0), (108, 120, 0), (228, 120, 0)])
+        self.assertEqual(self.a(), [(0, 120, 0), (120, 108, 12), (228, 120, 0)])         # 앞 소리는 끝까지, 뒤 소리는 화면과 맞는 채
+        self.ed.undo()
+        self.do("sound_pull", d=-12 * F)
+        self.assertEqual(self.v(), [(0, 120, 0), (120, 108, 12), (228, 120, 0)])
+        self.assertEqual(self.a(), [(0, 108, 0), (108, 120, 0), (228, 120, 0)])
+
+    def test_move_and_trim(self):
+        self.do("trim_cut", a_end=100 * F, b_start=None)
+        self.do("trim_cut", b_start=10 * F)
+        self.assertEqual(ops.sound_room(self.ed.timeline, **self.p, media_dur=self.md), (10 * F, 20 * F))
+        v = self.v()
+        self.do("sound_cut", off=8 * F)
+        self.assertEqual((self.v(), self.a()[:2]), (v, [(0, 108, 0), (108, 102, 18)]))
+        self.assertEqual(ops.sound_room(self.ed.timeline, **self.p, media_dur=self.md), (10 * F, 20 * F))   # 옮긴 뒤에도 같은 자리 기준
+        x = next(s for s in self.ed.timeline.seams if s.kind == "xfade" and s.left == aclips(self.ed.timeline)[0].id)
+        self.assertTrue(x.pre and x.post)
+        self.do("sound_cut", off=-99 * F)                                                 # 있는 데까지만
+        self.assertEqual(self.a()[:2], [(0, 90, 0), (90, 120, 0)])
+        self.do("sound_cut", off=5 * F)
+        self.do("trim_cut", a_end=97 * F)                                                 # 소리를 넘긴 채로 다듬기: 소리는 이어진 채
+        self.assertEqual(self.v()[:2], [(0, 97, 0), (97, 110, 10)])
+        self.assertEqual(self.a()[:2], [(0, 102, 0), (102, 105, 15)])
+        ops.check(self.ed.timeline, self.md)
+        self.do("sound_cut", off=0)
+        self.assertEqual(self.a(), self.v())
+
+    def test_random_edits_stay_in_sync(self):
+        import random
+        r = random.Random(7)
+        for _ in range(400):
+            op = r.choice(("trim_cut", "sound_cut", "sound_pull", "undo"))
+            tl = self.ed.timeline
+            a, b = tl.find(self.p["left"])[1], tl.find(self.p["right"])[1]
+            if op == "undo":
+                self.ed.undo()
+                if len(vclips(self.ed.timeline)) < 3:
+                    self.ed.redo()
+            elif op == "trim_cut":
+                self.do(op, a_end=a.src_in + a.dur + r.randint(-9, 9) * F if r.random() < .6 else None, b_start=b.src_in + r.randint(-9, 9) * F if r.random() < .6 else None)
+            else:
+                self.do(op, **{"off" if op == "sound_cut" else "d": r.randint(-20, 20) * F})
+            tl = self.ed.timeline
+            ops.check(tl, self.md)
+            for v, s in zip(vclips(tl), aclips(tl)):
+                self.assertEqual(v.start - v.src_in, s.start - s.src_in)                   # 어느 때나 화면과 소리가 맞는다
+            for x, y in zip(aclips(tl), aclips(tl)[1:]):
+                self.assertEqual(x.end, y.start)
+            for x, y in zip(vclips(tl), vclips(tl)[1:]):
+                self.assertEqual(x.end, y.start)
+
+    def test_level_advice(self):
+        import numpy as np
+        from nfcedit import leveldesk as L
+        n = 16000 * 5
+        rng = np.random.default_rng(1)
+        air = rng.normal(0, .01, n).astype(np.float32)
+        talk = air.copy()
+        talk[16000:32000] += .3 * np.sin(np.arange(16000) * .06)
+        m = lambda x: L.measure(x)                                                        # noqa: E731
+        self.assertAlmostEqual(m(air * 2)["lufs"] - m(air)["lufs"], 6.02, 1)
+        rows = [dict(id=i, **m(x)) for i, x in (("t1", talk), ("t2", talk * .5), ("t3", talk), ("a1", air), ("a2", air * 1.05), ("a3", air * .4), ("z", air * 0))]
+        got = {r["id"]: (r["kind"], r["d"]) for r in L.advise(rows)}
+        self.assertEqual({k: v[0] for k, v in got.items()}, {"t1": "act", "t2": "act", "t3": "act", "a1": "amb", "a2": "amb", "a3": "amb", "z": "none"})
+        self.assertAlmostEqual(got["t2"][1], 6.0, 1)
+        self.assertAlmostEqual(got["a3"][1], 8.0, 1)
+        self.assertEqual((got["t1"][1], got["a1"][1], got["a2"][1], got["z"][1]), (0, 0, 0, 0))   # 1dB보다 작은 차이는 그대로
+        loud = L.advise([dict(id="p", lufs=-30.0, spread=20, peak=-3.0), dict(id="q", lufs=-20.0, spread=20, peak=-2.0)], ref="q")
+        self.assertEqual(loud[0]["d"], 2.0)                                               # 찢어지지 않는 데까지만
+
+
 class SharpOnceTest(unittest.TestCase):
     """중간본 47: 이어짐 + 선명도 맞춤 — 선명도까지 정한 뒤에 화면을 만들어, 같은 화면을 두 번 만들지 않는다."""
 

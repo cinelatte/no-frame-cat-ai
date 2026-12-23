@@ -1013,9 +1013,10 @@ def seam_retrim(tl, left, right, a_end, b_start, media_dur=None):
     if D < 0:
         before = {c.id: (tr.id, c) for tr, c in rest.clips()}
         cut_ids = {tr.id for tr in _tracks(rest, kinds=("video", "audio"))} - soft
-        rest = delete_range(rest, cut, cut - D, track_ids=cut_ids, ripple=True)
-        rest = _shorten_text(rest, cut, cut - D, soft)
-        rest = _join_audio(rest, before, cut, cut - D)
+        lo = cut + min(da, 0)                # 실제로 잘려 나가는 시간 (뒤 클립이 짧아도 그다음 클립은 건드리지 않는다)
+        rest = delete_range(rest, lo, lo - D, track_ids=cut_ids, ripple=True)
+        rest = _shorten_text(rest, lo, lo - D, soft)
+        rest = _join_audio(rest, before, lo, lo - D)
     elif D > 0:
         grow = {c.id for tr, c in rest.clips() if tr.id in soft and c.start < cut < c.end}
         rest = _shift_after(rest, cut, D)
@@ -1048,7 +1049,88 @@ def trim_cut(tl, left, right, a_end=None, b_start=None, media_dur=None):
     if a_end is not None and b_start is not None:             # 컷 자리만: 한쪽이 막히면 그만큼만
         d = min(abs(a1 - a0), abs(b1 - b0))
         a1, b1 = a0 + (d if a1 > a0 else -d), b0 + (d if b1 > b0 else -d)
-    return seam_retrim(tl, left, right, a1, b1, media_dur)
+    off = sound_offset(tl, left, right)
+    if not off:
+        return seam_retrim(tl, left, right, a1, b1, media_dur)
+    # 소리가 컷을 넘어가 있으면: 잠시 컷에 맞춰 두고 다듬은 뒤 되돌린다 (이어 둔 소리 가운데가 잘리지 않게)
+    tl = seam_retrim(sound_cut(tl, left, right, 0, media_dur), left, right, a1, b1, media_dur)
+    return sound_cut(tl, left, right, off, media_dur)
+
+
+# ── 소리 잇기: 소리가 바뀌는 자리를 화면이 바뀌는 자리와 다르게 (중간본 49) ─────
+
+def sound_pair(tl, left, right):
+    """두 영상 클립에 연결된 소리 클립 중 같은 트랙에서 맞닿은 짝 (소리가 컷을 넘어가 있어도 찾는다)."""
+    _, a = tl.find(left)
+    _, b = tl.find(right)
+    if a is None or b is None or not a.link or not b.link or a.link == b.link:
+        return None
+    for tr in tl.tracks:
+        if tr.kind == "audio":
+            for x, y in zip(tr.clips, tr.clips[1:]):
+                if x.link == a.link and y.link == b.link and x.end == y.start:
+                    return tr, x, y
+    return None
+
+
+def sound_offset(tl, left, right):
+    """소리가 바뀌는 자리 - 화면이 바뀌는 자리 (틱). +면 앞 소리가 뒤 컷까지, -면 뒤 소리가 먼저."""
+    got = sound_pair(tl, left, right)
+    return got[1].end - tl.find(left)[1].end if got else 0
+
+
+def sound_room(tl, left, right, media_dur=None):
+    """소리를 옮길 수 있는 끝 → (뒤 소리를 먼저 들려줄 수 있는 길이, 앞 소리를 더 이어 갈 수 있는 길이). 화면 컷 기준."""
+    got = sound_pair(tl, left, right)
+    if not got:
+        return None
+    u, (_, x, y) = tl.frame, got
+    off = x.end - tl.find(left)[1].end
+    tail = (media_dur or {}).get(x.media, x.src_in + x.dur) - (x.src_in + x.dur)
+    late = off + max(0, min(tail // u * u, y.dur - u))
+    early = -off + max(0, min(y.src_in, x.dur - u))
+    return max(0, early), max(0, late)
+
+
+def sound_cut(tl, left, right, off, media_dur=None):
+    """소리가 바뀌는 자리를 화면 컷에서 off만큼 옮긴다 (+ 앞 소리를 더 이어 감 · - 뒤 소리를 먼저). 갈 수 있는 데까지만.
+    화면과 다른 소리는 그대로다. 바뀌는 자리는 짧게 겹쳐 '틱' 소리가 나지 않게 한다 (정해 둔 겹쳐 잇기는 지킨다)."""
+    got = sound_pair(tl, left, right)
+    if not got:
+        raise EditError("영상과 연결된 두 소리가 맞닿아 있지 않습니다")
+    tr, x, y = got
+    if tr.lock:
+        raise EditError("잠긴 트랙입니다")
+    early, late = sound_room(tl, left, right, media_dur)
+    u = tl.frame
+    d = max(-early, min(late, round(int(off) / u) * u)) - (x.end - tl.find(left)[1].end)
+    if not d:
+        return tl
+    old = next((s for s in tl.seams if s.kind == "xfade" and s.left == x.id and s.right == y.id), None)
+    new = {x.id: replace(x, dur=x.dur + d), y.id: replace(y, start=y.start + d, src_in=y.src_in + d, dur=y.dur - d)}
+    tl = _set_tracks(tl, [replace(t, clips=tuple(new.get(c.id, c) for c in t.clips)) if t.id == tr.id else t for t in tl.tracks])
+    if old and old.p.get("len"):
+        return set_xfade(tl, x.id, y.id, old.p["len"], media_dur)
+    x, y = new[x.id], new[y.id]
+    tail = max(0, (media_dur or {}).get(x.media, 0) - (x.src_in + x.dur))
+    pre, post = min(XFADE // 2, y.src_in, x.dur), min(XFADE // 2, tail, y.dur)
+    keep = replace(tl, seams=tuple(s for s in tl.seams if not (s.kind == "xfade" and s.left == x.id and s.right == y.id)))
+    return set_seam(keep, x.id, y.id, "xfade", pre=pre, post=post) if pre + post > 0 else keep
+
+
+def sound_pull(tl, left, right, d, media_dur=None):
+    """남은 소리가 없을 때: 화면을 줄여서 소리를 넘긴다. d>0 앞 화면을 d만큼 먼저 넘기고 앞 소리는 끝까지 ·
+    d<0 뒤 화면을 그만큼 늦게 시작하고 뒤 소리는 처음부터. 전체 길이는 d만큼 짧아진다."""
+    (_, a), (_, b) = tl.find(left), tl.find(right)
+    off, u = sound_offset(tl, left, right), tl.frame
+    n = min(abs(int(d)) // u * u, (a if d > 0 else b).dur - u)
+    if n <= 0:
+        return tl
+    if d > 0:
+        tl = trim_cut(tl, left, right, a_end=a.src_in + a.dur - n, media_dur=media_dur)
+    else:
+        tl = trim_cut(tl, left, right, b_start=b.src_in + n, media_dur=media_dur)
+    return sound_cut(tl, left, right, off + (n if d > 0 else -n), media_dur)
 
 
 def _audio_pair(tl, left, right):
@@ -1395,7 +1477,7 @@ OPS = {
     "place": place, "append_media": append_media, "insert": insert,
     "split": split, "delete_range": delete_range, "delete_clips": delete_clips,
     "ripple_delete_clips": ripple_delete_clips,
-    "trim": trim, "trim_cut": trim_cut, "move": move, "drop_clips": drop_clips, "drag_clips": drag_clips,
+    "trim": trim, "trim_cut": trim_cut, "sound_cut": sound_cut, "sound_pull": sound_pull, "move": move, "drop_clips": drop_clips, "drag_clips": drag_clips,
     "set_clip": set_clip, "set_fx": set_fx, "set_user_match": set_user_match, "set_outfit": set_outfit, "set_punch": set_punch, "cut_punch": cut_punch, "del_fx": del_fx, "unlink": unlink, "silence": silence,
     "set_seam": set_seam, "set_markers": set_markers,
     "set_transition": set_transition, "remove_seam": remove_seam,
@@ -1409,7 +1491,7 @@ OPS = {
 LABELS = {
     "add_track": "트랙 추가", "set_track": "트랙 설정", "remove_track": "트랙 지우기", "place": "놓기", "append_media": "영상 추가",
     "insert": "끼워 넣기", "split": "자르기", "delete_range": "구간 지우기", "delete_clips": "지우기", "ripple_delete_clips": "지우고 당겨 붙이기",
-    "trim": "다듬기", "trim_cut": "컷 다듬기", "move": "옮기기", "drop_clips": "옮기기", "drag_clips": "옮기기", "shift_audio": "음량", "set_clip": "클립 설정", "set_punch": "펀치 인", "cut_punch": "나누고 확대", "set_fx": "효과", "set_user_match": "색감만 맞추기", "set_outfit": "옷 색만 맞추기", "del_fx": "효과 지우기",
+    "trim": "다듬기", "trim_cut": "컷 다듬기", "sound_cut": "소리 잇기", "sound_pull": "소리 잇기", "move": "옮기기", "drop_clips": "옮기기", "drag_clips": "옮기기", "shift_audio": "음량", "set_clip": "클립 설정", "set_punch": "펀치 인", "cut_punch": "나누고 확대", "set_fx": "효과", "set_user_match": "색감만 맞추기", "set_outfit": "옷 색만 맞추기", "del_fx": "효과 지우기",
     "unlink": "연결 풀기", "silence": "무음으로", "set_seam": "컷 연결 처리", "set_markers": "표시",
     "set_transition": "전환", "remove_seam": "전환 지우기",
     "move_track": "트랙 순서 바꾸기", "set_xform": "이미지 크기·위치",

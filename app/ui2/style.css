@@ -937,3 +937,12 @@ h4.aiH { font-size: 16px; font-weight: 800; letter-spacing: .01em; color: #fff; 
 .tmBtns { display: flex; align-items: center; gap: 5px; flex: none; } .tmBtns span { flex: 1; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .tmBtns i { font-style: normal; color: var(--mute); margin-left: 6px; }
 .tmBot { justify-content: center; flex-wrap: wrap; } .tmRoll { display: inline-flex; align-items: center; gap: 5px; }
 .tmOff { color: #ffd666; } .tmOff.ok { color: var(--mute); }
+
+/* 소리 잇기 · 음량 고르게 (중간본 49) */
+.sjPull { display: flex; flex-direction: column; gap: 5px; margin: 4px 0; } .sjPull button { text-align: left; }
+.lvR { display: grid; grid-template-columns: 18px 1fr auto auto auto; gap: 3px 6px; align-items: center; padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 12px; }
+.lvR .lvN { border: 0; background: none; padding: 0; height: 18px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; font-size: 12px; }
+.lvR b { grid-column: 3 / 6; text-align: right; font-weight: 500; font-variant-numeric: tabular-nums; } .lvR b.up { color: #8fd694; } .lvR b.dn { color: #ffb0a0; } .lvR.ok b { color: var(--mute); }
+.lvB { grid-column: 2 / 4; position: relative; height: 6px; background: var(--field); border-radius: 3px; } .lvB i { position: absolute; inset: 0 auto 0 0; background: #4f9d80; border-radius: 3px; } .lvB u { position: absolute; top: -3px; width: 2px; height: 12px; background: #ffd666; }
+.lvR .mini { margin: 0; height: 18px; padding: 0 6px; } .lvR .mini.on { background: #ffd666; color: #2b2410; }
+.prop input[type=range] { accent-color: #ffd666; } .btnCol button.primary:not(:disabled) { background: var(--accent); color: #fff; }

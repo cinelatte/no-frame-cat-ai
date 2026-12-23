@@ -251,11 +251,11 @@ function nfcHtml(b) {
     style="left:${t2x(b.t)}px" title="${esc(tip)}${st ? "\n" + esc(st) + " — 줄일 수 있음" : ""}\n눌러서 방법 보기·바꾸기">${st ? '<b class="stl">⏸</b>' : ""}<i>${NFC_ICON[b.state] || "?"}</i>${b.state === "done" ? `<em>${esc(b.label)}</em>` : b.state === "busy" ? `<em>${esc(b.label === "분석 중" ? "분석 중" : "준비 중")}</em>` : ""}</div>`;
 }
 function openNfc(left, right) {
-  S.nfcSel = { left, right }; S.nfcD = null; S.sel.clear(); S.range = null; S.selSeam = null; S.focus = "timeline";
+  S.lv = null; S.nfcSel = { left, right }; S.nfcD = null; S.sel.clear(); S.range = null; S.selSeam = null; S.focus = "timeline";
   renderTimeline(); renderInspector(); loadNfc();
 }
 function loadNfc() {
-  const k = S.nfcSel; if (!k) return;
+  const k = S.nfcSel; if (!k || k.snd) return;
   api.seam_detail(k.left, k.right).then(r => {
     if (!S.nfcSel || S.nfcSel.left !== k.left || S.nfcSel.right !== k.right) return;
     if (!r.ok) { S.nfcSel = null; renderInspector(); return; }
@@ -282,7 +282,7 @@ function nfcInspector(body) {
   }
   h += `</div>`;
   h += `<div class="btnCol"><button data-nfc="trim" title="컷 앞뒤 화면을 나란히 보며 한 프레임씩 다듬습니다 (T)">트림 화면으로 다듬기</button>${cur ? '<button data-nfc="table">컷 체크리스트에서 다시 고르기</button>' : ""}</div>`;
-  h += punchSeamHtml();
+  h += punchSeamHtml() + sjHtml(d.left || S.nfcSel.left, d.right || S.nfcSel.right);
   if (d.ai) h += `<div class="aisay" data-st="${d.ai.state}">${esc(d.ai.text)}</div>`;
   if (d.ai_can && cur && cur.live && !(d.ai && ["busy", "fix"].includes(d.ai.state))) h += `<div class="btnCol"><button data-nfc="ai" title="지금 이 자리의 처리 화면을 AI가 눈으로 봅니다 (방법은 바꾸지 않음)">AI로 ${d.ai ? "다시 " : ""}검사</button></div>`;
   if (d.fail && !(cur && cur.method && cur.method !== "plain")) h += `<div class="note warn">${esc(d.fail)}</div>`;
@@ -958,6 +958,8 @@ function renderInspector() { renderInspector0(); sndWaveDraw(); if (S.sel.size =
 function renderInspector0() {
   const body = $("insBody"), v = S.v;
   if (S.autoRefFor && !(S.sel.size === 1 && S.sel.has(S.autoRefFor))) S.autoRefFor = null;   // 다른 것을 고르면 다음에 다시 자동
+  if (S.lv && !S.sel.size && !S.range) return lvInspector(body);
+  if (S.nfcSel && S.nfcSel.snd && !S.sel.size && !S.range) return sjInspector(body);
   if (S.nfcSel && !S.sel.size && !S.range) return nfcInspector(body);
   if (S.diagSel && S.ptab === "diag" && !S.sel.size && !S.range) return diagInspector(body);
   if (S.range && S.range.t1 > S.range.t0 && S.range.tid) return trackRangeInspector(body);
@@ -981,7 +983,7 @@ function renderInspector0() {
       return;
     }
     $("insTitle").textContent = "소리 작업";
-    body.innerHTML = `<div class="note">소리 클립을 누르면 음량·페이드 값과 소리 손질(배경음악 없애기·구간 채우기)이 여기에 보입니다.</div>${soundValuesHelp()}`;
+    body.innerHTML = `<div class="note">소리 클립을 누르면 음량·페이드 값과 소리 손질(배경음악 없애기·구간 채우기)이 여기에 보입니다.</div><div class="btnCol"><button data-lvopen title="컷마다 소리 크기를 재서 얼마나 올리고 내릴지 제안합니다">컷마다 다른 음량 고르게 맞추기…</button></div>${soundValuesHelp()}`;
     return;
   }
   if (S.sel.size === 1) {
@@ -1468,7 +1470,7 @@ function follow() {
 window.nfc = {
   onEvent(e) {
     if (!S.v) return;
-    if (e.type === "pos" || e.type === "play") trimPlayback(e);
+    if (e.type === "pos" || e.type === "play") { trimPlayback(e); aroundPlayback(e); }
     if (e.type === "pos" && !S.scrub) { S.pos = Math.min(e.t, S.v.end); renderPlayhead(); if (S.playing) follow(); else if (S.stage || S.stageFor) updateStage(); }
     else if (e.type === "play") { S.playing = e.playing; renderPlayhead(); updateStage(); }
     else if (e.type === "media") { if (e.media_rev !== S.mediaRev) loadThumbs(); }
@@ -1526,6 +1528,7 @@ const MENUS = {
     ["펀치 인: 120% 확대", "", () => punchAdd(punchIds(), "hold"), () => punchIds().length > 0],
     ["펀치 인: 서서히 당겨 들어가기", "", () => punchAdd(punchIds(), "in"), () => punchIds().length > 0],
     ["재생 위치에서 나누고 뒤를 확대", "", () => punchCut(), hasClips], null,
+    ["컷마다 다른 음량 고르게 맞추기…", "", () => lvOpen(), hasClips],
     ["배경음악 없애기", "", () => setNobgm(selSoundIds(), nobgmDefault()), () => selSoundIds().length > 0],
     ["구간을 배경 소리로 채우기", "", () => fillRange(), () => !!(S.range && S.range.t1 > S.range.t0)], null,
     ["색감 기준으로 정하기", "", () => { const c = selOne(); S.colorRef = c.id; status("색감 기준을 정했습니다. 맞출 클립을 고르고 '색감만 맞추기'를 누르세요"); }, () => !!selOne()],
@@ -1633,7 +1636,7 @@ const CMD = {
   "step_-10"() { api.step(-10); }, "step_+10"() { api.step(10); },
   mark_in() { const t1 = S.range ? S.range.t1 : S.v.end; S.range = { t0: S.pos, t1: Math.max(t1, S.pos + F()) }; renderRange(); renderInspector(); },
   mark_out() { const t0 = S.range ? S.range.t0 : 0; S.range = { t0: Math.min(t0, S.pos - F()), t1: S.pos }; if (S.range.t0 < 0) S.range.t0 = 0; renderRange(); renderInspector(); },
-  clear_marks() { S.range = null; S.sel.clear(); S.selSeam = null; renderTimeline(); renderInspector(); },
+  clear_marks() { S.lv = null; if (S.nfcSel && S.nfcSel.snd) S.nfcSel = null; S.range = null; S.sel.clear(); S.selSeam = null; renderTimeline(); renderInspector(); },
   add_transition() {
     // 재생 위치에서 가장 가까운 경계에 디졸브 (맨 앞·맨 뒤면 페이드)
     const sc = $("scroller").getBoundingClientRect();
@@ -2414,7 +2417,7 @@ function soundMenu(c, x, y, pt) {
   if (r) items.push("-", [rangeMuted(r.t0, r.t1, null, "fill", r.tid) ? "이 구간 채우기 풀기" : "이 구간 비슷한 배경 소리로 채우기", () => fillRange(c)],
     [rangeMuted(r.t0, r.t1, null, "mute", r.tid) ? "이 구간 무음 풀기" : "이 구간 무음", () => CMD.silence()]);
   items.push("-", ["이 소리 저장… (MP3 · WAV · 영상)", () => clipSaveAsk(c)]);
-  items.push(...xfItems(c, x));
+  items.push(...xfItems(c, x), ...sjItems(c));
   if (sd && sd.state === "error") items.push("-", ["다시 해 보기", () => api.sound_retry(c.id).then(apply)]);
   if (sd && sd.state === "need" && (S.v.parts || {}).state !== "busy") items.push("-", ["배경음악 없애기 부품 받기", partsAsk]);
   showMenu(x, y, [...volItems(c, pt), ...items]);
@@ -2922,7 +2925,7 @@ $("headList").addEventListener("pointerdown", e => {
   window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
 }, true);
 function setMode(m) {
-  S.mode = m;
+  S.mode = m; S.nfcSel = null; S.lv = null;
   document.body.classList.toggle("mode-sound", m === "sound");
   laneHeights();
   for (const b of document.querySelectorAll("#nav [data-mode]")) b.classList.toggle("on", b.dataset.mode === m);
@@ -3979,6 +3982,106 @@ $("trim").addEventListener("click", ev => {
   if (q("[data-tmre]")) return api.seam_reanalyze(S.trim.left, S.trim.right).then(r => { apply(r); if (r.ok) status("지금 자리를 기준으로 다시 분석해 잇습니다. 다 되면 한 번에 바뀝니다"); });
   if (sd) renderTrim();
 });
+
+// ── 소리 잇기 (중간본 49): 소리가 바뀌는 자리를 화면 컷과 다르게 ───────────────
+// 앞 소리를 뒤 컷까지 이어 가거나(+) 뒤 소리를 먼저 들려준다(-). 남은 소리가 없으면 화면을 줄여서 넘길 수 있다.
+function playAround(t, sec = 1.5) {
+  S.around = Math.min(S.v.end, t + sec * TPS());
+  seek(Math.max(0, t - sec * TPS()), true);
+  api.play(true).then(r => { if (r && r.ok) { S.playing = r.playing; renderPlayhead(); } });
+}
+function aroundPlayback(e) {
+  if (S.around && e.type === "pos" && e.t >= S.around) { S.around = null; api.play(false); S.playing = false; renderPlayhead(); }
+  else if (S.around && e.type === "play" && !e.playing) S.around = null;
+}
+function sjHtml(l, r) {
+  const k = [l, r, S.v.rev].join();
+  if (!S.sj || S.sj.k !== k) api.sound_join(l, r).then(j => { if (!j.ok) return; S.sj = { k, l, r, off: j.off, room: j.room }; const b = $("sjBox"); if (b && b.dataset.k === k) b.innerHTML = sjBody(S.sj); });
+  const now = S.sj && S.sj.l === l && S.sj.r === r ? sjBody(S.sj) : "";
+  return `<div id="sjBox" data-k="${k}">${now}</div>`;
+}
+const sjSec = t => (Math.abs(t) / TPS()).toFixed(2).replace(/0$/, "") + "초";
+function sjBody(j) {
+  if (!j.room) return `<h4>소리 잇기</h4><div class="note">영상과 연결된 두 소리가 맞닿아 있을 때 쓸 수 있습니다.</div>`;
+  const [early, late] = j.room, md = S.sjWant && S.sjWant.k === j.l + j.r ? S.sjWant.md : j.off > 0 ? "late" : j.off < 0 ? "early" : "with", top = md === "late" ? late : early, val = md === "late" ? Math.max(0, j.off) : Math.max(0, -j.off);
+  const body = md === "with" ? "" : top >= F() ? `<div class="prop"><span class="k">길이</span><span class="v"><input type="range" data-sjbar="${md}" min="0" max="${Math.round(top / F())}" step="1" value="${Math.round(val / F())}" style="width:118px"> <output>${sjSec(val)}</output></span></div>
+      <div class="note">${md === "late" ? "화면이 뒤 컷으로 바뀐 뒤에도 앞 소리가 이만큼 더 들립니다." : "화면이 바뀌기 전에 뒤 컷의 소리가 이만큼 먼저 들립니다."} 최대 ${sjSec(top)} (남아 있는 소리만큼)</div>` : "";
+  const less = md !== "with" && top < TPS() * .3 ? `<div class="note">${md === "late" ? "앞 영상을 끝까지 써서 더 이어 갈 소리가 " + (top >= F() ? "거의 " : "") + "없습니다. 앞 화면을 조금 먼저 넘기면 앞 소리는 끝까지 들립니다." : "뒤 영상을 처음부터 써서 먼저 들려줄 소리가 " + (top >= F() ? "거의 " : "") + "없습니다. 뒤 화면을 조금 늦게 시작하면 뒤 소리는 처음부터 들립니다."}</div>
+      <div class="sjPull">${[.3, .5, 1].map(v => `<button data-sjpull="${md === "late" ? v : -v}">${md === "late" ? "앞 화면 " + v + "초 먼저 넘기기" : "뒤 화면 " + v + "초 늦게 시작"}</button>`).join("")}</div><div class="note">전체 길이가 그만큼 짧아지고, 뒤 클립은 모두 함께 당겨집니다.</div>` : "";
+  return `<h4>소리 잇기</h4><div class="piModes">${[["late", "앞 소리 이어 가기"], ["with", "컷과 같이"], ["early", "뒤 소리 먼저"]].map(([k, n]) => `<button data-sj="${k}" class="${md === k ? "on" : ""}">${n}</button>`).join("")}</div>${body}${less}
+    <div class="btnCol"><button data-sjplay title="컷 앞뒤 1.5초를 들어 봅니다">▶ 이어서 들어 보기</button></div>`;
+}
+function sjInspector(body) {
+  const { left, right } = S.nfcSel, a = findClip(left)[1], b = findClip(right)[1];
+  if (!a || !b) { S.nfcSel = null; return renderInspector0(); }
+  $("insTitle").textContent = "소리 잇기";
+  body.innerHTML = `<div class="prop"><span class="k">앞 영상</span><span class="v">${esc(a.name)}</span><span class="k">뒤 영상</span><span class="v">${esc(b.name)}</span></div>${sjHtml(left, right)}`;
+}
+function openSj(l, r) { S.lv = null; S.sel.clear(); S.range = null; S.selSeam = null; S.nfcSel = { left: l, right: r, snd: true }; renderTimeline(); renderInspector(); }
+function sjItems(c) {                        // 소리 클립 오른쪽 클릭 메뉴
+  const v = allClips().find(([tr, x]) => tr.kind === "video" && c.link && x.link === c.link); if (!v) return [];
+  const cs = videoCuts(), a = cs.find(x => x[1].id === v[1].id), b = cs.find(x => x[0].id === v[1].id);
+  const out = [...(a ? [["소리 잇기: 앞쪽 컷…", () => openSj(a[0].id, a[1].id)]] : []), ...(b ? [["소리 잇기: 뒤쪽 컷…", () => openSj(b[0].id, b[1].id)]] : [])];
+  return [...(out.length ? ["-", ...out] : []), "-", [selSoundIds().length > 1 ? `고른 소리 ${selSoundIds().length}개의 음량 고르게 맞추기…` : "컷마다 다른 음량 고르게 맞추기…", () => lvOpen(selSoundIds().length > 1 ? selSoundIds() : [])]];
+}
+document.addEventListener("click", e => {
+  const j = S.sj, q = s => e.target.closest(s); if (!j || !q("#sjBox")) return;
+  const run = (op, kw, say) => doOp(op, { left: j.l, right: j.r, ...kw }).then(r => { if (r && r.ok && say) status(say); return r; });
+  let b;
+  if ((b = q("[data-sj]"))) {
+    const md = b.dataset.sj, [early, late] = j.room, half = Math.round(TPS() / 2 / F()) * F(), top = md === "late" ? late : early;
+    S.sjWant = md === "with" ? null : { k: j.l + j.r, md };
+    if (md === "with") return j.off ? run("sound_cut", { off: 0 }, "소리와 화면이 함께 바뀝니다") : renderInspector();
+    if (top >= F() && (md === "late" ? j.off <= 0 : j.off >= 0)) return run("sound_cut", { off: (md === "late" ? 1 : -1) * Math.min(half, top) }, md === "late" ? "앞 소리를 뒤 컷까지 이어 갑니다" : "뒤 소리를 먼저 들려줍니다");
+    return renderInspector();
+  }
+  if ((b = q("[data-sjpull]"))) { const d = Math.round(+b.dataset.sjpull * TPS() / F()) * F(); return run("sound_pull", { d }, d > 0 ? "앞 화면을 먼저 넘기고 앞 소리는 끝까지 들립니다" : "뒤 화면을 늦게 시작하고 뒤 소리는 처음부터 들립니다"); }
+  if (q("[data-sjplay]")) { const c = findClip(j.r)[1]; if (c) playAround(c.start); }
+});
+document.addEventListener("input", e => { const el = e.target.closest("[data-sjbar]"); if (el) el.parentNode.querySelector("output").textContent = sjSec(el.value * F()); });
+document.addEventListener("change", e => {
+  const el = e.target.closest("[data-sjbar]"); if (!el || !S.sj) return;
+  doOp("sound_cut", { left: S.sj.l, right: S.sj.r, off: (el.dataset.sjbar === "late" ? 1 : -1) * el.value * F() });
+});
+
+// ── 컷마다 다른 음량 고르게 ────────────────────────────────
+function lvOpen(ids = []) {
+  S.sel.clear(); S.range = null; S.nfcSel = null; S.selSeam = null;
+  S.lv = { ids, rows: null, skip: new Set(), ref: null, kinds: {}, rev: -1 };
+  renderTimeline(); renderInspector();
+}
+function lvLoad() {
+  const L = S.lv; L.rev = S.v.rev;
+  api.levels(L.ids, L.ref, L.kinds).then(r => { if (S.lv !== L) return; if (!r.ok) { S.lv = null; toast(r.error, { err: true }); } else L.rows = r.rows; renderInspector(); });
+}
+const LV_KIND = { act: "대사·효과음", amb: "배경 소리", none: "소리 없음" };
+function lvInspector(body) {
+  const L = S.lv; $("insTitle").textContent = "음량 고르게 맞추기";
+  if (L.rev !== S.v.rev) lvLoad();
+  if (!L.rows) { body.innerHTML = '<div class="note">컷마다 소리 크기를 재는 중입니다…</div>'; return; }
+  const go = L.rows.filter(r => r.d && !L.skip.has(r.id)), lo = Math.min(-50, ...L.rows.map(r => r.lufs)), w = v => Math.max(2, Math.min(100, (v - lo) / (-8 - lo) * 100));
+  const row = r => `<div class="lvR${r.d ? "" : " ok"}"><label><input type="checkbox" data-lv="${r.id}" ${r.d && !L.skip.has(r.id) ? "checked" : ""}${r.d ? "" : " disabled"}></label>
+      <button class="lvN" data-lvgo="${r.start}" title="${esc(r.name)} — 눌러서 이 자리로">${esc(r.name)}</button><b class="${r.d > 0 ? "up" : r.d < 0 ? "dn" : ""}">${r.d ? (r.d > 0 ? "+" : "") + r.d.toFixed(1) + " dB" : r.kind === "none" ? "—" : "알맞음"}</b>
+      <span class="lvB"><i style="width:${w(r.lufs)}%"></i>${r.d ? `<u style="left:${w(r.lufs + r.d)}%"></u>` : ""}</span>
+      ${r.kind === "none" ? "" : `<button class="mini" data-lvkind="${r.id}" title="무리를 잘못 봤으면 눌러서 바꿉니다">${LV_KIND[r.kind]}</button><button class="mini${L.ref === r.id ? " on" : ""}" data-lvref="${r.id}" title="같은 무리를 이 컷의 크기에 맞춥니다">기준</button>`}</div>`;
+  const part = k => { const g = L.rows.filter(r => r.kind === k); return g.length ? `<h4>${LV_KIND[k]} · ${g.length}개</h4>${g.map(row).join("")}` : ""; };
+  body.innerHTML = `<div class="note">막대가 지금 크기, 노란 선이 맞춘 뒤 크기입니다. 대사가 있는 컷과 배경 소리만 있는 컷은 따로 맞춥니다.</div>${part("act")}${part("amb")}${part("none")}
+    <div class="btnCol" style="margin-top:10px"><button class="primary" data-lvapply ${go.length ? "" : "disabled"}>${go.length ? `고른 ${go.length}개에 적용` : "고칠 것이 없습니다"}</button><button data-lvclose>닫기</button></div>
+    <div class="note">적용한 뒤 들어 보고, 되돌리려면 Ctrl+Z를 누르면 됩니다. 1 dB보다 작은 차이는 그대로 둡니다.</div>`;
+}
+document.addEventListener("click", e => {
+  const q = s => e.target.closest(s); if (q("[data-lvopen]")) return lvOpen();
+  const L = S.lv; if (!L || !L.rows || !q("#insBody")) return; let b;
+  if ((b = q("[data-lvgo]"))) { seek(+b.dataset.lvgo, true); follow(); }
+  else if ((b = q("[data-lvkind]"))) { const r = L.rows.find(x => x.id === b.dataset.lvkind); L.kinds[r.id] = r.kind === "act" ? "amb" : "act"; lvLoad(); }
+  else if ((b = q("[data-lvref]"))) { L.ref = L.ref === b.dataset.lvref ? null : b.dataset.lvref; lvLoad(); }
+  else if (q("[data-lvclose]")) { S.lv = null; renderInspector(); }
+  else if (q("[data-lvapply]")) {
+    const go = L.rows.filter(r => r.d && !L.skip.has(r.id));
+    api.batch(go.map(r => ["shift_audio", { clip_ids: [r.id], d: r.d }]), "음량 고르게").then(r => { apply(r); if (r.ok) status(`소리 ${go.length}개의 음량을 맞췄습니다`); });
+  }
+});
+document.addEventListener("change", e => { const b = e.target.closest("[data-lv]"); if (!b || !S.lv) return; b.checked ? S.lv.skip.delete(b.dataset.lv) : S.lv.skip.add(b.dataset.lv); renderInspector(); });
 
 window.__nfcTest = { canvasClick, setNobgm, nobgmDefault, partsAsk, onTasks, renderDiag, diagAsk, api, apply: r => apply(r) };
 })();
