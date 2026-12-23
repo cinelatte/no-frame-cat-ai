@@ -2031,8 +2031,12 @@ class Api:
         return self._outfit.ai_pick(clip_id, pos)
 
     @safe
-    def outfit_ai_check(self, clip_id, pos):
-        return self._outfit.ai_check(clip_id, pos)
+    def outfit_ai_check(self, clip_id, pos, many=False):
+        return self._outfit.ai_check(clip_id, pos, bool(many))
+
+    @safe
+    def outfit_ai_tune(self, clip_id, pos):
+        return self._outfit.ai_tune(clip_id, pos)
 
     # ── 펀치 인 (중간본 48) ───────────────────────────────
     @safe
@@ -2089,7 +2093,7 @@ class Api:
 
     @safe
     def outfit_set(self, clip_id, vals):
-        """오른쪽 칸의 막대 (이미 적용한 클립). vals: {"keep"|"bright"|"mult": 값}."""
+        """오른쪽 칸의 막대 (이미 적용한 클립). vals: {"keep"|"bright"|"mult"|"tone": 값}."""
         from .outfitdesk import LIMIT
         _, c = self._ed.timeline.find(clip_id)
         x = next((x for x in c.fx if x.id == ops.OUTFIT), None)
@@ -2097,7 +2101,10 @@ class Api:
             raise ValueError("옷 색을 맞춘 클립이 아닙니다")
         ok = LIMIT if x.p.get("v") else ("mult",)              # 중간본 43에서 적용한 것은 진하기만
         v = {k: round(float(min(LIMIT[k][1], max(LIMIT[k][0], n))), 3) for k, n in (vals or {}).items() if k in ok}
-        self._outfit.set({clip_id: dict(x.p, **v)}, label="옷 색 조절")
+        q = dict(x.p, **v)
+        if not q.get("tone"):
+            q.pop("tone", None)                                # 안 쓴 값은 적지 않는다 (전에 만든 화면을 그대로 쓰게)
+        self._outfit.set({clip_id: q}, label="옷 색 조절")
         return self._changed()
 
     @safe

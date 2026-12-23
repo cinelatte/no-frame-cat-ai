@@ -660,7 +660,7 @@ class Plan:
         m = (c + 1j * s) * (q[:, 0] + 1j * q[:, 1])
         return m.real, m.imag
 
-    def _table(self, f, mult, keep, bright, after=None):
+    def _table(self, f, mult, keep, bright, after=None, tone=0.0):
         """밝기(0~100을 1024칸으로) → 색을 돌리고 늘릴 값 (c, s): 새 a = a·c − b·s, 새 b = a·s + b·c."""
         k = self.darken(bright)
         t, o = self.curve, self.own
@@ -669,6 +669,9 @@ class Plan:
         big = np.hypot(t[:, 1], t[:, 2]) * up / np.maximum(np.hypot(o[:, 1], o[:, 2]), .5)
         c = ((1 - keep) * big * np.cos(turn) + keep * k) * mult
         s = (1 - keep) * big * np.sin(turn) * mult
+        if tone:                                                       # 색 기울기: 갈색 쪽(-) · 초록 쪽(+)
+            q = (c + 1j * s) * np.exp(1j * np.radians(tone))
+            c, s = q.real, q.imag
         if after is not None:
             c, s = self._settle(f, c, s, k, after)
         g = np.arange(1024) * (100 / 1023.0)
@@ -687,7 +690,7 @@ class Plan:
         hit[0] = False
         return cv2.GaussianBlur(hit[lb].astype(np.float32), (0, 0), .8)
 
-    def apply(self, bgr, f, mult=1.0, w=None, keep=0.0, bright=0.0, after=None):
+    def apply(self, bgr, f, mult=1.0, w=None, keep=0.0, bright=0.0, after=None, tone=0.0):
         """화면 하나(8비트 BGR)의 옷 색을 바꾼다. 옷이 아닌 화소는 한 값도 바뀌지 않는다.
         after(화면, 번호): 이 뒤에 걸릴 색감 맞춤 — 그것까지 걸린 뒤 옷이 기준 색이 되게 한다."""
         f = int(np.clip(f, 0, self.sc.n - 1))
@@ -708,7 +711,7 @@ class Plan:
             c, s = float(np.cos(th)) * sc, float(np.sin(th)) * sc
             A, B = mix(a, cv2.addWeighted(a, c, b, -s, 0)), mix(b, cv2.addWeighted(a, s, b, c, 0))
         else:
-            tc, ts, k = self._table(f, mult, keep, bright, after)
+            tc, ts, k = self._table(f, mult, keep, bright, after, tone)
             i = cv2.convertScaleAbs(cv2.GaussianBlur(l, (0, 0), max(.6, 1.2 * bgr.shape[1] / self.sc.size[0])), alpha=2.55)
             j = np.arange(256) * (1023 / 255.0)                    # 밝기 256칸이면 넉넉하다 (표가 부드러움)
             c, s = [cv2.LUT(i, np.interp(j, np.arange(1024), t).astype(np.float32)) for t in (tc, ts)]

@@ -894,10 +894,10 @@ h4.aiH { font-size: 16px; font-weight: 800; letter-spacing: .01em; color: #fff; 
 .ofb { margin-top: 8px; padding: 8px 14px; background: var(--field); border-radius: 6px; font-size: 12.5px; }
 .ofb label { display: grid; grid-template-columns: 104px 96px 1fr 84px 76px; align-items: center; gap: 10px; height: 26px; } .ofb b, .ofcard b, .of3 .note b { font-size: 12.5px !important; } .of3 .ofh b { font-size: 13.5px !important; } .ofb label > span { color: var(--mute); } .ofb label > span:first-of-type { text-align: right; } .ofb output { text-align: right; font-weight: 600; }
 .ofb label.own { display: flex; gap: 6px; border-top: 1px solid var(--line2); margin-top: 5px; padding-top: 4px; }
-.ofa { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 12.5px; }
-.ofa #ofAiPick, .ofa #ofAiCheck { background: #a6f04a; border-color: #a6f04a; color: #17240a; font-weight: 700; font-size: 13px; height: 30px; padding: 0 16px; }      /* AI 단추: 'AI API 켜짐'과 같은 연두색 */
-.ofa #ofAiPick:hover:not(:disabled), .ofa #ofAiCheck:hover:not(:disabled) { background: #bdf970; border-color: #bdf970; }
-.ofa #ofAiPick:disabled, .ofa #ofAiCheck:disabled { background: rgba(166,240,74,.12); border-color: rgba(166,240,74,.28); color: rgba(190,235,130,.6); }
+.ofa { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; font-size: 12.5px; }
+.ofa button { background: #a6f04a; border-color: #a6f04a; color: #17240a; font-weight: 700; font-size: 13px; height: 30px; padding: 0 16px; }      /* AI 단추: 'AI API 켜짐'과 같은 연두색 */
+.ofa button:hover:not(:disabled) { background: #bdf970; border-color: #bdf970; }
+.ofa button:disabled { background: rgba(166,240,74,.12); border-color: rgba(166,240,74,.28); color: rgba(190,235,130,.6); }
 .ofcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 10px; margin-top: 8px; }
 .ofcard { background: var(--field); border-radius: 8px; padding: 8px; } .ofcard.no { opacity: .5; } .ofcard .p { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; } .ofcard .p div { position: relative; } .ofcard img { width: 100%; display: block; border-radius: 4px; }
 .ofcard s { position: absolute; left: 4px; top: 4px; text-decoration: none; background: rgba(0,0,0,.6); color: #fff; font-size: 10.5px; padding: 0 6px; border-radius: 4px; }
@@ -946,3 +946,5 @@ h4.aiH { font-size: 16px; font-weight: 800; letter-spacing: .01em; color: #fff; 
 .lvB { grid-column: 2 / 4; position: relative; height: 6px; background: var(--field); border-radius: 3px; } .lvB i { position: absolute; inset: 0 auto 0 0; background: #4f9d80; border-radius: 3px; } .lvB u { position: absolute; top: -3px; width: 2px; height: 12px; background: #ffd666; }
 .lvR .mini { margin: 0; height: 18px; padding: 0 6px; } .lvR .mini.on { background: #ffd666; color: #2b2410; }
 .prop input[type=range] { accent-color: #ffd666; } .btnCol button.primary:not(:disabled) { background: var(--accent); color: #fff; }
+
+.ofcards.tune .ofcard { cursor: pointer; } .ofcards.tune .ofcard.on { outline: 2px solid #a6f04a; } .ofcards.tune .p { grid-template-columns: 1fr; }

@@ -62,8 +62,8 @@ PROVIDERS = {
 FEATURES = {
     "seam": {"name": "컷 연결 검사 · 다시 고치기", "ready": True, "unit": "한 곳", "claude": "claude-opus-5-6", "size": (9500, 400),
              "tip": "컷 체크리스트로 처리한 자리를 AI가 눈으로 보고, 문제가 있으면 다른 방법으로 최대 2번 다시 고칩니다"},
-    "outfit": {"name": "옷 색 추천 · 검사", "ready": True, "unit": "한 번", "claude": "claude-opus-5-6", "size": (4500, 450),
-               "tip": "'옷 색만 맞추기' 미리보기의 'AI 추천'·'AI 검사' 버튼입니다. 버튼을 누를 때만 정지 화면을 보냅니다"},
+    "outfit": {"name": "옷 색 추천 · 검사 · 미세 조정", "ready": True, "unit": "한 번", "claude": "claude-opus-5-6", "size": (4500, 450),
+               "tip": "'옷 색만 맞추기' 미리보기의 AI 버튼들입니다. 버튼을 누를 때만 정지 화면을 보냅니다"},
     "gen": {"name": "생성 결함 찾기", "ready": False, "unit": "한 컷", "claude": "claude-sonnet-5-6", "size": (6500, 300), "tip": ""},
     "kind": {"name": "애매한 컷 판단", "ready": False, "unit": "한 곳", "claude": "claude-sonnet-5-6", "size": (3000, 150), "tip": ""},
 }

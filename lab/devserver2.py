@@ -65,12 +65,17 @@ if os.environ.get("NFC_DEV_FAKE_AI"):            # 시험: 진짜 API 대신 가
         def delete(self):
             self.v = None
 
+    _tn = {"n": 0}
+
     def _fake(pv):
         def post(body, key, timeout):
             time.sleep(0.3)
             s = _json.dumps(body)
             if "Which version matches the REFERENCE" in s:
                 t = '{"best": "D", "second": "A", "brightness": "ok", "strength": "too_strong", "sure": 0.8, "why": "어깨의 밝은 곳에 갈색이 비슷하게 남아 있습니다."}'
+            elif "Choose one picture for each row" in s:
+                _tn["n"] += 1
+                t = '{"hue": 3, "light": 1, "sure": 0.8, "why": "기준보다 갈색이 돌고 조금 밝습니다."}' if _tn["n"] % 2 else '{"hue": 1, "light": 2, "sure": 0.7, "why": "기준보다 조금 초록빛입니다."}'
             elif "List the mistakes." in s:
                 t = os.environ.get("NFC_DEV_AI_CHECK") or '{"mistakes": []}'
             elif "This join is a CONTINUOUS join" in s:

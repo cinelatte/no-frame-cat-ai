@@ -1851,7 +1851,7 @@ class OutfitTest(unittest.TestCase):
     def test_old_clip_values_stay(self):
         """중간본 43에서 적용한 클립: 값이 없는 막대는 '원래대로'라 화면과 이름표가 그대로다."""
         from nfcedit import outfitdesk
-        self.assertEqual(outfitdesk.vals_of({"mult": 1.2}), {"keep": 0.0, "bright": 0.0, "mult": 1.2})
+        self.assertEqual(outfitdesk.vals_of({"mult": 1.2}), {"keep": 0.0, "bright": 0.0, "mult": 1.2, "tone": 0.0})
         self.assertEqual(outfitdesk.vals_of({"v": 2, "keep": .35, "bright": .3, "mult": 9})["mult"], 1.5)
 
     def test_ai_answers(self):
@@ -1880,6 +1880,52 @@ class OutfitTest(unittest.TestCase):
         im[150:230, 400:470] = (40, 62, 92)
         w2 = w.copy()
         self.assertIsNotNone(ao.spot(P, im, 0, w2, {"kind": "missed", "col": 10, "row": 4}))
+
+    def _curved(self):
+        import numpy as np
+        from nfc import outfit
+        ims, ref = [self._img() for _ in range(3)], self._img(cloth=(30, 48, 50))
+        w = np.zeros(ref.shape[:2], np.float32)
+        w[60:240, 140:340] = 1
+        P0 = self._plan({"hue": 77.0, "ratio": .4}, ims)
+        return ims, outfit.Plan(P0.sc, P0.src, outfit.refine(ref, w, .4, .7, outfit.pick(ref, .4, .7)))
+
+    def test_tone_turns_hue_only(self):
+        """색 기울기: 옷 색상만 그 각도만큼 돌고, 진하기·밝기·다른 곳은 그대로."""
+        import numpy as np
+        from nfc import outfit
+        ims, P = self._curved()
+        q = lambda **k: outfit.pick(P.apply(ims[0], 0, **k), .4, .7)                          # noqa: E731
+        a, b, c = q(), q(tone=10), q(tone=-10)
+        self.assertAlmostEqual(outfit.hdiff(b["hue"], a["hue"]), 10, delta=1.5)
+        self.assertAlmostEqual(outfit.hdiff(c["hue"], a["hue"]), -10, delta=1.5)
+        self.assertAlmostEqual(b["ratio"], a["ratio"], delta=.03)
+        self.assertTrue(np.array_equal(P.apply(ims[0], 0, tone=0.0), P.apply(ims[0], 0)))
+        w = P.mask(ims[0], 0)
+        self.assertTrue(np.array_equal(P.apply(ims[0], 0, tone=15)[w < .001], ims[0][w < .001]))
+
+    def test_tune_steps(self):
+        """AI 자동 미세 조정: 답대로 한 걸음, 되돌아가면 반 걸음, 두 AI가 다르면 그대로."""
+        from nfcedit import aiapi, aioutfit as ao
+        from nfcedit.outfitdesk import LIMIT
+        _, P = self._curved()
+        v, step, last = {"keep": .35, "bright": .3, "mult": 1.0, "tone": 0.0}, {a: 1.0 for a in ao.AXES}, {}
+        rows = ao.tune_rows(P, v, step, LIMIT)
+        self.assertEqual([q["tone"] for q in rows["hue"]], [-9.0, 0.0, 9.0])
+        if "light" in rows:                                                                # 1번이 늘 더 어둡다
+            k = [P.darken(q["bright"]) for q in rows["light"]]
+            self.assertTrue(k[0] <= k[1] <= k[2])
+        ans = lambda h, l: ao.read_tune('{"hue":%d,"light":%d,"sure":0.8,"why":"가"}' % (h, l))      # noqa: E731
+        self.assertRaises(aiapi.AIError, ao.read_tune, '{"hue":4,"light":2}')
+        v2, say = ao.move(v, rows, [ans(3, 2)], step, last)
+        self.assertEqual((v2["tone"], v2["mult"], v2["bright"], say), (9.0, 1.0, .3, "초록 쪽으로"))
+        rows = ao.tune_rows(P, v2, step, LIMIT)
+        v3, _ = ao.move(v2, rows, [ans(1, 2)], step, last)
+        self.assertEqual(v3["tone"], 4.5)
+        self.assertEqual(ao.move(v2, rows, [ans(1, 2), ans(3, 2)], dict(step), dict(last)), (v2, ""))
+        self.assertEqual(ao.tone_words(100)[0], ("갈색 쪽", "초록 쪽"))
+        got = ao.read_check('{"mistakes":[{"frame":3,"kind":"spill","cell":"E4","where":"뺨","sure":0.9},{"kind":"spill","cell":"A1","where":"","sure":1}]}')
+        self.assertEqual([m["frame"] for m in got], [2, 0])
 
     def test_ops_first_and_one_undo(self):
         from nfcore import ops, resolve
