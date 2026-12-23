@@ -25,6 +25,7 @@ from . import media as mediamod
 from . import prep
 from .player import NullViewer
 from .outfitdesk import OutfitDesk
+from .gendesk import GenDesk
 from .punchdesk import PunchDesk
 from .trimdesk import TrimDesk
 from .leveldesk import LevelDesk
@@ -105,6 +106,7 @@ class Api:
         self._trim = TrimDesk(self)
         self._levels = LevelDesk(self)
         self._punch = PunchDesk(self)
+        self._gen = GenDesk(self)
         self._sound = SoundDesk(self)
         self._tasks = Tasks(self)
         self._export = Export(self)
@@ -539,7 +541,7 @@ class Api:
             "seam_badges": self._seams.badges(tl, p.media_by_id()), "bypass": self._bypass,
             "sound": self._sound.view(tl, p.media_by_id()), "parts": self._sound.parts_view(),
             "outfits": self._outfit.states(tl, p.media_by_id()),
-            "diag": self._diag.view(), "cmp": self._cmp_view(), "pid": p.id, "cl_open": self._cl_open(),
+            "diag": self._diag.view(), "gen": self._gen.view(), "cmp": self._cmp_view(), "pid": p.id, "cl_open": self._cl_open(),
             **self._seams.pending_view(tl, p.media_by_id()),
         }
 
@@ -1447,6 +1449,8 @@ class Api:
             self._seams.sharp_wait.discard(tuple(job.tag.split("-")))        # 기다리는 자리가 막히지 않게
         if what in ("error", "cancel") and str(job.key or "").startswith("aiseam-"):
             self._seams.eye.on_fail(job)
+        if what in ("error", "cancel") and str(job.key or "").startswith("gen:"):
+            self._gen.on_drop(job.key)
         if job.key in self._after and what in ("done", "error", "cancel"):
             fn = self._after.pop(job.key)
             if what == "done":
@@ -2037,6 +2041,36 @@ class Api:
     @safe
     def outfit_ai_tune(self, clip_id, pos):
         return self._outfit.ai_tune(clip_id, pos)
+
+    # ── 생성 결함 찾기 (중간본 50) ─────────────────────────
+    @safe
+    def gen_info(self, clip_ids=()):
+        """누르기 전에: 컷 수와 예상 비용."""
+        return self._gen.info(clip_ids)
+
+    @safe
+    def gen_start(self, clip_ids=None, again=False):
+        """clip_ids 없으면 전체 컷."""
+        return {"n": self._gen.start(clip_ids or None, bool(again)), "gen": self._gen.view()}
+
+    @safe
+    def gen_stop(self):
+        self._gen.stop()
+        return {"gen": self._gen.view()}
+
+    @safe
+    def gen_picture(self, rid):
+        return {"src": self._gen.picture(rid)}
+
+    @safe
+    def gen_skip(self, rid=None):
+        """무시 (rid 없으면 무시한 것을 모두 다시 보이기)."""
+        self._gen.skip(rid) if rid else self._gen.unskip()
+        return {"gen": self._gen.view()}
+
+    @safe
+    def gen_cover(self, rid):
+        return self._changed({"z": self._gen.cover(rid)})
 
     # ── 펀치 인 (중간본 48) ───────────────────────────────
     @safe

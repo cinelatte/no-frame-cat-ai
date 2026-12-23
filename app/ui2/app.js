@@ -192,7 +192,8 @@ function renderTimeline() {
     const bands = tr.kind === "video" ? S.v.seams.filter(x => TR_NAMES[x.kind] && trackOfSeam(x) === tr.id).map(bandHtml).join("")
       : tr.kind === "audio" ? S.v.seams.filter(x => x.kind === "xfade" && x.p && x.p.len && trackOfSeam(x) === tr.id).map(xfBandHtml).join("") : "";
     const nfc = tr.id === basePair()[0] ? (S.v.seam_badges || []).map(nfcHtml).join("") : "";
-    return `<div class="lane ${tr.lock ? "locked" : ""}" style="height:${LANE_H[tr.kind]}px" data-tid="${tr.id}" data-kind="${tr.kind}">${clips}${bands}${nfc}</div>`;
+    const gen = tr.kind === "video" ? genRows().filter(r => !r.gone && tr.clips.some(c => c.id === r.clip)).map(r => `<i class="gdM lv${r.severity}${S.gd && S.gd.on === r.id ? " on" : ""}" data-gdgo="${esc(r.id)}" style="left:${t2x(r.t0)}px;width:${Math.max(9, t2x(r.t1 - r.t0))}px" title="생성 결함: ${esc(r.what)}"></i>`).join("") : "";
+    return `<div class="lane ${tr.lock ? "locked" : ""}" style="height:${LANE_H[tr.kind]}px" data-tid="${tr.id}" data-kind="${tr.kind}">${clips}${bands}${nfc}${gen}</div>`;
   }).join("");
   renderRuler(); renderRange(); renderPlayhead(); drawWaves(); alignLanes();
   updateStage();
@@ -251,7 +252,7 @@ function nfcHtml(b) {
     style="left:${t2x(b.t)}px" title="${esc(tip)}${st ? "\n" + esc(st) + " — 줄일 수 있음" : ""}\n눌러서 방법 보기·바꾸기">${st ? '<b class="stl">⏸</b>' : ""}<i>${NFC_ICON[b.state] || "?"}</i>${b.state === "done" ? `<em>${esc(b.label)}</em>` : b.state === "busy" ? `<em>${esc(b.label === "분석 중" ? "분석 중" : "준비 중")}</em>` : ""}</div>`;
 }
 function openNfc(left, right) {
-  S.lv = null; S.nfcSel = { left, right }; S.nfcD = null; S.sel.clear(); S.range = null; S.selSeam = null; S.focus = "timeline";
+  S.lv = S.gd = null; S.nfcSel = { left, right }; S.nfcD = null; S.sel.clear(); S.range = null; S.selSeam = null; S.focus = "timeline";
   renderTimeline(); renderInspector(); loadNfc();
 }
 function loadNfc() {
@@ -959,6 +960,7 @@ function renderInspector0() {
   const body = $("insBody"), v = S.v;
   if (S.autoRefFor && !(S.sel.size === 1 && S.sel.has(S.autoRefFor))) S.autoRefFor = null;   // 다른 것을 고르면 다음에 다시 자동
   if (S.lv && !S.sel.size && !S.range) return lvInspector(body);
+  if (S.gd && !S.sel.size && !S.range) return gdInspector(body);
   if (S.nfcSel && S.nfcSel.snd && !S.sel.size && !S.range) return sjInspector(body);
   if (S.nfcSel && !S.sel.size && !S.range) return nfcInspector(body);
   if (S.diagSel && S.ptab === "diag" && !S.sel.size && !S.range) return diagInspector(body);
@@ -1482,6 +1484,7 @@ window.nfc = {
     else if (e.type === "parts") onParts(e.parts);
     else if (e.type === "tasks") onTasks(e.tasks);
     else if (e.type === "diag") onDiag(e);
+    else if (e.type === "gen") onGen(e);
     else if (e.type === "diag_ask") diagAsk(e);
     else if (e.type === "exported") toast(`${e.text}: ${e.path}`, { long: false, buttons: [{ label: "폴더 열기", fn: () => api.reveal_path(e.path) }] });
     else if (e.type === "canvas_click") canvasClick(e);
@@ -1490,7 +1493,7 @@ window.nfc = {
     else if (e.type === "status") status(e.text);
     else if (e.type === "toast") toast(e.text, { undo: true });
     else if (e.type === "notice") toast(e.text, { long: true });
-    else if (e.type === "aistat") { const was = (S.ai[e.pv] || {}).state; S.ai[e.pv] = e.stat; aiStatPaint(e.pv); if (e.stat.state === "ok" && was !== "send" && was !== "ok") aiFeatsLoad(); }
+    else if (e.type === "aistat") { const was = (S.ai[e.pv] || {}).state; S.ai[e.pv] = e.stat; aiStatPaint(e.pv); if (e.stat.state === "ok" && was !== "send" && was !== "ok") aiFeatsLoad(); if (S.gd && e.stat.state !== was && !(((S.v.gen || {}).run || {}).busy)) { S.gd.rev = ""; if (!S.sel.size && !S.range) renderInspector(); } }
     else if (e.type === "aiseam") toast(e.text, { err: e.err, long: true, buttons: e.left ? [{ label: "컷 체크리스트 보기", fn: () => api.checklist(true) }] : undefined });
     else if (e.type === "ai" || e.type === "aitest" || e.type === "ailist") {        // 설정 창이 열려 있으면 그 안에, 아니면 알림으로
       Promise.resolve(S.aiDlg ? S.aiDlg(e) : false).then(done => { if (!done) toast((e.type === "ai" ? "" : AI_NAME[e.pv] + " API: ") + e.text, { err: !e.ok, long: true }); });
@@ -1529,6 +1532,7 @@ const MENUS = {
     ["펀치 인: 서서히 당겨 들어가기", "", () => punchAdd(punchIds(), "in"), () => punchIds().length > 0],
     ["재생 위치에서 나누고 뒤를 확대", "", () => punchCut(), hasClips], null,
     ["컷마다 다른 음량 고르게 맞추기…", "", () => lvOpen(), hasClips],
+    ["생성 결함 찾기 (AI)…", "", () => gdOpen(outfitIds()), hasClips],
     ["배경음악 없애기", "", () => setNobgm(selSoundIds(), nobgmDefault()), () => selSoundIds().length > 0],
     ["구간을 배경 소리로 채우기", "", () => fillRange(), () => !!(S.range && S.range.t1 > S.range.t0)], null,
     ["색감 기준으로 정하기", "", () => { const c = selOne(); S.colorRef = c.id; status("색감 기준을 정했습니다. 맞출 클립을 고르고 '색감만 맞추기'를 누르세요"); }, () => !!selOne()],
@@ -1636,7 +1640,7 @@ const CMD = {
   "step_-10"() { api.step(-10); }, "step_+10"() { api.step(10); },
   mark_in() { const t1 = S.range ? S.range.t1 : S.v.end; S.range = { t0: S.pos, t1: Math.max(t1, S.pos + F()) }; renderRange(); renderInspector(); },
   mark_out() { const t0 = S.range ? S.range.t0 : 0; S.range = { t0: Math.min(t0, S.pos - F()), t1: S.pos }; if (S.range.t0 < 0) S.range.t0 = 0; renderRange(); renderInspector(); },
-  clear_marks() { S.lv = null; if (S.nfcSel && S.nfcSel.snd) S.nfcSel = null; S.range = null; S.sel.clear(); S.selSeam = null; renderTimeline(); renderInspector(); },
+  clear_marks() { S.lv = S.gd = null; if (S.nfcSel && S.nfcSel.snd) S.nfcSel = null; S.range = null; S.sel.clear(); S.selSeam = null; renderTimeline(); renderInspector(); },
   add_transition() {
     // 재생 위치에서 가장 가까운 경계에 디졸브 (맨 앞·맨 뒤면 페이드)
     const sc = $("scroller").getBoundingClientRect();
@@ -2082,6 +2086,7 @@ $("scroller").addEventListener("contextmenu", e => {
         ...punchMenu(c),
         [`옷 색만 맞추기…${many}`, () => openOutfit(ofs)],
         ...(ofs.some(i => outfitFx(findClip(i)[1])) ? [[`옷 색 맞춤 지우기${many}`, () => api.outfit_clear(ofs).then(apply)]] : []),
+        [`생성 결함 찾기 (AI)…${many}`, () => gdOpen(ofs)],
         "-",
         ["마지막 프레임 저장 (PNG, 원본 크기)", () => api.save_clip_frame(c.id).then(saved)],
         ["끝 2초 영상 저장 (이어 만들기용)", () => api.save_clip_tail(c.id, 2).then(saved)],
@@ -2925,7 +2930,7 @@ $("headList").addEventListener("pointerdown", e => {
   window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
 }, true);
 function setMode(m) {
-  S.mode = m; S.nfcSel = null; S.lv = null;
+  S.mode = m; S.nfcSel = null; S.lv = S.gd = null;
   document.body.classList.toggle("mode-sound", m === "sound");
   laneHeights();
   for (const b of document.querySelectorAll("#nav [data-mode]")) b.classList.toggle("on", b.dataset.mode === m);
@@ -3110,7 +3115,7 @@ function onDiag(e) {
 }
 function diagBadge() {
   const d = (S.v && S.v.diag) || {}, el = $("diagCount");
-  const n = (d.count || 0) + (S.v && S.v.seam_total ? 1 : 0);
+  const n = (d.count || 0) + (S.v && S.v.seam_total ? 1 : 0) + genRows().filter(r => !r.gone).length;
   el.hidden = !n && !d.busy; el.textContent = d.busy && !d.count ? "…" : n;
   el.title = d.busy ? `측정 중 (${d.busy}개)` : "";
 }
@@ -3139,6 +3144,8 @@ function renderDiag() {
   let h = "";
   if (v.seam_total) h += `<div class="ditem seamrow" data-seamtable="1" title="컷 연결(이음매 겹침·색감 차이·정지 구간·프레임 정리)은 컷 체크리스트에서 확인합니다">
       <span class="dk">컷</span><div class="dt"><b>컷 연결 ${v.seam_total}곳</b>${v.seam_pending ? ` · 확인 전 ${v.seam_pending}곳` : ""}<span class="dl">컷 체크리스트 열기 ›</span></div></div>`;
+  if (hasClips()) h += `<div class="ditem seamrow" data-gdopen="1" title="AI에게 컷을 보여 주고 손·얼굴·사물이 잘못 만들어진 곳을 찾습니다. 버튼을 누를 때만 보냅니다">
+      <span class="dk">AI</span><div class="dt"><b>생성 결함 찾기</b>${gdLine()}<span class="dl">열기 ›</span></div></div>`;
   h += rows.map(x => `<div class="ditem${S.diagSel === x.id ? " on" : ""} lv${x.level}" data-did="${x.id}">
       <span class="dk ${x.on}">${DIAG_KIND[x.kind] || (x.on === "audio" ? "소리" : "화면")}</span>
       <div class="dt"><span class="mono dtc">${tc(x.t0)}</span>${esc(x.title)}${x.unsure ? '<span class="unsure">확인 필요</span>' : ""}
@@ -3147,7 +3154,7 @@ function renderDiag() {
     const busy = S.diag.busy || (v.diag && v.diag.busy);
     h += `<div class="dempty">${!hasClips() ? "영상을 불러오면 문제가 될 만한 곳을 찾아 여기에 모아 보여 드립니다."
       : busy ? `살펴보는 중입니다 (${busy}개 남음)…` : (v.diag && v.diag.waiting) ? "불러오기 창에서 진단할 것을 고르면 시작합니다."
-      : "찾은 문제가 없습니다."}</div>`;
+      : "화면 깨짐·소리 끊김 같은 문제는 없습니다."}</div>`;
   }
   for (const c of S.aiViews || []) h += `<div class="dnote mute" style="font-size:11px;padding:6px 10px">${esc(c.name)} API · ${esc(clUsage(c))}</div>`;
   if (hasClips()) h += `<div class="dfoot"><button class="small" data-dset="1" title="진단할 것·큰 영상 편집 방식·다음부터 묻지 않기를 바꿉니다">진단 설정…</button></div>`;
@@ -3164,7 +3171,7 @@ $("diagList").addEventListener("click", e => {
   if (!it) return;
   const x = S.diag.rows.find(r => r.id === it.dataset.did);
   if (!x) return;
-  S.diagSel = x.id; S.sel.clear(); S.range = null;
+  S.diagSel = x.id; S.gd = null; S.sel.clear(); S.range = null;
   api.seek(x.t0); S.pos = x.t0; renderPlayhead(); follow();
   renderDiag(); renderTimeline(); renderInspector();
 });
@@ -4032,7 +4039,7 @@ function sjInspector(body) {
   $("insTitle").textContent = "소리 잇기";
   body.innerHTML = `<div class="prop"><span class="k">앞 영상</span><span class="v">${esc(a.name)}</span><span class="k">뒤 영상</span><span class="v">${esc(b.name)}</span></div>${sjHtml(left, right)}`;
 }
-function openSj(l, r) { S.lv = null; S.sel.clear(); S.range = null; S.selSeam = null; S.nfcSel = { left: l, right: r, snd: true }; renderTimeline(); renderInspector(); }
+function openSj(l, r) { S.lv = S.gd = null; S.sel.clear(); S.range = null; S.selSeam = null; S.nfcSel = { left: l, right: r, snd: true }; renderTimeline(); renderInspector(); }
 function sjItems(c) {                        // 소리 클립 오른쪽 클릭 메뉴
   const v = allClips().find(([tr, x]) => tr.kind === "video" && c.link && x.link === c.link); if (!v) return [];
   const cs = videoCuts(), a = cs.find(x => x[1].id === v[1].id), b = cs.find(x => x[0].id === v[1].id);
@@ -4061,7 +4068,7 @@ document.addEventListener("change", e => {
 
 // ── 컷마다 다른 음량 고르게 ────────────────────────────────
 function lvOpen(ids = []) {
-  S.sel.clear(); S.range = null; S.nfcSel = null; S.selSeam = null;
+  S.sel.clear(); S.range = null; S.nfcSel = S.gd = null; S.selSeam = null;
   S.lv = { ids, rows: null, skip: new Set(), ref: null, kinds: {}, rev: -1 };
   renderTimeline(); renderInspector();
 }
@@ -4097,6 +4104,81 @@ document.addEventListener("click", e => {
   }
 });
 document.addEventListener("change", e => { const b = e.target.closest("[data-lv]"); if (!b || !S.lv) return; b.checked ? S.lv.skip.delete(b.dataset.lv) : S.lv.skip.add(b.dataset.lv); renderInspector(); });
+
+// ── 생성 결함 찾기 (중간본 50) ─────────────────────────────
+// 버튼을 누를 때만 보낸다. 찾은 것은 때와 자리만 알려 주고 아무것도 자동으로 고치지 않는다.
+function genRows() { return (S.v && S.v.gen && S.v.gen.rows) || []; }
+function gdLine() {
+  const g = S.v.gen || {}, r = g.run, n = genRows().filter(x => !x.gone).length;
+  return r && r.busy ? ` · 찾는 중 ${r.done} / ${r.n}` : g.seen ? ` · ${n ? `찾은 곳 ${n}` : "찾은 결함 없음"} (본 컷 ${g.seen} / ${g.cuts})` : "";
+}
+function gdOpen(ids = [], on = null) {
+  S.sel.clear(); S.range = null; S.nfcSel = null; S.selSeam = null; S.lv = null; S.diagSel = null;
+  S.gd = { ids, mode: ids.length ? "some" : "all", info: null, again: false, pics: (S.gd && S.gd.pics) || {}, on, rev: "" };
+  renderTimeline(); renderInspector();
+}
+function gdLoad() {
+  const G = S.gd; G.rev = `${S.v.rev}|${(S.v.gen || {}).rev}`;
+  api.gen_info(G.ids).then(r => { if (S.gd !== G) return; if (r.ok) G.info = r; else toast(r.error, { err: true }); renderInspector(); });
+}
+function gdPic(id) {
+  const G = S.gd; if (G.pics[id] !== undefined) return;
+  G.pics[id] = ""; api.gen_picture(id).then(r => { G.pics[id] = (r.ok && r.src) || ""; if (S.gd === G) { const el = document.querySelector(`[data-gdpic="${CSS.escape(id)}"]`); if (el && G.pics[id]) el.innerHTML = `<img src="${G.pics[id]}">`; } });
+}
+function onGen(e) {
+  if (!S.v) return;
+  S.v.gen = e.gen; renderTimeline(); if (S.ptab === "diag") renderDiag(); diagBadge(); if (S.gd) renderInspector();
+  const r = e.gen.run; if (!r) return;
+  if (r.err && !r.busy && S.gdErr !== r.err + r.n) { S.gdErr = r.err + r.n; toast(`생성 결함 찾기를 멈췄습니다 — ${r.err}`, { err: true }); }
+  if (e.end) { if (S.ptab === "diag") loadDiag(); const n = genRows().filter(x => !x.gone).length; toast(`생성 결함 찾기 끝 — 본 컷 ${r.done}개 · ${n ? `찾은 곳 ${n}` : "찾은 결함 없음"} (약 $${r.usd.toFixed(2)})`); }
+}
+const usd = v => v < .01 ? "$0.01 미만" : `$${v.toFixed(2)}`;
+function gdInspector(body) {
+  const G = S.gd, g = S.v.gen || {}, r = g.run, I = G.info; $("insTitle").textContent = "생성 결함 찾기";
+  if (G.rev !== `${S.v.rev}|${g.rev}`) gdLoad();
+  if (!I) { body.innerHTML = '<div class="note">컷을 세는 중입니다…</div>'; return; }
+  const busy = r && r.busy, p = I[G.mode], n = G.again ? p.n : p.new, cost = G.again ? p.usd_all : p.usd, rows = genRows(), live = rows.filter(x => !x.gone), gone = rows.length - live.length;
+  live.slice(0, 40).forEach(x => gdPic(x.id));
+  const top = busy ? `<div class="gdProg"><i style="width:${r.n ? r.done / r.n * 100 : 0}%"></i></div><div class="note">${r.n}컷 가운데 ${r.done}컷을 봤습니다 · 지금까지 약 ${usd(r.usd)}. 편집을 계속하셔도 됩니다.</div><div class="btnCol"><button data-gdstop>그만 찾기</button></div>`
+    : `<div class="piModes"><button data-gdmode="all" class="${G.mode === "all" ? "on" : ""}">전체 ${I.all.n}컷</button><button data-gdmode="some" class="${G.mode === "some" ? "on" : ""}" ${I.some.n ? "" : "disabled"} title="타임라인에서 컷을 고르고 우클릭해서 '생성 결함 찾기'를 누르면 고른 컷만 봅니다">고른 ${I.some.n}컷</button></div>
+      <div class="gdSum">${n ? `볼 컷 <b>${n}개</b>${I.why ? "" : ` · 예상 비용 <b>약 ${usd(cost)}</b>`}` : "이 컷은 모두 이미 봤습니다"}${!G.again && p.n > p.new && p.new ? `<br><span class="dim">이미 본 ${p.n - p.new}컷은 다시 보지 않습니다</span>` : ""}</div>
+      ${p.n > p.new ? `<label class="gdAgain"><input type="checkbox" data-gdagain ${G.again ? "checked" : ""}> 이미 본 컷도 다시 보기 (AI 모델을 바꿨을 때)</label>` : ""}
+      ${I.why ? `<div class="note warnNote">${esc(I.why)}</div>` : ""}
+      <div class="btnCol"><button class="primary" data-gdstart ${n && !I.why ? "" : "disabled"}>찾기 시작</button></div>`;
+  const card = x => `<div class="gdC lv${x.severity}${G.on === x.id ? " on" : ""}" data-gdcard="${esc(x.id)}">
+      <button class="gdP" data-gdgo="${esc(x.id)}" title="눌러서 이 자리로" ><span data-gdpic="${esc(x.id)}">${G.pics[x.id] ? `<img src="${G.pics[x.id]}">` : "화면 준비 중…"}</span></button>
+      <div class="gdT"><b class="mono">${tc(x.t0)}</b><span class="gdK">${esc(x.name)}</span>${x.split ? '<span class="unsure">확인 필요</span>' : ""}</div>
+      <div class="gdW">${esc(x.what)}</div>${x.split ? '<div class="dim">두 AI의 판단이 다릅니다. 직접 보고 정하시면 됩니다.</div>' : ""}
+      <div class="gdB">${x.hide ? `<button class="small" data-gdhide="${esc(x.id)}" title="이 컷 전체를 결함이 화면 밖으로 나갈 만큼만 확대합니다 (되돌리기 한 번)">확대해서 가리기 (${Math.round(x.hide[0] * 100)}%)</button>` : ""}<button class="small" data-gdskip="${esc(x.id)}" title="이 결함을 목록에서 뺍니다">무시</button></div></div>`;
+  const none = !live.length && g.seen && !busy;
+  body.innerHTML = `<div class="note">AI에게 컷의 정지 화면을 보여 주고 손·얼굴·사물이 잘못 만들어진 곳을 찾습니다. 찾기만 하고 고치지 않습니다.</div>${top}
+    ${live.length ? `<h4>찾은 곳 ${live.length}</h4>${live.map(card).join("")}` : ""}
+    ${none ? `<div class="gdNone">본 컷 ${g.seen}개에서 찾은 결함이 없습니다.</div>` : ""}
+    ${r && r.bad ? `<div class="note warnNote">${r.bad}컷은 화면이나 답을 읽지 못해 보지 못했습니다. 다시 누르면 그 컷만 봅니다.</div>` : ""}
+    ${gone ? `<div class="note">확대해서 화면 밖으로 나간 결함 ${gone}곳은 뺐습니다.</div>` : ""}
+    <div class="note">AI가 아주 작은 결함은 놓칠 수 있습니다. ${g.seen ? '<button class="mini" data-gdunskip>무시한 것 다시 보이기</button>' : ""}</div>
+    <div class="btnCol"><button data-gdclose>닫기</button></div>`;
+}
+function gdTake(r) { if (!r.ok) return toast(r.error, { err: true }); S.v.gen = r.gen; renderTimeline(); renderInspector(); if (S.ptab === "diag") renderDiag(); diagBadge(); }
+document.addEventListener("click", e => {
+  const q = s => e.target.closest(s); let b;
+  if (q("[data-gdopen]")) return gdOpen();
+  if ((b = q("[data-gdgo]"))) {
+    const x = genRows().find(y => y.id === b.dataset.gdgo); if (!x) return;
+    if (!S.gd) gdOpen([], x.id); S.gd.on = x.id; seek(x.t0, true); follow(); renderTimeline(); renderInspector();
+    const el = document.querySelector(`[data-gdcard="${CSS.escape(x.id)}"]`); if (el && !b.closest("[data-gdcard]")) el.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  const G = S.gd; if (!G || !q("#insBody")) return;
+  if ((b = q("[data-gdmode]"))) { G.mode = b.dataset.gdmode; renderInspector(); }
+  else if (q("[data-gdstart]")) { const ids = G.mode === "some" ? G.ids : null, again = G.again; G.again = false; api.gen_start(ids, again).then(gdTake); }
+  else if (q("[data-gdstop]")) api.gen_stop().then(gdTake);
+  else if ((b = q("[data-gdskip]"))) api.gen_skip(b.dataset.gdskip).then(gdTake);
+  else if (q("[data-gdunskip]")) api.gen_skip(null).then(gdTake);
+  else if ((b = q("[data-gdhide]"))) { b.disabled = true; api.gen_cover(b.dataset.gdhide).then(r => { apply(r); if (r.ok) status(`이 컷을 ${Math.round(r.z * 100)}%로 확대해 가렸습니다 (되돌리기: Ctrl+Z)`); }); }
+  else if (q("[data-gdclose]")) { S.gd = null; renderTimeline(); renderInspector(); }
+});
+document.addEventListener("change", e => { const b = e.target.closest("[data-gdagain]"); if (b && S.gd) { S.gd.again = b.checked; renderInspector(); } });
 
 window.__nfcTest = { canvasClick, setNobgm, nobgmDefault, partsAsk, onTasks, renderDiag, diagAsk, api, apply: r => apply(r) };
 })();

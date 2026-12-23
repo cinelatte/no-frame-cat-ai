@@ -64,7 +64,8 @@ FEATURES = {
              "tip": "컷 체크리스트로 처리한 자리를 AI가 눈으로 보고, 문제가 있으면 다른 방법으로 최대 2번 다시 고칩니다"},
     "outfit": {"name": "옷 색 추천 · 검사 · 미세 조정", "ready": True, "unit": "한 번", "claude": "claude-opus-5-6", "size": (4500, 450),
                "tip": "'옷 색만 맞추기' 미리보기의 AI 버튼들입니다. 버튼을 누를 때만 정지 화면을 보냅니다"},
-    "gen": {"name": "생성 결함 찾기", "ready": False, "unit": "한 컷", "claude": "claude-sonnet-5-6", "size": (6500, 300), "tip": ""},
+    "gen": {"name": "생성 결함 찾기", "ready": True, "unit": "한 컷", "claude": "claude-sonnet-5-6", "size": (11500, 500),
+            "tip": "고른 컷이나 전체 컷에서 손·얼굴·사물이 잘못 만들어진 곳을 찾아 때와 자리를 알려 줍니다. 버튼을 누를 때만 정지 화면을 보내고, 자동으로 고치지 않습니다"},
     "kind": {"name": "애매한 컷 판단", "ready": False, "unit": "한 곳", "claude": "claude-sonnet-5-6", "size": (3000, 150), "tip": ""},
 }
 LIST_FILE = "ai_models.json"           # 받은 모델 목록 (키·내용 없음)
@@ -82,7 +83,7 @@ def notice_text(pv):
     w = PROVIDERS[pv]["where"]
     n = PROVIDERS[pv]["name"]
     return (f"{n} API를 켜면 컷 연결을 검사할 때 처리된 구간의 작게 줄인 정지 화면 몇 장과 측정 숫자를 "
-            f"{w}로 보냅니다. 영상 파일·소리·파일 이름·경로는 보내지 않습니다. "
+            f"{w}로 보냅니다. 옷 색의 AI 버튼과 '생성 결함 찾기'는 버튼을 누를 때만 그 컷의 정지 화면을 보냅니다. 영상 파일·소리·파일 이름·경로는 보내지 않습니다. "
             f"사용한 만큼 {w} 계정에 비용이 들고, 한 달 한도에 닿으면 이 API 기능만 멈춥니다.")
 
 

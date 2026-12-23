@@ -83,9 +83,18 @@ if os.environ.get("NFC_DEV_FAKE_AI"):            # 시험: 진짜 API 대신 가
             elif "This join is a SHOT CHANGE" in s:
                 t = '{"issues": [], "note": ""}'
             elif "Suspected defect" in s:
-                t = '{"what": "걸어 들어옴", "real": false, "severity": 1, "sure": 0.8}'
+                t = '{"what": "걸어 들어옴", "real": false, "severity": 1, "sure": 0.8, "from": 0, "to": 1}'
+                if "가짜결함" in s or "\\uac00\\uc9dc\\uacb0\\ud568" in s:
+                    t = '{"what": "오른쪽 끝에 손이 갑자기 나타났다 사라집니다.", "real": true, "severity": 3, "sure": 0.9, "from": 1.0, "to": 1.6}'
             elif "defects" in s:
-                t = '{"defects": [], "note": ""}'
+                _tn["g"] = _tn.get("g", 0) + 1
+                g = [p for p in (os.environ.get("NFC_DEV_GEN") or "").split(",") if p]
+                k = g[(_tn["g"] - 1) % len(g)] if g else ""
+                if k == "slow":
+                    time.sleep(1.2)
+                t = {"edge": '{"defects": [{"code": "pop", "s": [1.0, 1.6], "box": [88, 40, 100, 80], "where": "가짜결함", "severity": 3, "sure": 0.9}], "note": ""}',
+                     "mid": '{"defects": [{"code": "face", "s": [1.2], "box": [40, 20, 60, 60], "where": "가짜결함", "severity": 2, "sure": 0.8}], "note": ""}',
+                     "false": '{"defects": [{"code": "pop", "s": [1.0], "box": [10, 20, 30, 60], "where": "걸어옴", "severity": 2, "sure": 0.6}], "note": ""}'}.get(k, '{"defects": [], "note": ""}')
             else:
                 t = '{"kind": "cont", "sure": 0.6, "why": ""}'
             u = {"input_tokens": 9000, "output_tokens": 120}

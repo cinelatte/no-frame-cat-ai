@@ -948,3 +948,12 @@ h4.aiH { font-size: 16px; font-weight: 800; letter-spacing: .01em; color: #fff; 
 .prop input[type=range] { accent-color: #ffd666; } .btnCol button.primary:not(:disabled) { background: var(--accent); color: #fff; }
 
 .ofcards.tune .ofcard { cursor: pointer; } .ofcards.tune .ofcard.on { outline: 2px solid #a6f04a; } .ofcards.tune .p { grid-template-columns: 1fr; }
+
+/* 생성 결함 찾기 (중간본 50) */
+.gdSum { margin: 10px 0 6px; font-size: 13px; line-height: 1.6; } .gdAgain { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--mute); margin: 4px 0 8px; }
+.gdProg { height: 8px; border-radius: 4px; background: var(--field); overflow: hidden; margin: 10px 0 4px; } .gdProg i { display: block; height: 100%; background: #a6f04a; transition: width .3s; }
+.gdC { border: 1px solid var(--line); border-left: 3px solid #ffd666; border-radius: 6px; padding: 8px; margin: 8px 0; } .gdC.lv3 { border-left-color: #ff7a6b; } .gdC.on { outline: 2px solid #ffd666; }
+.gdP { display: block; width: 100%; height: auto; padding: 0; border: 0; background: var(--field); border-radius: 4px; overflow: hidden; } .gdP span { display: grid; place-items: center; min-height: 96px; font-size: 11px; color: var(--mute); } .gdP img { display: block; width: 100%; }
+.gdT { display: flex; gap: 8px; align-items: center; margin: 7px 0 3px; font-size: 12px; } .gdK { color: #ffd666; } .gdC.lv3 .gdK { color: #ff9a8d; } .gdW { font-size: 12px; line-height: 1.5; } .gdB { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
+.gdNone { margin: 12px 0; padding: 12px; border-radius: 6px; background: var(--field); font-size: 13px; }
+.gdM { position: absolute; bottom: 2px; height: 7px; border-radius: 3px; background: #ffd666; box-shadow: 0 0 0 1px #1b1b1b; cursor: pointer; z-index: 6; } .gdM.lv3 { background: #ff7a6b; } .gdM.on { box-shadow: 0 0 0 2px #fff; }

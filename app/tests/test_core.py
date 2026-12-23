@@ -1716,6 +1716,83 @@ class AISeamTest(unittest.TestCase):
             self.assertIn(f["claude"], aiapi.PROVIDERS["claude"]["models"])
 
 
+class GenDefects(unittest.TestCase):
+    """생성 결함 찾기 (중간본 50)."""
+
+    def test_hide_and_gone(self):
+        from nfcedit.gendesk import gone, hide
+        for box in ([.9, .4, 1, .8], [0, .3, .08, .6], [.3, .9, .6, 1], [.4, 0, .6, .1]):
+            z, x, y = hide(box)
+            self.assertTrue(1 < z <= 1.35)
+            p = {"z0": z, "z1": z, "x": x, "y": y, "a": 0, "b": TPS}
+            self.assertTrue(gone(box, p, 0, 1), box)
+            self.assertFalse(gone([.4, .4, .6, .6], p, 0, 1))
+            q = dict(p, z0=1.0)                                # 서서히 확대되면 처음에는 보인다
+            self.assertFalse(gone(box, q, 0, 1))
+        self.assertIsNone(hide([.4, .3, .6, .7]))
+        self.assertIsNone(hide([0, 0, 1, 1]))
+        self.assertFalse(gone([.9, .4, 1, .8], None, 0, 1))
+
+    def test_times(self):
+        from nfcedit import gencheck as gc
+        for a, b in ((0, 10), (3.2, 5), (1, 1.5)):
+            ts = gc.times(a, b)
+            self.assertTrue(gc.N_MIN <= len(ts) <= gc.N_MAX and ts[0] >= a and ts[-1] < b and ts == sorted(ts))
+            for s in ([a + .1], [b - .1], [a, b], []):
+                d = gc.dense_times({"s": s}, a, b)
+                self.assertTrue(len(d) >= 2 and d[0] >= a and d[-1] < b, (a, b, s, d))
+
+    def test_read_and_settle(self):
+        from nfcedit import gencheck as gc
+        t = '{"defects": [{"code": "hand", "s": [2.0, 2.5], "box": [90, 10, 70, 30], "where": "손", "severity": 2, "sure": 0.8}, {"code": "x", "s": 1}, {"code": "face", "s": 3, "box": "?", "severity": 1, "sure": 0.2}], "note": ""}'
+        r = gc.read(t)["defects"]
+        self.assertEqual([d["code"] for d in r], ["hand", "face"])
+        self.assertEqual(r[0]["box"], [.7, .1, .9, .3])
+        self.assertEqual([d["code"] for d in gc.worth(r)], ["hand"])           # 약하고 자신 없는 것은 다시 보지 않는다
+        c = gc.read2('{"what": "녹음", "real": true, "severity": 3, "sure": 0.9, "from": 1.8, "to": 99}')
+        g = gc.settle(r[0], c, 0, 4)
+        self.assertEqual((g["from"], g["severity"]), (1.8, 3))
+        self.assertTrue(g["from"] <= g["to"] <= 4)
+        self.assertIsNone(gc.settle(r[0], dict(c, real=False), 0, 4))
+        self.assertIsNone(gc.settle(r[0], dict(c, sure=.2), 0, 4))
+        two = gc.merge([[r[0]], [dict(r[0], s=[2.4], sure=.95), dict(r[0], s=[9.0])]])
+        self.assertEqual([d["sure"] for d in two], [.95, .8])                  # 같은 때·자리는 하나로
+
+    def test_two_ais(self):
+        """두 AI를 함께 쓸 때: 하나만 맞다고 하면 '확인 필요', 둘 다 아니라면 뺀다. 의심이 없으면 다시 묻지 않는다."""
+        import logging
+        import numpy as np
+        from unittest import mock
+        from nfcedit import gendesk
+        one = '{"defects": [{"code": "pop", "s": [2.0], "box": [80, 40, 100, 70], "where": "손", "severity": 2, "sure": 0.7}], "note": ""}'
+        yes = '{"what": "나타남", "real": true, "severity": 3, "sure": 0.9, "from": 1.9, "to": 2.4}'
+        no = yes.replace("true", "false")
+        f = np.zeros((1080, 1920, 3), np.uint8)
+        for again, want in (((yes, no), (1, True)), ((yes, yes), (1, False)), ((no, no), (0, None))):
+            asked = []
+
+            def ask(task, text, **kw):
+                asked.append(kw["system"])
+                ts = (one, '{"defects": [], "note": ""}') if len(asked) == 1 else again
+                self.assertNotIn(".mp4", " ".join(p for p in kw["parts"] if isinstance(p, str)))
+                return [{"who": w, "text": t, "usd": .01} for w, t in zip(("claude", "openai"), ts)]
+            api = mock.Mock(ai_ask=ask, _log=logging.getLogger("x"))
+            with mock.patch.object(gendesk, "grab", lambda path, size, ts, a: [(t, f) for t in ts]), mock.patch.object(gendesk, "small", lambda *a: []):
+                r, usd = gendesk.GenDesk(api).look("비밀.mp4", (1920, 1080), 0, 5)
+            self.assertEqual(len(asked), 2)
+            self.assertAlmostEqual(usd, .04)
+            self.assertEqual((len(r["found"]), r["found"][0]["split"] if r["found"] else None), want)
+
+    def test_cuts(self):
+        import numpy as np
+        from nfcedit import gencheck as gc
+        rng = np.random.default_rng(1)
+        a, b = rng.integers(0, 90, (54, 96)), rng.integers(120, 220, (54, 96))
+        fs = [np.uint8(a + i % 2) for i in range(12)] + [np.uint8(b + i % 2) for i in range(12)]
+        self.assertEqual(gc.cuts_of(fs), [1.0])
+        self.assertEqual(gc.cuts_of([np.uint8(a + i) for i in range(24)]), [])
+
+
 if __name__ == "__main__":
     unittest.main()
 
