@@ -67,6 +67,30 @@ def seam_zone(s, pos):
     return left, right, cut - s.pre, cut + s.post
 
 
+def zone_extent(tl, s, left, right):
+    """컷 연결 처리 화면을 실제로 틀 수 있는 구간 → (시작, 끝). 처리 구간 안에서 클립을 나눠도 그대로 이어지지만,
+    나눈 조각을 지우거나 옮기거나 짧게 다듬으면 거기까지만 (지운 화면이 남거나 다른 클립을 덮지 않게 — 중간본 49)."""
+    _, _, z0, z1 = seam_zone(s, {c.id: c for c in (left, right) if c})
+    if s.kind != "nfc" or not (left and right):
+        return z0, z1
+    clips = next(t.clips for t in tl.tracks if any(c.id == right.id for c in t.clips))
+    look = lambda c: [(x.kind, x.p) for x in c.fx if x.on and x.kind in RENDER_FX]                       # noqa: E731
+    at = {c.start: c for c in clips}
+    to = {c.end: c for c in clips}
+    a, b = left, right
+    while a.start > z0:
+        q = to.get(a.start)
+        if q is None or q.media != a.media or q.src_in + q.dur != a.src_in or look(q) != look(a):
+            break
+        a = q
+    while b.end < z1:
+        q = at.get(b.end)
+        if q is None or q.media != b.media or b.src_in + b.dur != q.src_in or look(q) != look(b):
+            break
+        b = q
+    return max(z0, a.start), min(z1, b.end)
+
+
 @dataclass(frozen=True)
 class Seg:
     start: int
@@ -77,6 +101,7 @@ class Seg:
     clip: str = ""
     wait: str = ""       # 아직 못 만든 캐시 열쇠 (있으면 '준비 중'으로 가공 전 화면을 튼다)
     over: tuple = ()     # comp: 위에 겹칠 이미지 클립 id (아래에서 위 순서). clip은 밑에 깔린 영상 클립(없으면 "")
+    under: tuple = ()    # comp: 밑 영상이 컷 연결·전환 처리 화면일 때 (캐시 열쇠, 그 화면의 어디부터, 펀치 인이 이미 들어 있는지)
 
     @property
     def end(self):
@@ -190,35 +215,45 @@ def video_segments(tl, sigs=None, cached=lambda key: False, images=frozenset(), 
         left, right, z0, z1 = seam_zone(s, pos)
         if not nfc_live(s, left, right):
             continue
+        v0, v1 = zone_extent(tl, s, left, right)
         key = seam_key(s, left, right, sigs, look)
         spot = (s.kind, s.pre, s.post, left.media if left else None, left.src_in + left.dur if left else None,
                 right.media if right else None, right.src_in if right else None, list(look))
         if cached(key):
-            segs = _cover(segs, Seg(z0, z1 - z0, "cache", key, 0, s.id))
+            segs = _cover(segs, Seg(v0, v1 - v0, "cache", key, v0 - z0, s.id), s.kind != "nfc")
             if prev is not None:
                 prev[s.id] = (spot, key)
             continue
         old = prev.get(s.id) if prev is not None else None
         if old and old[0] == spot and old[1] != key and cached(old[1]):
-            segs = _cover(segs, Seg(z0, z1 - z0, "cache", old[1], 0, s.id, wait=key))
+            segs = _cover(segs, Seg(v0, v1 - v0, "cache", old[1], v0 - z0, s.id, wait=key), s.kind != "nfc")
         else:
-            segs = [replace(g, wait=g.wait or key) if g.start < z1 and z0 < g.end else g for g in segs]
+            segs = [replace(g, wait=g.wait or key) if g.start < v1 and v0 < g.end else g for g in segs]
     return segs
 
 
-def _cover(segs, new):
-    """new가 덮는 구간을 기존 조각에서 도려내고 끼운다 (보이는 클립이 그 자리에 있을 때만)."""
-    out = []
+def _cover(segs, new, zoomed=False):
+    """new가 덮는 구간을 기존 조각에서 도려내고 끼운다. 위에 이미지가 겹친 곳은 이미지는 남기고 밑 영상만 new로 바꾼다."""
+    out, t = [], new.start                    # t: new를 여기까지 놓았음
+
+    def lay(a, b):
+        if a < b:
+            out.append(replace(new, start=a, dur=b - a, src_in=new.src_in + a - new.start))
     for g in segs:
         if g.end <= new.start or new.end <= g.start:
             out.append(g)
             continue
         if g.start < new.start:
             out.append(replace(g, dur=new.start - g.start))
+        if g.kind == "comp":
+            a, b = max(g.start, new.start), min(g.end, new.end)
+            lay(t, a)
+            out.append(replace(g, start=a, dur=b - a, src_in=g.src_in + a - g.start, under=(new.ref, new.src_in + a - new.start, zoomed), wait=new.wait))
+            t = b
         if new.end < g.end:
             d = new.end - g.start
             out.append(replace(g, start=new.end, dur=g.end - new.end, src_in=g.src_in + d))
-    out.append(new)
+    lay(t, new.end)
     return sorted(out, key=lambda g: g.start)
 
 

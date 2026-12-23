@@ -14,7 +14,7 @@ import threading
 import time
 from dataclasses import replace
 
-from nfcore import keymap, ops, project as projfile, resolve
+from nfcore import keymap, ops, project as projfile, punch, resolve
 from nfcore.jobs import Queue
 from nfcore.editor import Editor
 from nfcore.model import Fx, new_project, to_dict
@@ -1135,6 +1135,8 @@ class Api:
             return prep.render_path(self._cache, g.ref)
         if not g.ref or g.ref not in by:
             return None
+        if g.under:
+            return prep.render_path(self._cache, g.under[0])
         if g.kind == "comp" and g.clip:
             f, _ = self._fx_file(g.clip, tl, sigs)
             if f:
@@ -1153,21 +1155,24 @@ class Api:
         by_clip = {c.id: c for _, c in tl.clips()}
         ramps = resolve.image_ramps(tl, frozenset(m.id for m in by.values() if m.kind == "image"))
         out, todo, live = [], [], []
+
+        def under(g, wait=""):                       # 이미지를 뺀 밑 영상
+            if g.under:
+                return resolve.Seg(g.start, g.dur, "cache", g.under[0], g.under[1], g.clip, wait=wait)
+            return resolve.Seg(g.start, g.dur, "media", g.ref, g.src_in, g.clip, wait=wait) if g.ref else resolve.Seg(g.start, g.dur, "gap", wait=wait)
         for g in segs:
             if g.kind != "comp":
                 out.append(g)
                 continue
             if any(by_clip[c].media not in by or not os.path.exists(by[by_clip[c].media].path) for c in g.over):
-                out.append(resolve.Seg(g.start, g.dur, "media", g.ref, g.src_in, g.clip) if g.ref else
-                           resolve.Seg(g.start, g.dur, "gap"))
+                out.append(under(g))
                 continue
-            fxf, fxk = self._fx_file(g.clip, tl, sigs) if g.clip else (None, None)
+            fxf, fxk = (prep.render_path(root, g.under[0]), None) if g.under else self._fx_file(g.clip, tl, sigs) if g.clip else (None, None)
             k = prep.comp_key(g, by_clip, by, sigs, tl.size, tl.fps, ramps, base_sig=fxk)
             if os.path.exists(prep.render_path(root, k)):
                 out.append(resolve.Seg(g.start, g.dur, "cache", k, 0, g.clip))
                 continue
-            out.append(resolve.Seg(g.start, g.dur, "media", g.ref, g.src_in, g.clip, wait=k) if g.ref else
-                       resolve.Seg(g.start, g.dur, "gap", wait=k))
+            out.append(under(g, k))
             imgs = [{"path": by[by_clip[c].media].path, **prep.image_xf(by_clip[c], by[by_clip[c].media], tl.size)}
                     for c in g.over]
             if live and live[-1][1] == g.start and live[-1][2] == imgs:
@@ -1752,7 +1757,7 @@ class Api:
         seg = next(((g, f) for g, f in self._base_segs if g.start <= t < g.end and f and os.path.exists(f)), None)
         if seg:
             g, path = seg
-            return path, (g.src_in + t - g.start) / TPS
+            return path, ((g.under[1] if g.under else g.src_in) + t - g.start) / TPS
         base = next((c for a, b, c, _ in resolve._stacks(tl, images) if a <= t < b), None)
         if base is None or base.media not in by or not os.path.exists(by[base.media].path):
             return None
@@ -1770,6 +1775,10 @@ class Api:
             return {"src": "", "t": t}
         path, at = src
         z = next((f(t) for a, b, f in self._zoom_live if a <= t < b), None)
+        g = next((g for g, _ in self._base_segs if g.kind == "comp" and g.start <= t < g.end), None)
+        if g and g.clip and not (g.under and g.under[2]):              # 이미지 밑의 확대한 클립
+            pi = punch.params(next((c for _, c in self._ed.timeline.clips() if c.id == g.clip), None))
+            z = punch.zoom_at(pi, g.src_in + t - g.start) if pi else z
         key = (path, round(at * 1000), width, z)
         if key not in self._frames:
             if len(self._frames) > 40:

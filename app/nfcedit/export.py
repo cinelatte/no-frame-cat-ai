@@ -276,7 +276,9 @@ class Export:
             elif g.kind == "comp":
                 fxk = None
                 base = None
-                if g.clip and g.clip in by_clip:
+                if g.under:
+                    base, fxk = make(g.under[0]), _x(g.under[0])
+                elif g.clip and g.clip in by_clip:
                     c = by_clip[g.clip]
                     k = resolve.fx_key(sigs.get(c.media, c.media), c.fx) if c.kind == "media" else None
                     if k:

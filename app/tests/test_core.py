@@ -1950,27 +1950,79 @@ class PunchTest(unittest.TestCase):
         tr = punch.track(p, 4 * F, F)
         for i in (0, 6, 20, 45, 80):
             self.assertAlmostEqual(ev(tr[0], i), punch.zoom_at(p, (4 + i) * F)[0], 5)
-        for hard in (True, False):
-            tl = editor(2).timeline
+        # 컷 연결 처리 구간: 섞어 잇든 끊어 잇든 컷에서 딱 바뀐다 (중간본 49)
+        for method in ("hardcut", "morph"):
+            tl = self.joined(method)
             a, b = vclips(tl)
-            tl = ops.set_seam(tl, left=a.id, right=b.id, kind="nfc", pre=6 * F, post=6 * F, p={"method": "hardcut" if hard else "morph",
-                              "a_end": a.src_in + a.dur, "b_start": b.src_in})
             tl = ops.set_fx(tl, b.id, Fx("punch_in", ops.PUNCH, p=q))
-            zone = resolve.video_segments(tl, cached=lambda k: k.startswith("seam"))
-            zone = next(g for g in zone if g.kind == "cache").ref
-            segs, todo, live = self.look(tl, have=(zone,))
-            sp = next(v for v in todo.values() if v["base"] == ("cache", zone))
-            self.assertEqual(sp["n"], 12)
-            f = next(f for t0, t1, f in live if t0 == a.end - 6 * F)
-            got = [ev(sp["track"][0], i) for i in range(12)]
-            for i, z in enumerate(got):
-                self.assertAlmostEqual(z, f(a.end + (i - 6) * F)[0], 5)
-            if hard:
-                self.assertEqual([round(z, 3) for z in got], [1.0] * 6 + [1.3] * 6)              # 끊어 잇는 자리: 딱 바뀐다
-            else:
-                self.assertTrue(all(0 <= y - x < .05 for x, y in zip(got, got[1:])))              # 섞어 잇는 구간: 서서히
-                self.assertLess(got[0], 1.01)
-                self.assertGreater(got[-1], 1.29)
+            self.assertEqual(self.zooms(tl, 114, 126), [1.0] * 6 + [1.3] * 6)
+            tl = ops.set_fx(tl, a.id, Fx("punch_in", ops.PUNCH, p=dict(q, z0=1.1, z1=1.1)))
+            self.assertEqual(self.zooms(tl, 114, 126), [1.1] * 6 + [1.3] * 6)
+
+    def joined(self, method="morph", pre=6, post=6, n=2):
+        tl = editor(n).timeline
+        a, b = vclips(tl)[:2]
+        return ops.set_seam(tl, left=a.id, right=b.id, kind="nfc", pre=pre * F, post=post * F, p={"method": method, "a_end": a.src_in + a.dur, "b_start": b.src_in})
+
+    def zooms(self, tl, t0, t1):
+        """t0~t1 프레임이 만들어진 조각에서 갖는 배율."""
+        import re
+        seam = lambda k: k.startswith("seam")                                                        # noqa: E731
+        segs, todo, live = self.look_all(tl, seam)
+        ev = lambda e, k: eval(e, {"pow": pow, "clip": lambda v, a, b: min(b, max(a, v)), "K": k})   # noqa: E731,S307
+        out = []
+        for i in range(t0, t1):
+            g = next(g for g in segs if g.start <= i * F < g.end)
+            sp = todo.get(g.wait)
+            z = 1.0 if sp is None else ev(sp["track"][0], (g.src_in + i * F - g.start - sp["at"]) // F)
+            fn = next((f for a, b, f in live if a <= i * F < b), None)
+            self.assertAlmostEqual(z, fn(i * F)[0] if fn else 1.0, 5)                                # 바로 보기와 만든 조각이 같다
+            if sp:                                                                                   # 재료 화면의 자리도 맞는지
+                base = next(b for b in resolve.video_segments(tl, cached=seam) if b.start <= i * F < b.end)
+                self.assertEqual((base.kind == "cache", base.src_in + i * F - base.start), (sp["base"][0] == "cache", g.src_in + i * F - g.start))
+            out.append(round(z, 3))
+        return out
+
+    def look_all(self, tl, cached):
+        from nfcore import punch
+        from types import SimpleNamespace as N
+        by = {c.media: N(dur=600 * F, size=(1920, 1080)) for _, c in tl.clips() if c.media}
+        return punch.apply(tl, resolve.video_segments(tl, cached=cached), {}, by, (1920, 1080), cached=cached)
+
+    def test_split_inside_zone(self):
+        """컷 연결 처리 구간 안에서 '나누고 뒤를 확대' → 나눈 바로 그 자리부터 커진다."""
+        tl = self.joined(pre=4, post=36)
+        tl = ops.cut_punch(tl, vclips(tl)[1].id, 138 * F, 1.2)
+        self.assertEqual(self.zooms(tl, 110, 170), [1.0] * 28 + [1.2] * 32)
+
+    def test_zone_stops_where_clip_ends(self):
+        """컷 연결 바로 뒤를 지우거나 다듬으면 지운 화면이 남지 않는다. 나누기만 하면 그대로 이어진다."""
+        seam = lambda k: k.startswith("seam")                                                        # noqa: E731
+        span = lambda t: [(g.start // F, g.end // F) for g in resolve.video_segments(t, cached=seam) if g.kind == "cache"]    # noqa: E731
+        tl = self.joined(pre=20, post=36, n=3)
+        a, b, c = vclips(tl)
+        self.assertEqual(span(tl), [(100, 156)])
+        cut = ops.split(tl, 138 * F)
+        self.assertEqual(span(cut), [(100, 156)])
+        self.assertEqual(span(ops.delete_clips(cut, [vclips(cut)[2].id])), [(100, 138)])
+        gone = ops.ripple_delete_clips(cut, [vclips(cut)[2].id])
+        self.assertEqual(span(gone), [(100, 138)])
+        self.assertEqual(next(g for g in resolve.video_segments(gone, cached=seam) if g.start == 138 * F).ref, c.media)
+        self.assertEqual(span(ops.trim(tl, b.id, "out", 130 * F)), [(100, 130)])
+        left = ops.split(tl, 110 * F)
+        left = ops.delete_clips(left, [vclips(left)[0].id])
+        self.assertEqual(span(left), [(110, 156)])
+        self.assertEqual(next(g for g in resolve.video_segments(left, cached=seam) if g.kind == "cache").src_in // F, 10)
+
+    def test_image_stays_over_join(self):
+        """위에 얹은 이미지는 컷 연결 처리 구간에서도 남고, 밑 영상만 처리한 화면으로 바뀐다."""
+        from nfcore.model import Clip, Track
+        tl = self.joined(pre=4, post=36)
+        im = Clip(id="im", start=130 * F, dur=60 * F, media="pic", src_in=0)
+        tl = replace(tl, tracks=tl.tracks + (Track("v9", "video", clips=(im,)),))
+        segs = resolve.video_segments(tl, cached=lambda k: k.startswith("seam"), images=frozenset(["pic"]))
+        self.assertEqual([(g.kind, g.start // F, g.end // F, g.src_in // F, (g.under[1] // F, g.under[2]) if g.under else None) for g in segs],
+                         [("media", 0, 116, 0, None), ("cache", 116, 130, 0, None), ("comp", 130, 156, 10, (14, False)), ("comp", 156, 190, 36, None), ("media", 190, 240, 70, None)])
 
     def test_edits_do_not_render_again(self):
         """자르고 다듬고 옮겨도 같은 조각을 쓴다. 색을 맞춘 화면의 열쇠·컷 연결 처리 열쇠도 그대로."""

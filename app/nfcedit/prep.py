@@ -279,6 +279,11 @@ def _fades(seg, ramp):
     return out
 
 
+def _under_zoom(seg, by_clip, f):
+    """이미지 밑 영상의 펀치 인 식 (전환 화면에는 이미 들어 있다)."""
+    return None if seg.under and seg.under[2] else punch.side_track(by_clip.get(seg.clip), seg.src_in, f)
+
+
 def comp_key(seg, by_clip, by, sigs, canvas, fps, ramps=None, base_sig=None):
     """이미지가 겹친 조각의 열쇠: 밑 영상 구간 + 이미지들의 파일·위치·크기·나타남/사라짐 + 결과 규격."""
     ramps = ramps or {}
@@ -287,10 +292,10 @@ def comp_key(seg, by_clip, by, sigs, canvas, fps, ramps=None, base_sig=None):
         c = by_clip[cid]
         fades = [[k, a - seg.start, n] for k, a, n in _fades(seg, ramps.get(cid))]
         over.append([sigs.get(c.media), image_xf(c, by[c.media], canvas), fades])
-    tr = punch.side_track(by_clip.get(seg.clip), seg.src_in, TPS * fps[1] // fps[0]) if seg.ref and seg.clip else None
+    tr = _under_zoom(seg, by_clip, TPS * fps[1] // fps[0]) if seg.ref and seg.clip else None
     return cache_key("comp", list(view_size(canvas)), list(fps), seg.dur,
-                     (base_sig or sigs.get(seg.ref)) if seg.ref else None,
-                     seg.src_in if seg.ref else 0, over, *([punch.VER, tr] if tr else []))
+                     (seg.under[0] if seg.under else base_sig or sigs.get(seg.ref)) if seg.ref else None,
+                     (seg.under[1] if seg.under else seg.src_in) if seg.ref else 0, over, *([punch.VER, tr] if tr else []))
 
 
 def comp_spec(seg, by_clip, by, canvas, fps, ramps=None, base_path=None):
@@ -300,10 +305,10 @@ def comp_spec(seg, by_clip, by, canvas, fps, ramps=None, base_path=None):
     base = None
     if seg.ref:
         m = by[seg.ref]
-        at = seg.src_in
-        avail = max(1, min(n, (m.dur - at) // f))
+        at = seg.under[1] if seg.under else seg.src_in               # 컷 연결 구간: 처리한 화면에서 (base_path가 그 파일)
+        avail = n if seg.under else max(1, min(n, (m.dur - at) // f))
         base = {"path": base_path or m.path, "at": at / TPS, "avail": avail,
-                "zoom": punch.side_track(by_clip.get(seg.clip), at, f), "same": _same(m.size, canvas)}
+                "zoom": _under_zoom(seg, by_clip, f), "same": bool(seg.under) or _same(m.size, canvas)}
     over = []
     for cid in seg.over:
         c = by_clip[cid]

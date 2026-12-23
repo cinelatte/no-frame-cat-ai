@@ -23,7 +23,6 @@ KIND, ID = "punch_in", "punch"
 ZMAX = 3.0
 CHUNK = 10 * TPS
 VER = 1
-HARD = ("cut", "hardcut", "plain")       # 섞지 않고 끊어 잇는 컷 연결: 배율도 딱 바뀐다
 
 
 def params(c):
@@ -67,35 +66,12 @@ def _z(p, t0, frame):
     return f"{_n(p['z0'])}*pow({_n(p['z1'] / p['z0'])},{u})"
 
 
-MOVE, FIXED, EXACT = 0, 1, 2      # 움직임 · 고정(잘라서 키우기, 빠름) · 고정이지만 소수점 자리까지 (움직이는 컷 연결 구간과 맞닿을 때)
+MOVE, FIXED, EXACT = 0, 1, 2      # 움직임 · 고정(잘라서 키우기, 빠름) · 고정이지만 소수점 자리까지 (컷 연결 구간과 맞닿을 때)
 
 
 def track(p, t0, frame, exact=False):
     """클립 하나의 식 [배율, x, y, 종류]."""
     return [_z(p, t0, frame), _n(p["x"]), _n(p["y"]), MOVE if not still(p) else EXACT if exact else FIXED]
-
-
-def zone_track(pa, pb, ta, tb, pre, n, frame, hard):
-    """컷 연결 처리 구간의 식. ta·tb: 구간 첫 프레임이 앞·뒤 클립의 소재 시간으로 언제인지, pre: 컷 앞 프레임 수, n: 전체.
-    섞어 잇는 구간은 앞 배율에서 뒤 배율로 부드럽게 옮겨 가고(중간에 툭 바뀌지 않게), 끊어 잇는 구간은 컷에서 딱 바뀐다."""
-    if pre <= 0:
-        return track(pb, tb, frame, True) if pb else None
-    if pre >= n:
-        return track(pa, ta, frame, True) if pa else None
-    if pa is None and pb is None:
-        return None
-    if still(pa) and still(pb) and pa and pb and (pa["z0"], pa["x"], pa["y"]) == (pb["z0"], pb["x"], pb["y"]):
-        return track(pa, ta, frame, True)
-    ax, ay = (pa or pb)["x"], (pa or pb)["y"]
-    bx, by = (pb or pa)["x"], (pb or pa)["y"]
-    za, zb = _z(pa, ta, frame), _z(pb, tb, frame)
-    if hard:
-        pick = lambda u, v: f"if(lt(K,{pre}),{u},{v})"                    # noqa: E731
-        return [pick(za, zb), pick(_n(ax), _n(bx)), pick(_n(ay), _n(by)), MOVE]
-    w = f"((K+0.5)/{n})"
-    w = f"({w}*{w}*(3-2*{w}))"
-    mix = lambda u, v: _n(u) if u == v else f"{_n(u)}+{_n(v - u)}*{w}"    # noqa: E731
-    return [f"pow({za},1-{w})*pow({zb},{w})", mix(ax, bx), mix(ay, by), MOVE]
 
 
 def vf(tr):
@@ -132,6 +108,7 @@ def apply(tl, segs, sigs, by, look, cached=lambda k: False, attempt=None, bypass
     attempt = attempt or {}
     pos = {c.id: c for _, c in tl.clips()}
     seams = {s.id: s for s in tl.seams}
+    on = {c.id: tr.clips for tr in tl.tracks for c in tr.clips}              # 그 클립이 놓인 트랙의 클립들
     f = tl.frame
 
     def par(c):
@@ -161,32 +138,27 @@ def apply(tl, segs, sigs, by, look, cached=lambda k: False, attempt=None, bypass
             continue
         s = seams.get(g.clip)
         if s is not None:                                                    # 컷 연결 처리 구간
-            a, b = pos.get(s.left), pos.get(s.right)
-            pa, pb = par(a), par(b)
-            if s.kind in TRANSITION_KINDS or not (pa or pb):                 # 전환은 만들 때 이미 확대해 둔다
+            if s.kind in TRANSITION_KINDS:                                   # 전환은 만들 때 이미 확대해 둔다
                 out.append(g)
                 continue
-            n, pre = (s.pre + s.post) // f, s.pre // f
-            ta, tb = (a.src_in + a.dur - s.pre) if a else 0, (b.src_in - s.pre) if b else 0
-            hard = s.p.get("method") in HARD
-            tr = zone_track(pa, pb, ta, tb, pre, n, f, hard)
-            z0 = g.start - g.src_in
-
-            def at(t, pa=pa, pb=pb, ta=ta, tb=tb, z0=z0, pre=pre, n=n, hard=hard):
-                i = (t - z0) / f
-                A, B = zoom_at(pa, ta + t - z0), zoom_at(pb, tb + t - z0)
-                A, B = (A if pa else (1.0,) + B[1:]), (B if pb else (1.0,) + A[1:])
-                if hard or pre <= 0 or pre >= n:
-                    return A if i < pre else B
-                w = min(1.0, max(0.0, (i + .5) / n))
-                w = w * w * (3 - 2 * w)
-                return A[0] ** (1 - w) * B[0] ** w, A[1] + (B[1] - A[1]) * w, A[2] + (B[2] - A[2]) * w
-            if tr is None:
-                out.append(g)
-                continue
-            k = key_of(g.ref, look, 0, n, tr)
-            put(g, k, g.src_in, {"key": k, "base": ("cache", g.ref), "at": 0, "n": n, "track": tr, "size": tuple(look), "near": g.start,
-                                 "media": (a or b).media}, at, bool(set(attempt) & {s.left, s.right}))
+            # 배율은 컷에서도 나눈 자리에서도 딱 바뀐다 (서서히 바꾸면 모핑과 겹쳐 물컹거린다 — 중간본 49)
+            t = g.start
+            for c in on[s.right] if s.right in on else on.get(s.left, ()):
+                if c.end <= t or c.start >= g.end:
+                    continue
+                e, src, off = min(g.end, c.end), c.src_in + t - c.start, g.src_in + t - g.start
+                h, p = replace(g, start=t, dur=e - t, src_in=off), par(c)
+                if p is None:
+                    out.append(h)
+                else:
+                    n = (e - t) // f
+                    tr = track(p, src, f, True)
+                    k = key_of(g.ref, look, off, n, tr)
+                    put(h, k, 0, {"key": k, "base": ("cache", g.ref), "at": off, "n": n, "track": tr, "size": tuple(look), "near": t, "media": c.media},
+                        lambda x, p=p, o=src - t: zoom_at(p, x + o), c.id in attempt)
+                t = e
+            if t < g.end:
+                out.append(replace(g, start=t, dur=g.end - t, src_in=g.src_in + t - g.start))
             continue
         c = pos.get(g.clip)
         p = par(c)

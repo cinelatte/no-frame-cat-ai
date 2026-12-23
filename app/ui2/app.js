@@ -426,16 +426,8 @@ function punchSeamHtml() {
   return `<div class="btnCol">${f ? `<button data-nfc="punchoff">뒤 컷 확대 지우기 (지금 ${piSay(f.p)})</button>`
     : '<button data-nfc="punch" title="비슷한 구도의 두 컷이 이어져 튀어 보일 때, 뒤 컷을 120%로 확대해 다른 숏처럼 보이게 합니다">뒤 컷을 확대해서 감추기 (펀치 인)</button>'}</div>`;
 }
-function punchSeam(k, d) {
-  return punchAdd([k.right], "hold", 1.2, "first").then(r => {
-    if (!r || !r.ok) return;
-    loadNfc();
-    const cur = d.current || {}, blend = cur.live && ["morph", "dissolve", "overlap"].includes(cur.method);
-    if (!blend) return;
-    const cut = (d.methods || []).find(m => m.key === "cut");
-    toast(`지금은 ${NFC_METHOD[cur.method]}(으)로 이어져 있어 그 구간에서 확대가 서서히 바뀝니다. 딱 끊어 이으면 튀는 느낌을 더 잘 감춥니다.`,
-      { buttons: [{ label: "딱 끊어 잇기", fn: () => api.seam_choose(k.left, k.right, cut ? "cut" : "plain", cut ? cut.pick : null, null, cut ? cut.vi : null).then(x => { apply(x); if (!x.ok) toast(x.error, { err: true }); loadNfc(); }) }] });
-  });
+function punchSeam(k) {                      // 배율은 컷에서 딱 바뀐다 (모핑·디졸브로 이은 자리에서도)
+  return punchAdd([k.right], "hold", 1.2, "first").then(r => { if (r && r.ok) loadNfc(); });
 }
 function rangeMuted(t0, t1, onlyIds, kind = "mute", tid = null) {
   let any = false;
@@ -3748,9 +3740,9 @@ function punchHtml(c) {
   const bar = (k, name, z) => `<span class="k">${name}</span><span class="v"><input type="range" min="100" max="200" step="1" value="${piPct(z)}" data-pibar="${k}" style="width:118px"> <output>${piPct(z)}%</output></span>`;
   const off = md !== "hold" && (p.a !== c.src_in || p.b !== c.src_in + c.dur);
   return `<h4>펀치 인 (화면 확대)</h4>
-    <div class="piModes">${[["hold", "고정"], ["in", "당겨 들어가기"], ["out", "물러나기"]].map(([k, n]) => `<button data-pi="${k}" class="${md === k ? "on" : ""}">${n}</button>`).join("")}</div>
+    <div class="piModes">${[["hold", "확대"], ["in", "당겨 들어가기"], ["out", "물러나기"]].map(([k, n]) => `<button data-pi="${k}" class="${md === k ? "on" : ""}">${n}</button>`).join("")}</div>
     <div class="piBox" data-cid="${c.id}" style="aspect-ratio:${S.v.size.join("/")}">${S.piImg && S.piImg.id === c.id ? `<img src="${S.piImg.src}" draggable="false">` : ""}${piFrames(p)}</div>
-    <div class="prop">${md === "hold" ? bar("z", "확대", p.z0) : bar("z0", "처음", p.z0) + bar("z1", "끝", p.z1)}</div>
+    <div class="prop">${md === "hold" ? bar("z", "크기", p.z0) : bar("z0", "처음", p.z0) + bar("z1", "끝", p.z1)}</div>
     ${md === "hold" ? "" : `<label class="piEase"><input type="checkbox" data-piease ${p.ease ? "checked" : ""}> 천천히 시작하고 천천히 멈추기</label>`}
     <div class="btnCol"><button data-pi="face">얼굴을 기준으로</button>
     ${off ? '<button data-pi="refit" title="클립을 자르거나 늘여서 움직임이 클립 길이와 달라졌습니다">움직임을 지금 클립 길이에 맞추기</button>' : ""}
