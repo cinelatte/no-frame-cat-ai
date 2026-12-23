@@ -282,6 +282,7 @@ function nfcInspector(body) {
   }
   h += `</div>`;
   if (cur) h += `<div class="btnCol"><button data-nfc="table">컷 체크리스트에서 다시 고르기</button></div>`;
+  h += punchSeamHtml();
   if (d.ai) h += `<div class="aisay" data-st="${d.ai.state}">${esc(d.ai.text)}</div>`;
   if (d.ai_can && cur && cur.live && !(d.ai && ["busy", "fix"].includes(d.ai.state))) h += `<div class="btnCol"><button data-nfc="ai" title="지금 이 자리의 처리 화면을 AI가 눈으로 봅니다 (방법은 바꾸지 않음)">AI로 ${d.ai ? "다시 " : ""}검사</button></div>`;
   if (d.fail && !(cur && cur.method && cur.method !== "plain")) h += `<div class="note warn">${esc(d.fail)}</div>`;
@@ -415,6 +416,26 @@ function nfcClick(b) {
     loadNfc();
   });
   if (act === "bypass") return cmpToggleBa();
+  if (act === "punch") return punchSeam(k, d);
+  if (act === "punchoff") return punchDel([k.right]).then(() => renderInspector());
+}
+// 비슷한 구도의 두 컷이 튀어 보일 때: 뒤 컷을 확대해 다른 숏처럼 보이게 한다
+function punchSeamHtml() {
+  const c = S.nfcSel && findClip(S.nfcSel.right)[1]; if (!c || !isVideoClip(c)) return "";
+  const f = fxOf(c, "punch_in");
+  return `<div class="btnCol">${f ? `<button data-nfc="punchoff">뒤 컷 확대 지우기 (지금 ${piSay(f.p)})</button>`
+    : '<button data-nfc="punch" title="비슷한 구도의 두 컷이 이어져 튀어 보일 때, 뒤 컷을 120%로 확대해 다른 숏처럼 보이게 합니다">뒤 컷을 확대해서 감추기 (펀치 인)</button>'}</div>`;
+}
+function punchSeam(k, d) {
+  return punchAdd([k.right], "hold", 1.2, "first").then(r => {
+    if (!r || !r.ok) return;
+    loadNfc();
+    const cur = d.current || {}, blend = cur.live && ["morph", "dissolve", "overlap"].includes(cur.method);
+    if (!blend) return;
+    const cut = (d.methods || []).find(m => m.key === "cut");
+    toast(`지금은 ${NFC_METHOD[cur.method]}(으)로 이어져 있어 그 구간에서 확대가 서서히 바뀝니다. 딱 끊어 이으면 튀는 느낌을 더 잘 감춥니다.`,
+      { buttons: [{ label: "딱 끊어 잇기", fn: () => api.seam_choose(k.left, k.right, cut ? "cut" : "plain", cut ? cut.pick : null, null, cut ? cut.vi : null).then(x => { apply(x); if (!x.ok) toast(x.error, { err: true }); loadNfc(); }) }] });
+  });
 }
 function rangeMuted(t0, t1, onlyIds, kind = "mute", tid = null) {
   let any = false;
@@ -889,7 +910,7 @@ function clipHtml(tr, c, isSel, isPartner, seamLeft) {
     if (c.media) extra += volHtml(c, w);
   }
   if (k === "a" && S.waves[wk]) extra += `<canvas class="wave" data-media="${wk}" data-cid="${c.id}" data-src="${c.src_in}" data-dur="${c.dur}"></canvas>`;
-  if (k === "v") extra += outfitBadge(c);
+  if (k === "v") extra += outfitBadge(c) + punchBadge(c, w);
   const seam = seamLeft ? S.v.seams.find(s => s.right === c.id) : null;
   const seamEl = seam ? `<div class="seam" style="left:0" title="컷 연결 처리: ${esc(seam.kind)}"></div>` : "";
   const cls = ["clip", k, isImg ? "img" : "", isSel ? "sel" : "", isPartner ? "partner" : "", c.mute ? "muted" : "",
@@ -940,7 +961,7 @@ function renderRange() {
   $("rangeLabel").textContent = `${tc(r.t0)} ~ ${tc(r.t1)} · ${secsText(r.t1 - r.t0)}`;
 }
 
-function renderInspector() { renderInspector0(); sndWaveDraw(); }
+function renderInspector() { renderInspector0(); sndWaveDraw(); if (S.sel.size === 1) piLoad(findClip([...S.sel][0])[1]); }
 function renderInspector0() {
   const body = $("insBody"), v = S.v;
   if (S.autoRefFor && !(S.sel.size === 1 && S.sel.has(S.autoRefFor))) S.autoRefFor = null;   // 다른 것을 고르면 다음에 다시 자동
@@ -977,7 +998,8 @@ function renderInspector0() {
       const fpsNote = m && m.fps && tr.kind === "video" && Math.abs(m.fps[0] / m.fps[1] - v.fps[0] / v.fps[1]) > 0.01
         ? `<div class="note"><b>프레임 정리</b> · ${m.conform ? esc(m.conform) : `이 영상은 ${Math.round(m.fps[0] / m.fps[1] * 100) / 100}fps입니다. 어느 프레임을 쓸지 뒤에서 살펴보고 ${base()}fps로 맞춘 사본을 만듭니다. 그동안은 원본으로 재생하고, 편집은 그대로 하셔도 됩니다.`}</div>` : "";
       $("insTitle").textContent = tr.kind === "audio" ? "소리 클립" : tr.kind === "text" ? "자막" : isImageClip(c) ? "이미지 클립" : "영상 클립";
-      body.innerHTML = `<div class="prop"><span class="k">이름</span><span class="v">${esc(c.name)}</span>
+      const pi = tr.kind === "video" ? punchHtml(c) : "", piTop = pi && punchOf(c);      // 펀치 인을 쓰는 클립은 조절 칸을 맨 위에
+      body.innerHTML = `${piTop ? pi : ""}<div class="prop"><span class="k">이름</span><span class="v">${esc(c.name)}</span>
         <span class="k">트랙</span><span class="v">${esc(tr.name)}</span>
         <span class="k">위치</span><span class="v mono">${tc(c.start)} ~ ${tc(c.start + c.dur)}</span>
         <span class="k">길이</span><span class="v">${secsText(c.dur)} · ${Math.round(c.dur / F())}프레임</span>
@@ -987,7 +1009,7 @@ function renderInspector0() {
         ${m && m.kind !== "image" ? `<span class="k">원본 구간</span><span class="v mono">${tc(c.src_in)} ~ ${tc(c.src_in + c.dur)}</span>
         <span class="k">원본</span><span class="v">${m.size ? m.size.join("×") + " · " : ""}${m.fps ? Math.round(m.fps[0] / m.fps[1] * 100) / 100 + "fps · " : ""}${secsText(m.dur)}</span>` : ""}
         <span class="k">연결</span><span class="v">${c.link ? "영상과 소리가 함께 움직임" : "따로 움직임"}</span></div>
-        ${fpsNote}${tr.kind === "video" ? outfitHtml(c) : ""}${colorFxHtml(c)}${tr.kind === "audio" && c.media ? soundHtml(tr, c) : ""}
+        ${fpsNote}${tr.kind === "video" ? (piTop ? "" : pi) + outfitHtml(c) : ""}${colorFxHtml(c)}${tr.kind === "audio" && c.media ? soundHtml(tr, c) : ""}
         ${m && m.kind === "image" ? `<div class="note">가운데 화면에서 이미지를 끌어 옮기고, 모서리를 끌어 크기를 바꿉니다 (Shift: 비율 무시).</div>
         <div class="btnCol"><button data-act="xf_orig">원본 크기</button><button data-act="xf_fit">화면에 맞추기</button>
         <button data-act="xf_fill">화면 채우기 (넘치는 곳은 잘림)</button></div>` : ""}
@@ -1002,7 +1024,7 @@ function renderInspector0() {
   if (S.sel.size > 1) {
     $("insTitle").textContent = `클립 ${S.sel.size}개`;
     body.innerHTML = `<div class="btnCol"><button data-cmd="split"><kbd>S</kbd>재생 위치에서 나누기</button>
-      <button data-cmd="delete"><kbd>Del</kbd>지우기</button><button data-cmd="ripple_delete"><kbd>Ctrl+Del</kbd>지우고 당겨 붙이기</button></div>`;
+      <button data-cmd="delete"><kbd>Del</kbd>지우기</button><button data-cmd="ripple_delete"><kbd>Ctrl+Del</kbd>지우고 당겨 붙이기</button></div>${punchManyHtml()}`;
     return;
   }
   $("insTitle").textContent = "프로젝트";
@@ -1506,6 +1528,9 @@ const MENUS = {
     ["갈라 끼워 넣기", "N", () => CMD.insert_media()], null,
     ["구간 시작", "I", () => CMD.mark_in(), hasClips], ["구간 끝", "O", () => CMD.mark_out(), hasClips], ["구간 무음", "Shift+S", () => CMD.silence(), hasClips], null,
     ["전환 넣기 (디졸브)", "Ctrl+D", () => CMD.add_transition(), hasClips], null,
+    ["펀치 인: 120% 확대", "", () => punchAdd(punchIds(), "hold"), () => punchIds().length > 0],
+    ["펀치 인: 서서히 당겨 들어가기", "", () => punchAdd(punchIds(), "in"), () => punchIds().length > 0],
+    ["재생 위치에서 나누고 뒤를 확대", "", () => punchCut(), hasClips], null,
     ["배경음악 없애기", "", () => setNobgm(selSoundIds(), nobgmDefault()), () => selSoundIds().length > 0],
     ["구간을 배경 소리로 채우기", "", () => fillRange(), () => !!(S.range && S.range.t1 > S.range.t0)], null,
     ["색감 기준으로 정하기", "", () => { const c = selOne(); S.colorRef = c.id; status("색감 기준을 정했습니다. 맞출 클립을 고르고 '색감만 맞추기'를 누르세요"); }, () => !!selOne()],
@@ -2054,6 +2079,7 @@ $("scroller").addEventListener("contextmenu", e => {
       showMenu(e.clientX, e.clientY, [
         ["이 클립을 색감 기준으로 정하기", () => { S.colorRef = c.id; status("색감 기준을 정했습니다. 맞출 클립을 우클릭해 '색감만 맞추기'를 고르세요"); }],
         ...(ref ? [[`색감만 맞추기 (기준: ${ref.name})`, () => api.color_match(c.id, ref.id, 1).then(r => { apply(r); if (r.ok) status("색감을 맞추는 중입니다. 끝나면 바로 적용합니다"); })]] : []),
+        ...punchMenu(c),
         [`옷 색만 맞추기…${many}`, () => openOutfit(ofs)],
         ...(ofs.some(i => outfitFx(findClip(i)[1])) ? [[`옷 색 맞춤 지우기${many}`, () => api.outfit_clear(ofs).then(apply)]] : []),
         "-",
@@ -3650,6 +3676,166 @@ document.addEventListener("click", e => {
   const a = e.target.closest("[data-ofedit]"), d = e.target.closest("[data-ofdel]");
   if (a) openOutfit([a.dataset.ofedit]);
   if (d) api.outfit_clear([d.dataset.ofdel]).then(r => { apply(r); if (r.ok) status("옷 색 맞춤을 지웠습니다"); });
+});
+
+// ── 펀치 인 (중간본 48) ─────────────────────────────────────
+// 화면을 확대하는 효과. 값은 fx "punch" {z0, z1, x, y, a, b, ease} — 계산은 nfcore/punch.py. 끄는 동안은 api.punch_try로 재생 화면에서 바로 보고, 놓으면 기록한다.
+const punchOf = c => (S.piTry && S.piTry.id === c.id ? S.piTry.p : (fxOf(c, "punch_in") || {}).p) || null;
+const piMode = p => Math.abs(p.z0 - p.z1) < 1e-4 ? "hold" : p.z1 > p.z0 ? "in" : "out";
+const piPct = z => Math.round(z * 100);
+const piSay = p => piMode(p) === "hold" ? `${piPct(p.z0)}%` : `${piPct(p.z0)}→${piPct(p.z1)}%`;
+const isVideoClip = c => !!(c && c.media && (mediaOf(c.media) || {}).kind === "video" && (findClip(c.id)[0] || {}).kind === "video");
+function punchIds(c) {                       // 고른 영상 클립들 (c를 주면 c가 든 고른 것들)
+  const ids = c && !S.sel.has(c.id) ? [c.id] : [...partners(S.sel)];
+  return ids.filter(i => isVideoClip(findClip(i)[1]));
+}
+function punchBadge(c, w) {
+  const f = fxOf(c, "punch_in"); if (!f) return "";
+  return `<span class="pbadge" style="left:${w > 130 ? 50 : 4}px" title="펀치 인 — 화면을 확대한 클립입니다">🔍 ${piSay(f.p)}</span>`;
+}
+function punchAdd(ids, mode, z, at) {
+  if (!ids.length) return toast("확대할 영상 클립을 고르세요", { err: true });
+  status("얼굴 자리를 찾아 확대할 곳을 정하는 중…");
+  return api.punch_add(ids, mode, z || 1.2, at || "here").then(r => {
+    apply(r); $("insBody").scrollTop = 0;
+    if (r.ok) status(mode === "hold" ? `화면을 ${piPct(z || 1.2)}%로 확대했습니다 · 오른쪽 칸에서 크기와 자리를 바꿀 수 있습니다` : "클립 길이에 맞춰 천천히 움직입니다 · 오른쪽 칸에서 바꿀 수 있습니다");
+    return r;
+  });
+}
+function punchCut(c) {
+  c = c || [...partners(S.sel)].map(i => findClip(i)[1]).find(x => isVideoClip(x) && x.start < S.pos && S.pos < x.start + x.dur)
+    || allClips().map(([, x]) => x).find(x => isVideoClip(x) && x.start < S.pos && S.pos < x.start + x.dur);
+  if (!c) return toast("재생 위치를 영상 클립 안에 두세요", { err: true });
+  const at = S.pos;
+  return api.punch_cut(c.id, at, 1.2).then(r => {
+    apply(r); if (!r.ok) return;
+    const n = allClips().map(([, x]) => x).find(x => isVideoClip(x) && x.start === at && fxOf(x, "punch_in"));
+    if (n) { S.sel = new Set([n.id]); renderTimeline(); renderInspector(); }
+    status("재생 위치에서 나누고 뒤 조각을 확대했습니다");
+  });
+}
+function punchMenu(c) {                      // 오른쪽 클릭 메뉴
+  const ids = punchIds(c), many = ids.length > 1 ? ` (고른 클립 ${ids.length}개)` : "", has = ids.filter(i => fxOf(findClip(i)[1], "punch_in"));
+  return [
+    [`펀치 인: 120% 확대${many}`, () => punchAdd(ids, "hold")],
+    [`펀치 인: 서서히 당겨 들어가기${many}`, () => punchAdd(ids, "in")],
+    [`펀치 인: 서서히 물러나기${many}`, () => punchAdd(ids, "out")],
+    ...(c.start < S.pos && S.pos < c.start + c.dur ? [["재생 위치에서 나누고 뒤를 확대", () => punchCut(c)]] : []),
+    ...(has.length ? [[`펀치 인 지우기${many}`, () => punchDel(has)]] : []), "-"];
+}
+function punchManyHtml() {
+  const ids = punchIds(); if (!ids.length) return "";
+  const has = ids.some(i => fxOf(findClip(i)[1], "punch_in"));
+  return `<h4>펀치 인 (화면 확대) · 영상 ${ids.length}개</h4><div class="piModes"><button data-pim="hold">확대</button><button data-pim="in">당겨 들어가기</button><button data-pim="out">물러나기</button></div>
+    ${has ? '<div class="btnCol"><button data-pim="del">펀치 인 지우기</button></div>' : ""}`;
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-pim]"); if (!b) return;
+  const ids = punchIds();
+  if (b.dataset.pim === "del") punchDel(ids.filter(i => fxOf(findClip(i)[1], "punch_in"))); else punchAdd(ids, b.dataset.pim);
+});
+function punchDel(ids) {
+  S.piTry = null;
+  return api.batch(ids.map(i => ["del_fx", { clip_id: i, fx_id: "punch" }]), "펀치 인 지우기").then(r => { apply(r); if (r.ok) status("펀치 인을 지웠습니다"); });
+}
+function punchHtml(c) {
+  if (!isVideoClip(c)) return "";
+  const p = punchOf(c), inside = c.start < S.pos && S.pos < c.start + c.dur;
+  const cut = `<button data-pi="cut" title="재생 위치에서 나누고 뒤 조각만 120%로 확대합니다">재생 위치에서 나누고 뒤를 확대</button>`;
+  if (!p) return `<h4>펀치 인 (화면 확대)</h4><div class="piModes"><button data-pi="hold">확대</button><button data-pi="in">당겨 들어가기</button><button data-pi="out">물러나기</button></div>
+    <div class="btnCol">${cut}</div>`;
+  const md = piMode(p), m = mediaOf(c.media) || {}, W = S.v.size[0], max = m.size ? Math.floor(m.size[0] / W * 100) : 100, top = Math.max(p.z0, p.z1);
+  const bar = (k, name, z) => `<span class="k">${name}</span><span class="v"><input type="range" min="100" max="200" step="1" value="${piPct(z)}" data-pibar="${k}" style="width:118px"> <output>${piPct(z)}%</output></span>`;
+  const off = md !== "hold" && (p.a !== c.src_in || p.b !== c.src_in + c.dur);
+  return `<h4>펀치 인 (화면 확대)</h4>
+    <div class="piModes">${[["hold", "고정"], ["in", "당겨 들어가기"], ["out", "물러나기"]].map(([k, n]) => `<button data-pi="${k}" class="${md === k ? "on" : ""}">${n}</button>`).join("")}</div>
+    <div class="piBox" data-cid="${c.id}" style="aspect-ratio:${S.v.size.join("/")}">${S.piImg && S.piImg.id === c.id ? `<img src="${S.piImg.src}" draggable="false">` : ""}${piFrames(p)}</div>
+    <div class="prop">${md === "hold" ? bar("z", "확대", p.z0) : bar("z0", "처음", p.z0) + bar("z1", "끝", p.z1)}</div>
+    ${md === "hold" ? "" : `<label class="piEase"><input type="checkbox" data-piease ${p.ease ? "checked" : ""}> 천천히 시작하고 천천히 멈추기</label>`}
+    <div class="btnCol"><button data-pi="face">얼굴을 기준으로</button>
+    ${off ? '<button data-pi="refit" title="클립을 자르거나 늘여서 움직임이 클립 길이와 달라졌습니다">움직임을 지금 클립 길이에 맞추기</button>' : ""}
+    ${inside ? cut : ""}<button data-pi="del">펀치 인 지우기</button></div>
+    <div class="note">노란 틀을 끌면 보일 자리가 바뀝니다${md === "hold" ? "" : " (점선은 다른 쪽 끝의 틀)"}. ${m.size ? (top * 100 <= max + 1 ? `원본이 ${m.size.join("×")}라서 ${max}%까지는 선명함이 그대로입니다.` : `원본이 ${m.size.join("×")}라서 확대한 만큼 조금 부드러워집니다.`) : ""}</div>`;
+}
+function piRect(z, p) { return { l: p.x * (1 - 1 / z), t: p.y * (1 - 1 / z), s: 1 / z }; }
+function piFrames(p) {
+  const css = r => `left:${r.l * 100}%;top:${r.t * 100}%;width:${r.s * 100}%;height:${r.s * 100}%`;
+  const big = Math.max(p.z0, p.z1), small = Math.min(p.z0, p.z1);
+  return (piMode(p) !== "hold" && small > 1.0001 ? `<i class="fr dash" style="${css(piRect(small, p))}"></i>` : "") +
+    `<i class="fr main" style="${css(piRect(big, p))}"><b></b></i>`;
+}
+function piLoad(c) {                         // 틀 뒤에 깔 확대 전 화면 (재생 위치의 장면, 클립 밖이면 가운데)
+  if (!c || !isVideoClip(c) || !punchOf(c)) return;
+  const inside = c.start <= S.pos && S.pos < c.start + c.dur, key = [c.id, c.src_in, c.dur, inside ? S.pos - c.start : -1, JSON.stringify(c.fx.filter(f => f.kind !== "punch_in"))].join();
+  if (S.piKey === key || S.playing) return;
+  S.piKey = key;
+  api.punch_still(c.id, inside ? S.pos : null).then(r => {
+    if (!r.ok || S.piKey !== key || !r.src) return;
+    S.piImg = { id: c.id, src: r.src };
+    const b = document.querySelector(`.piBox[data-cid="${c.id}"]`); if (!b) return;
+    const im = b.querySelector("img"); if (im) im.src = r.src; else b.insertAdjacentHTML("afterbegin", `<img src="${r.src}" draggable="false">`);
+  });
+}
+function piPreview(c, p) {                   // 끄는 동안: 기록하지 않고 재생 화면에서만 (한 번에 하나씩, 마지막 값만)
+  S.piTry = { id: c.id, p };
+  const b = document.querySelector(`.piBox[data-cid="${c.id}"]`);
+  if (b) { b.querySelectorAll(".fr").forEach(x => x.remove()); b.insertAdjacentHTML("beforeend", piFrames(p)); }
+  if (S.piBusy) { S.piMore = true; return; }
+  S.piBusy = true;
+  const { z0, z1, x, y, ease } = p;
+  S.piN = Math.max(Date.now(), (S.piN || 0) + 1);      // 차례 번호: 놓은 뒤에 늦게 도착한 것은 버려진다
+  api.punch_try(c.id, { z0, z1, x, y, ease }, S.piN).then(() => { S.piBusy = false; if (S.piMore && S.piTry) { S.piMore = false; piPreview(findClip(S.piTry.id)[1], S.piTry.p); } S.piMore = false; });
+}
+function piCommit(c, vals) {
+  S.piTry = null; S.piMore = false;
+  return api.punch_set(c.id, vals, S.piN || 0).then(r => { apply(r); if (!r.ok) renderInspector(); return r; });
+}
+const piClip = () => { const b = document.querySelector(".piBox"); return b ? findClip(b.dataset.cid)[1] : [...S.sel].map(i => findClip(i)[1]).find(isVideoClip); };
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-pi]"); if (!b) return;
+  const k = b.dataset.pi, c = piClip(); if (!c) return;
+  const p = punchOf(c);
+  if (k === "cut") return punchCut(c);
+  if (k === "del") return punchDel([c.id]);
+  if (k === "refit") return piCommit(c, { refit: true });
+  if (k === "face") return status("얼굴을 찾는 중…"), api.punch_face(c.id, S.pos).then(r => {
+    if (!r.ok) return toast(r.error, { err: true });
+    if (!r.face) return toast("이 장면에서 얼굴을 찾지 못했습니다. 틀을 끌어 자리를 정할 수 있습니다");
+    piCommit(c, { x: r.face[0], y: r.face[1] }).then(() => status("얼굴을 기준으로 확대합니다"));
+  });
+  if (!p) return punchAdd([c.id], k);
+  if (piMode(p) !== k) piCommit(c, { mode: k, z: Math.max(p.z0, p.z1) });
+});
+document.addEventListener("input", e => {
+  const el = e.target.closest("[data-pibar]"); if (!el) return;
+  const c = piClip(), p = c && punchOf(c); if (!p) return;
+  el.parentNode.querySelector("output").textContent = el.value + "%";
+  const z = el.value / 100, k = el.dataset.pibar;
+  piPreview(c, { ...p, ...(k === "z" ? { z0: z, z1: z } : { [k]: z }) });
+});
+document.addEventListener("change", e => {
+  const el = e.target.closest("[data-pibar]"), ck = e.target.closest("[data-piease]"), c = (el || ck) && piClip(); if (!c) return;
+  if (ck) return piCommit(c, { ease: ck.checked });
+  const z = el.value / 100, k = el.dataset.pibar;
+  piCommit(c, k === "z" ? { z0: z, z1: z } : { [k]: z });
+});
+document.addEventListener("pointerdown", e => {
+  const box = e.target.closest(".piBox"); if (!box || e.button !== 0) return;
+  const c = findClip(box.dataset.cid)[1], p0 = c && punchOf(c); if (!p0) return;
+  e.preventDefault();
+  const r = box.getBoundingClientRect(), z = Math.max(p0.z0, p0.z1), room = 1 - 1 / z; let p = p0, moved = false;
+  const inFrame = e.target.closest(".fr.main"), s = piRect(z, p0);
+  const gx = inFrame ? (e.clientX - r.left) / r.width - s.l : 1 / z / 2, gy = inFrame ? (e.clientY - r.top) / r.height - s.t : 1 / z / 2;   // 틀 밖을 누르면 그 자리로
+  const mv = x => {
+    if (inFrame && !moved && Math.hypot(x.clientX - e.clientX, x.clientY - e.clientY) < 3) return;
+    moved = true;
+    const at = (v, g) => Math.max(0, Math.min(1, (v - g) / Math.max(1e-6, room)));
+    p = { ...p, x: at((x.clientX - r.left) / r.width, gx), y: at((x.clientY - r.top) / r.height, gy) };
+    piPreview(c, p);
+  };
+  const up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); if (moved) piCommit(c, { x: p.x, y: p.y }); };
+  window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
+  if (!inFrame) mv(e);
 });
 
 window.__nfcTest = { canvasClick, setNobgm, nobgmDefault, partsAsk, onTasks, renderDiag, diagAsk, api, apply: r => apply(r) };

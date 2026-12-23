@@ -14,7 +14,7 @@ with sync_playwright() as p:
     pg.goto(U + "/ui2/index.html?dev&noparts&nodiag"); pg.wait_for_function("window.__nfcState && window.__nfcState.v"); time.sleep(.5)
     t = time.time(); pg.keyboard.press("Control+i"); pg.wait_for_selector(".clip.v", timeout=60000); dt = time.time() - t; ck("불러와서 타임라인에 보이기까지", dt < 3, f"{dt:.1f}초 클립 {pg.locator('.clip.v').count()}개"); time.sleep(2)
     if pg.locator("#modal").is_visible(): pg.locator("#mBtns button").last.click(); time.sleep(.5)
-    pg.wait_for_function("document.querySelectorAll('.mitem').length>0"); q = pg.locator(".mitem").first.bounding_box(); ck("미디어 칸 그림 크기", q["height"] > 90, str(round(q["height"])))
+    pg.wait_for_function("document.querySelectorAll('.mitem').length>0"); h = pg.evaluate("document.querySelector('.mitem').getBoundingClientRect().height"); ck("미디어 칸 그림 크기", h > 90, str(round(h)))      # 그림이 도착할 때마다 다시 그리므로 한 번에 잰다
     n = pg.evaluate("[...document.querySelectorAll('.mitem .th')].filter(x=>x.style.backgroundImage).length"); ck("그림이 만들어지는 대로 보임", n > 3, f"{n}개")
     pg.screenshot(path=OUT + "/1.png"); v = pg.locator(".clip.v").first; q = v.bounding_box()
     pg.evaluate(f"window.__fr=({FR})(3000)")

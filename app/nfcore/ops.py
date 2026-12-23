@@ -844,6 +844,58 @@ def set_outfit(tl, sets):
     return tl
 
 
+PUNCH = "punch"                  # 펀치 인 효과의 id (클립에 하나)
+PUNCH_MAX = 3.0
+
+
+def punch_params(c, mode=None, z=None, z0=None, z1=None, x=None, y=None, ease=None, refit=False):
+    """클립의 펀치 인 설정에 바꿀 것만 얹은 값 (nfcore/punch.py). mode: hold 고정 · in 당겨 들어가기 · out 물러나기."""
+    old = next((f.p for f in c.fx if f.id == PUNCH and "z0" in f.p), None)
+    p = dict(old or {"z0": 1.0, "z1": 1.0, "x": .5, "y": .5, "a": c.src_in, "b": c.src_in + c.dur, "ease": False})
+    big = max(p["z0"], p["z1"])
+    if mode is not None:
+        big = float(z) if z is not None else big if big > 1.0001 else 1.2
+        p["z0"], p["z1"] = {"hold": (big, big), "in": (1.0, big), "out": (big, 1.0)}[mode]
+    elif z is not None:
+        p["z0"] = p["z1"] = float(z)
+    for k, v in (("z0", z0), ("z1", z1)):
+        if v is not None:
+            p[k] = float(v)
+    for k, v in (("x", x), ("y", y)):
+        if v is not None:
+            p[k] = round(min(1.0, max(0.0, float(v))), 4)
+    if ease is not None:
+        p["ease"] = bool(ease)
+    if mode is not None or refit or old is None:
+        p["a"], p["b"] = c.src_in, c.src_in + c.dur                 # 움직임은 지금 클립 길이에 맞춘다
+    for k in ("z0", "z1"):
+        p[k] = round(min(PUNCH_MAX, max(1.0, p[k])), 4)
+    return p
+
+
+def set_punch(tl, clip_id, **kw):
+    """펀치 인을 넣거나 바꾼다. 확대가 남지 않으면(처음·끝 모두 100%) 효과를 뗀다."""
+    tr, c = tl.find(clip_id)
+    if tr.kind != "video" or c.kind != "media":
+        raise EditError("영상 클립에만 넣을 수 있습니다")
+    p = punch_params(c, **kw)
+    if p["z0"] <= 1.0001 and p["z1"] <= 1.0001:
+        return del_fx(tl, clip_id, PUNCH)
+    return set_fx(tl, clip_id, Fx("punch_in", PUNCH, p=p))
+
+
+def cut_punch(tl, clip_id, t, z, x=.5, y=.5):
+    """t에서 나누고(연결된 소리도 함께) 뒤 조각만 확대한다. 앞 조각에 걸린 확대가 있으면 그보다 z배 더."""
+    from .punch import params, zoom_at
+    tr, c = tl.find(clip_id)
+    if not c.start < t < c.end:
+        raise EditError("재생 위치를 이 클립 안에 두세요")
+    now = zoom_at(params(c), c.src_in + t - c.start)[0]
+    new = split(tl, t, clip_ids=[clip_id])
+    right = next(q for q in new.track(tr.id).clips if q.start == t)
+    return set_punch(new, right.id, mode="hold", z=now * z, x=x, y=y)
+
+
 def del_fx(tl, clip_id, fx_id):
     return _map_clip(tl, clip_id, lambda c: replace(c, fx=tuple(x for x in c.fx if x.id != fx_id)))
 
@@ -1329,7 +1381,7 @@ OPS = {
     "split": split, "delete_range": delete_range, "delete_clips": delete_clips,
     "ripple_delete_clips": ripple_delete_clips,
     "trim": trim, "move": move, "drop_clips": drop_clips, "drag_clips": drag_clips,
-    "set_clip": set_clip, "set_fx": set_fx, "set_user_match": set_user_match, "set_outfit": set_outfit, "del_fx": del_fx, "unlink": unlink, "silence": silence,
+    "set_clip": set_clip, "set_fx": set_fx, "set_user_match": set_user_match, "set_outfit": set_outfit, "set_punch": set_punch, "cut_punch": cut_punch, "del_fx": del_fx, "unlink": unlink, "silence": silence,
     "set_seam": set_seam, "set_markers": set_markers,
     "set_transition": set_transition, "remove_seam": remove_seam,
     "move_track": move_track, "set_xform": set_xform,
@@ -1342,7 +1394,7 @@ OPS = {
 LABELS = {
     "add_track": "트랙 추가", "set_track": "트랙 설정", "remove_track": "트랙 지우기", "place": "놓기", "append_media": "영상 추가",
     "insert": "끼워 넣기", "split": "자르기", "delete_range": "구간 지우기", "delete_clips": "지우기", "ripple_delete_clips": "지우고 당겨 붙이기",
-    "trim": "다듬기", "move": "옮기기", "drop_clips": "옮기기", "drag_clips": "옮기기", "shift_audio": "음량", "set_clip": "클립 설정", "set_fx": "효과", "set_user_match": "색감만 맞추기", "set_outfit": "옷 색만 맞추기", "del_fx": "효과 지우기",
+    "trim": "다듬기", "move": "옮기기", "drop_clips": "옮기기", "drag_clips": "옮기기", "shift_audio": "음량", "set_clip": "클립 설정", "set_punch": "펀치 인", "cut_punch": "나누고 확대", "set_fx": "효과", "set_user_match": "색감만 맞추기", "set_outfit": "옷 색만 맞추기", "del_fx": "효과 지우기",
     "unlink": "연결 풀기", "silence": "무음으로", "set_seam": "컷 연결 처리", "set_markers": "표시",
     "set_transition": "전환", "remove_seam": "전환 지우기",
     "move_track": "트랙 순서 바꾸기", "set_xform": "이미지 크기·위치",

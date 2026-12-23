@@ -19,7 +19,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from nfcore import resolve
+from nfcore import punch, resolve
 from nfcore.jobs import Cancelled
 from nfcore.proc import KW as NOWIN
 from nfcore.time import TPS
@@ -194,6 +194,7 @@ class Export:
         images = frozenset(m.id for m in p.media if m.kind == "image")
         root = self.api._cache
         segs = resolve.video_segments(tl, sigs, cached=lambda k: True, images=images, bypass=False)
+        segs, zooms, _ = punch.apply(tl, segs, sigs, by, prep.view_size(tl.size), cached=lambda k: True)
         segs = [g for g in segs if g.start < rng[1] and rng[0] < g.end]
         pos = {c.id: c for _, c in tl.clips()}
         look = (tl.fps, tl.size)
@@ -245,6 +246,11 @@ class Export:
             out = prep.render_path(root, _x(key))
             if os.path.exists(out):
                 return out
+            if key in zooms:                             # 펀치 인: 색·컷 연결 처리를 내보내기 화질로 만든 뒤 그 위에서 확대
+                sp = zooms[key]
+                m = by[sp["media"]]
+                src = make(sp["base"][1]) if sp["base"][0] == "cache" else media_file(m)
+                return prep.render_punch(root, _x(key), sp, src, prep._same(m.size, tl.size), tl.fps, ctx)
             mk = makers.get(key)
             if mk is None:
                 raise RuntimeError("처리한 조각을 다시 만들 재료가 없습니다")

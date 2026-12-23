@@ -18,8 +18,8 @@ import string
 import subprocess
 import sys
 
+from nfcore import punch
 from nfcore.resolve import cache_key
-from nfcore.time import TPS
 from nfcore.time import TPS
 
 from .media import tools
@@ -214,6 +214,37 @@ def _fill(w, h):
     return f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h},setsar=1"
 
 
+def _same(size, canvas):
+    """소재와 화면의 가로세로 비율이 같은지."""
+    return bool(size) and abs(size[0] * canvas[1] - size[1] * canvas[0]) <= 2 * max(canvas)
+
+
+def _zoomed(w, h, tr, same=True):
+    """펀치 인을 걸어 w×h로. 비율이 같으면 원본 크기에서 확대한 뒤 맞춘다 (화면보다 큰 원본은 확대해도 선명함이 남는다)."""
+    z = punch.vf(tr)
+    if not z:
+        return _fill(w, h)
+    return f"format=yuv420p,{z},{_fill(w, h)}" if same else f"{_fill(w, h)},format=yuv420p,{z},{_fill(w, h)}"
+
+
+def render_punch(root, key, spec, path, same=True, fps=(24, 1), ctx=None):
+    """펀치 인 조각: path의 spec["at"]부터 n프레임을 확대해 만든다."""
+    out = render_path(root, key)
+    if os.path.exists(out):
+        return out
+    w, h = view_size(spec["size"])
+    rate, n = _rate(fps), spec["n"]
+    sec = n * fps[1] / fps[0]
+    ffmpeg, _ = tools()
+    graph = (f"[0:v]fps={rate},{_zoomed(w, h, spec['track'], same)},format=yuv420p,setpts=N/({rate})/TB,"
+             f"tpad=stop_mode=clone:stop={n},trim=end_frame={n},setpts=N/({rate})/TB[v]")
+    cmd = [ffmpeg, "-v", "error", "-y", "-ss", f"{spec['at'] / TPS:.6f}", "-t", f"{sec + 1:.6f}", "-i", path,
+           "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-filter_complex", graph, "-map", "[v]", "-map", "1:a",
+           "-frames:v", str(n), "-t", f"{sec:.6f}", "-c:v", "libx264", *quality.enc("veryfast", 18), "-g", "6", "-keyint_min", "6",
+           "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-r", rate, "-c:a", "aac", "-b:a", "32k", "-movflags", "+faststart"]
+    return _run(cmd, out, ctx, "확대한 화면을 만들지 못했습니다.")
+
+
 def _rate(fps):
     return f"{fps[0]}/{fps[1]}"
 
@@ -256,9 +287,10 @@ def comp_key(seg, by_clip, by, sigs, canvas, fps, ramps=None, base_sig=None):
         c = by_clip[cid]
         fades = [[k, a - seg.start, n] for k, a, n in _fades(seg, ramps.get(cid))]
         over.append([sigs.get(c.media), image_xf(c, by[c.media], canvas), fades])
+    tr = punch.side_track(by_clip.get(seg.clip), seg.src_in, TPS * fps[1] // fps[0]) if seg.ref and seg.clip else None
     return cache_key("comp", list(view_size(canvas)), list(fps), seg.dur,
                      (base_sig or sigs.get(seg.ref)) if seg.ref else None,
-                     seg.src_in if seg.ref else 0, over)
+                     seg.src_in if seg.ref else 0, over, *([punch.VER, tr] if tr else []))
 
 
 def comp_spec(seg, by_clip, by, canvas, fps, ramps=None, base_path=None):
@@ -270,7 +302,8 @@ def comp_spec(seg, by_clip, by, canvas, fps, ramps=None, base_path=None):
         m = by[seg.ref]
         at = seg.src_in
         avail = max(1, min(n, (m.dur - at) // f))
-        base = {"path": base_path or m.path, "at": at / TPS, "avail": avail}
+        base = {"path": base_path or m.path, "at": at / TPS, "avail": avail,
+                "zoom": punch.side_track(by_clip.get(seg.clip), at, f), "same": _same(m.size, canvas)}
     over = []
     for cid in seg.over:
         c = by_clip[cid]
@@ -334,7 +367,7 @@ def render_comp(root, key, spec, ctx=None):
     ins, chain, cur = overlays("[b]", 1)
     if b:
         src = ["-ss", f"{b['at']:.6f}", "-i", b["path"]]
-        head = (f"[0:v]fps={rate},{_fill(w, h)},format=yuv420p,trim=end_frame={b['avail']},setpts=N/({rate})/TB,"
+        head = (f"[0:v]fps={rate},{_zoomed(w, h, b.get('zoom'), b.get('same'))},format=yuv420p,trim=end_frame={b['avail']},setpts=N/({rate})/TB,"
                 f"tpad=stop_mode=clone:stop={n},trim=end_frame={n},setpts=N/({rate})/TB[b];")
     else:                                   # 밑에 영상이 없고 페이드가 있으면 검은 바탕 위에서 움직이게
         src = ["-f", "lavfi", "-i", f"color=c=black:s={w}x{h}:r={rate}:d={sec + 1:.3f}"]
@@ -368,7 +401,7 @@ def seam_spec(s, left, right, by, fps, size, fxf=lambda c: None):
         if avail == 0:                          # 소재 끝: 마지막 프레임을 멈춰 쓴다
             at, avail = max(0, m.dur - f), 1
         return {"path": fxf(c) or m.path, "image": False, "at": at / TPS, "hold": hold,
-                "avail": min(avail, need - hold), "need": need}
+                "avail": min(avail, need - hold), "need": need, "zoom": punch.side_track(c, at, f), "same": _same(m.size, size)}
     if dis:
         A = side(left, left.src_in + left.dur - s.pre, P + Q)
         B = side(right, right.src_in - s.pre, P + Q)
@@ -402,7 +435,7 @@ def render_seam(root, key, spec, ctx=None):
                           f"trim=end_frame={side['need']},setpts=N/({rate})/TB[s{i}]")
         else:
             inputs += ["-ss", f"{side['at']:.6f}", "-i", side["path"]]
-            c = f"[{i}:v]fps={rate},{_fill(w, h)},format=yuv420p,trim=end_frame={side['avail']},setpts=N/({rate})/TB"
+            c = f"[{i}:v]fps={rate},{_zoomed(w, h, side.get('zoom'), side.get('same'))},format=yuv420p,trim=end_frame={side['avail']},setpts=N/({rate})/TB"
             if side["hold"]:
                 c += f",tpad=start_mode=clone:start={side['hold']}"
             c += f",tpad=stop_mode=clone:stop={side['need']},trim=end_frame={side['need']},setpts=N/({rate})/TB[s{i}]"

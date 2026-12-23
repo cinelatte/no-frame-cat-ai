@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 import threading
@@ -261,10 +262,47 @@ class MpvViewer(_Base):
 
     def set_zoom(self, zoom, pan_x=0.0, pan_y=0.0):
         """가운데 화면 확대: zoom은 맞춤 대비 log2 배율, pan은 화면 크기 대비 이동."""
-        with self.lock:                        # 파일을 바꿔 넣어도 그대로 남는 설정이라 언제든 넣어 둔다
-            self.p["video-zoom"] = float(zoom)
-            self.p["video-pan-x"] = float(pan_x)
-            self.p["video-pan-y"] = float(pan_y)
+        self._view = (float(zoom), float(pan_x), float(pan_y))
+        self._zoomed = None
+        self._zoom_tick()
+
+    def set_punch(self, items):
+        """확대한 조각을 아직 못 만든 구간 [(시작, 끝, 시간 → (배율, 기준점 x, y))]: 재생 화면 자체를 확대해 보인다."""
+        self._zoom_items = list(items)
+        self._zoom_tick()
+        if items and not getattr(self, "_zoom_thread", None):
+            self._zoom_thread = threading.Thread(target=self._zoom_loop, daemon=True, name="punch")
+            self._zoom_thread.start()
+
+    def _zoom_loop(self):
+        while getattr(self, "_zoom_items", None) and not getattr(self, "_closed", False):
+            time.sleep(0.02)
+            self._zoom_tick()
+        self._zoom_thread = None
+        self._zoom_tick()
+
+    def _zoom_tick(self):
+        """화면 보기 배율(맞춤·50%·100%…)에 그 순간의 확대를 더해 넣는다. 같은 값이면 건드리지 않는다."""
+        try:
+            Z, px, py = getattr(self, "_view", (0.0, 0.0, 0.0))
+            items = getattr(self, "_zoom_items", None) or ()
+            v = self.p.time_pos if items and self._loaded else None
+            if v is not None:
+                t = self.snap(round(v * TPS))
+                f = next((f for a, b, f in items if a <= t < b), None)
+                if f:
+                    z, x, y = f(t)
+                    Z += math.log2(z)
+                    px = .5 - .5 / z - x * (1 - 1 / z) + px / z
+                    py = .5 - .5 / z - y * (1 - 1 / z) + py / z
+            new = (round(Z, 5), round(px, 5), round(py, 5))
+            with self.lock:                    # 파일을 바꿔 넣어도 그대로 남는 설정이라 언제든 넣어 둔다
+                if new == getattr(self, "_zoomed", None):
+                    return
+                self._zoomed = new
+                self.p["video-zoom"], self.p["video-pan-x"], self.p["video-pan-y"] = new
+        except Exception as e:      # noqa: BLE001  바로 보기가 안 되면 만들어질 때까지 확대 전 화면
+            self.log.warning("바로 확대해 보이기 실패: %s", e)
 
     def _target(self, t):
         return max(0.0, (self.snap(t) - self.frame / 4) / TPS)   # 목표 프레임 시작보다 조금 앞 (재생 시험 결과)
@@ -371,6 +409,7 @@ class MpvViewer(_Base):
                 self._ov_stop.wait(1.0)
 
     def close(self):
+        self._closed = True
         if getattr(self, "_ov_stop", None):
             self._ov_stop.set()
         try:

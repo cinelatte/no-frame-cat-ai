@@ -25,6 +25,7 @@ SMALL = [   # 말풍선에만: (일 종류, 영어 문구)
     ({"proxy"}, "Making proxies"),
     ({"seamzone", "fxr"}, "Rendering cuts"),
     ({"tr", "comp"}, "Preparing transitions"),
+    ({"punch"}, "Zooming in"),
     ({"colormatch"}, "Matching color"),
     ({"mix"}, "Mixing audio"),
     ({"ai"}, "Asking AI"),

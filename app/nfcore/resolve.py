@@ -2,7 +2,7 @@
 
 재생기와 내보내기는 타임라인을 직접 읽지 않고 여기서 만든 조각 목록만 본다.
 - 가공이 필요 없는 곳은 가벼운 사본(프록시)을 그대로 튼다.
-- 가공이 필요한 곳(이음매 처리, 색 맞춤, 펀치 인)은 캐시에 결과가 있으면 그것을,
+- 가공이 필요한 곳(이음매 처리, 색 맞춤)은 캐시에 결과가 있으면 그것을 (펀치 인은 punch.py가 이 목록 위에 건다),
   아직 없으면 가공 전 화면을 '준비 중' 표시와 함께 튼다. 그래서 재생이 기다리지 않는다.
 """
 from __future__ import annotations
@@ -17,7 +17,7 @@ from . import CORE_VERSION
 from .time import secs
 
 # 화면에 실제로 그려야만 보이는 효과 (캐시로 만들어 둔다)
-RENDER_FX = ("color_match", "punch_in", "speed", "grade", "fit", "outfit")
+RENDER_FX = ("color_match", "speed", "grade", "fit", "outfit")      # 펀치 인은 이 위에 따로 건다 (punch.py)
 WHOLE_FX = ("grade", "color_match", "fit", "outfit")      # 소재 전체에 입혀 미리 만들어 두는 효과
 
 
@@ -51,7 +51,8 @@ def nfc_live(s, left, right):
 def seam_key(seam, left, right, sigs, look=()):
     """look: 결과 화면의 규격 (크기·초당 프레임). 바뀌면 다시 만든다."""
     def side(c, at):
-        return None if c is None else (sigs.get(c.media), at, [(x.kind, x.p) for x in c.fx if x.on])
+        # 펀치 인은 컷 연결 처리가 끝난 화면 위에 따로 걸므로 처리 구간을 다시 만들지 않는다. 전환은 만들 때 함께 확대한다
+        return None if c is None else (sigs.get(c.media), at, [(x.kind, x.p) for x in c.fx if x.on and (x.kind != "punch_in" or seam.kind in TRANSITION_KINDS)])
     # 전환(디졸브·페이드)은 색을 맞춘 화면으로 만든다 (중간본 43: 예전에는 전환 구간만 원래 색이었다)
     dyed = ("fx1",) if seam.kind in TRANSITION_KINDS and any(x.on and x.kind in WHOLE_FX for c in (left, right) if c for x in c.fx) else ()
     return cache_key("seam", PIECE_COLOR, PIECE_EDGE, *dyed, seam.kind, seam.pre, seam.post, seam.p, list(look),

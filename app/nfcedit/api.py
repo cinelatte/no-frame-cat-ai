@@ -25,6 +25,7 @@ from . import media as mediamod
 from . import prep
 from .player import NullViewer
 from .outfitdesk import OutfitDesk
+from .punchdesk import PunchDesk
 from .seams import SeamDesk
 from .sound import SoundDesk
 from .tasks import Tasks
@@ -84,6 +85,7 @@ class Api:
         self._frames, self._imgs = {}, {}
         self._zone_prev = {}                 # 컷 연결 id → (자리, 처리 화면 열쇠): 다시 만드는 동안 전 화면을 튼다
         self._bypass = False                 # 처리 전 비교 (컷 연결 처리·색감 맞춤을 잠시 끔)
+        self._zoom_live = []                 # 아직 확대한 조각이 없는 구간 (시작, 끝, 시간 → 배율·기준점)
         self._base_segs = []                 # 정지 화면용: 시간별 밑 영상 파일
         self._auto_rev = 0
         self._reload_timer = None
@@ -98,6 +100,7 @@ class Api:
         self._after = {}                     # 작업 열쇠 → 끝나면 부를 함수
         self._seams = SeamDesk(self)
         self._outfit = OutfitDesk(self)
+        self._punch = PunchDesk(self)
         self._sound = SoundDesk(self)
         self._tasks = Tasks(self)
         self._export = Export(self)
@@ -1077,6 +1080,7 @@ class Api:
             images = frozenset(m.id for m in p.media if m.kind == "image")
             segs = resolve.video_segments(tl, sigs, cached=lambda k: os.path.exists(prep.render_path(root, k)),
                                           images=images, bypass=self._bypass, prev=self._zone_prev)
+            segs, zoom = self._punch.weave(segs, tl, by, sigs, self._bypass)
             self._base_segs = [(g, self._base_file(g, tl, by, sigs)) for g in segs]
             segs = self._comp_pieces(segs, tl, by, sigs)
 
@@ -1090,11 +1094,13 @@ class Api:
             audio = self._audio_edl(tl, by, sigs)
             key = (video, audio)
             if key == self._last_load:
+                self._set_punch(zoom)
                 return
             last = self._last_load
             if last and last[0] == video:
                 if self._viewer.set_audio(audio):
                     self._last_load, self._loaded_tl = key, tl
+                    self._set_punch(zoom)
                     return              # 소리만 달라짐: 화면은 그대로 두고 소리만 바꾼다 (깜박임 없음)
             elif bg and self.playing and last and tl is self._loaded_tl:
                 # 재생 중에 뒤 작업이 끝나 화면 파일만 바뀜 (타임라인은 그대로): 화면을 다시 넣으면 끊기므로
@@ -1107,6 +1113,7 @@ class Api:
             self._reload_deferred = False
             self._viewer.frame = tl.frame
             self._viewer.load(tl.end, video, audio, keep=min(self.pos, tl.end))
+            self._set_punch(zoom)
         except Exception as e:      # noqa: BLE001  재생 문제로 편집이 막히지 않게
             self._last_load = None
             self._log.exception("재생 목록 다시 넣기 실패")
@@ -1243,6 +1250,7 @@ class Api:
             images = frozenset(m.id for m in p2.media if m.kind == "image")
             segs = resolve.video_segments(tl, sigs, cached=lambda k: os.path.exists(prep.render_path(root, k)),
                                           images=images, bypass=bypass, prev=self._zone_prev)
+            segs = self._punch.weave(segs, tl, by, sigs, bypass, main=False)
             segs = self._comp_pieces(segs, tl, by, sigs, overlay=False)
 
             def path_of(g):
@@ -1293,6 +1301,13 @@ class Api:
                 self._log.exception("비교 화면 재생 엔진을 만들지 못했습니다")
                 self._cmp_maker = None
         return self._cmpv
+
+    def _set_punch(self, zoom):
+        """확대한 화면을 아직 못 만든 구간: 재생 화면 자체를 확대해 보인다."""
+        f = getattr(self._viewer, "set_punch", None)
+        self._zoom_live = zoom
+        if f:
+            f(zoom)
 
     def _set_live(self, live, tl):
         """합성 전인 구간: 재생 화면에 이미지를 바로 얹고, 화면에는 그 구간을 알려 준다 (멈추면 정지 화면으로 보이게)."""
@@ -1466,8 +1481,10 @@ class Api:
             self._log.warning("준비 작업 실패 %s %s: %s", job.kind, job.label, job.error)
             if job.kind == "proxy":
                 self._notify({"type": "error", "text": f"가벼운 사본을 만들지 못했습니다 ({job.label}). 원본으로 재생합니다."})
-            elif job.kind in ("tr", "comp"):
-                self._notify({"type": "error", "text": f"{'전환' if job.kind == 'tr' else '이미지'}을(를) 준비하지 못했습니다 ({job.label}). 기록 폴더의 editor.log를 봐 주세요."})
+            elif job.kind in ("tr", "comp", "punch"):
+                if job.kind == "punch":
+                    self._punch.fails[job.key] = self._punch.fails.get(job.key, 0) + 1
+                self._notify({"type": "error", "text": f"{ {'tr': '전환', 'punch': '확대한 화면'}.get(job.kind, '이미지') }을(를) 준비하지 못했습니다 ({job.label}). 기록 폴더의 editor.log를 봐 주세요."})
         if what == "done" and job.kind == "ai":
             pass                                 # 화면 다시 넣기가 필요 없는 일
         elif what == "done":
@@ -1491,7 +1508,7 @@ class Api:
         pend = self._q.pending()
         proxy = sum(j.kind == "proxy" for j in pend)
         mix = sum(j.kind == "mix" for j in pend)
-        tr = sum(j.kind in ("tr", "comp") for j in pend)
+        tr = sum(j.kind in ("tr", "comp", "punch") for j in pend)
         sm = sum(j.kind in ("seam", "seamapply", "seamprep", "seamzone", "fxr", "colormatch") and j.tag != "outfit" for j in pend)
         of = sum(j.tag == "outfit" for j in pend)
         parts = []
@@ -1752,11 +1769,12 @@ class Api:
         if not src:
             return {"src": "", "t": t}
         path, at = src
-        key = (path, round(at * 1000), width)
+        z = next((f(t) for a, b, f in self._zoom_live if a <= t < b), None)
+        key = (path, round(at * 1000), width, z)
         if key not in self._frames:
             if len(self._frames) > 40:
                 self._frames.clear()
-            self._frames[key] = mediamod.frame_jpeg(path, at, width)
+            self._frames[key] = mediamod.frame_jpeg(path, at, width, z)
         return {"src": self._frames[key], "t": t}
 
     # ── 컷 연결 처리 ──────────────────────────────────────
@@ -2002,6 +2020,37 @@ class Api:
     @safe
     def outfit_ai_check(self, clip_id, pos):
         return self._outfit.ai_check(clip_id, pos)
+
+    # ── 펀치 인 (중간본 48) ───────────────────────────────
+    @safe
+    def punch_add(self, clip_ids, mode="hold", z=1.2, at="here"):
+        return self._changed({"n": self._punch.add(clip_ids, mode, float(z), at)})
+
+    @safe
+    def punch_cut(self, clip_id, t, z=1.2):
+        self._punch.cut(clip_id, int(t), float(z))
+        return self._changed()
+
+    @safe
+    def punch_set(self, clip_id, vals, n=0):
+        """오른쪽 칸에서 바꾼 값 (놓았을 때). 끄는 동안 보던 값은 거둔다."""
+        with self._lock:
+            self._punch.settle(n)
+            self._ed.do("set_punch", clip_id=clip_id, **vals)
+        return self._changed()
+
+    @safe
+    def punch_try(self, clip_id, vals, n):
+        self._punch.attempt(clip_id, vals, int(n))
+        return {}
+
+    @safe
+    def punch_still(self, clip_id, t=None):
+        return self._punch.picture(clip_id, t)
+
+    @safe
+    def punch_face(self, clip_id, t=None):
+        return {"face": self._punch.face(clip_id, t)}
 
     @safe
     def outfit_apply(self, skip_ids=()):

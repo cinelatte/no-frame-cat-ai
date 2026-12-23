@@ -625,8 +625,8 @@ class OpsTest(unittest.TestCase):
         cm = Fx("color_match", "colormatch", p={"ck": "a", "strength": 1.0})
         self.assertIsNotNone(resolve.fx_key("s", (cm,)))
         self.assertIsNone(resolve.fx_key("s", (cm,), bypass=True))
-        pi = Fx("punch_in", "p1", p={"z": 1.2})
-        self.assertEqual(resolve.fx_key("s", (cm, pi), bypass=True), resolve.fx_key("s", (pi,)))
+        gr = Fx("speed", "p1", p={"z": 1.2})
+        self.assertEqual(resolve.fx_key("s", (cm, gr), bypass=True), resolve.fx_key("s", (gr,)))
 
     def test_player_panel_hidden_offscreen(self):
         """재생 화면 패널: 숨길 때는 화면 밖으로도 옮기고, 영상을 넣은 뒤 다시 맞추면 숨긴 채로 남는다 (질문 창을 가리지 않게)."""
@@ -1918,6 +1918,122 @@ class OutfitTest(unittest.TestCase):
         k0 = resolve.seam_key(s, a, b, {"m1": "s1", "m2": "s2"})
         ed.do("set_outfit", sets={a.id: {"mult": 1.0}})
         self.assertNotEqual(k0, resolve.seam_key(s, ed.timeline.find(a.id)[1], b, {"m1": "s1", "m2": "s2"}))
+
+
+class PunchTest(unittest.TestCase):
+    """중간본 48: 펀치 인."""
+
+    def look(self, tl, **kw):
+        from nfcore import punch
+        from types import SimpleNamespace as N
+        by = {c.media: N(dur=600 * F, size=(1920, 1080)) for _, c in tl.clips() if c.media}
+        have = kw.pop("have", ())
+        segs = resolve.video_segments(tl, cached=lambda k: k in have)
+        return punch.apply(tl, segs, {}, by, (1920, 1080), cached=lambda k: k in have, **kw)
+
+    def test_zoom_value(self):
+        from nfcore import punch
+        p = {"z0": 1.0, "z1": 1.44, "x": .3, "y": .6, "a": 100, "b": 300, "ease": False}
+        self.assertEqual([round(punch.zoom_at(p, t)[0], 4) for t in (0, 100, 200, 300, 900)], [1, 1, 1.2, 1.44, 1.44])     # 같은 비율로 커진다
+        self.assertEqual(round(punch.zoom_at(dict(p, ease=True), 200)[0], 4), 1.2)
+        self.assertLess(punch.zoom_at(dict(p, ease=True), 120)[0], punch.zoom_at(p, 120)[0])
+
+    def test_expression_equals_python(self):
+        """FFmpeg에 넘기는 식과 화면의 바로 보기 계산이 같다."""
+        import math
+        import re
+        from nfcore import punch
+        env = {"pow": pow, "clip": lambda v, a, b: min(b, max(a, v)), "lt": lambda a, b: a < b, "math": math}
+        ev = lambda e, k: eval(re.sub(r"\bif\(", "IF(", e), dict(env, K=k, IF=lambda c, a, b: a if c else b))      # noqa: E731,S307
+        p = {"z0": 1.1, "z1": 1.5, "x": .3, "y": .6, "a": 10 * F, "b": 50 * F, "ease": True}
+        q = {"z0": 1.3, "z1": 1.3, "x": .5, "y": .5, "a": 0, "b": 1, "ease": False}
+        tr = punch.track(p, 4 * F, F)
+        for i in (0, 6, 20, 45, 80):
+            self.assertAlmostEqual(ev(tr[0], i), punch.zoom_at(p, (4 + i) * F)[0], 5)
+        for hard in (True, False):
+            tl = editor(2).timeline
+            a, b = vclips(tl)
+            tl = ops.set_seam(tl, left=a.id, right=b.id, kind="nfc", pre=6 * F, post=6 * F, p={"method": "hardcut" if hard else "morph",
+                              "a_end": a.src_in + a.dur, "b_start": b.src_in})
+            tl = ops.set_fx(tl, b.id, Fx("punch_in", ops.PUNCH, p=q))
+            zone = resolve.video_segments(tl, cached=lambda k: k.startswith("seam"))
+            zone = next(g for g in zone if g.kind == "cache").ref
+            segs, todo, live = self.look(tl, have=(zone,))
+            sp = next(v for v in todo.values() if v["base"] == ("cache", zone))
+            self.assertEqual(sp["n"], 12)
+            f = next(f for t0, t1, f in live if t0 == a.end - 6 * F)
+            got = [ev(sp["track"][0], i) for i in range(12)]
+            for i, z in enumerate(got):
+                self.assertAlmostEqual(z, f(a.end + (i - 6) * F)[0], 5)
+            if hard:
+                self.assertEqual([round(z, 3) for z in got], [1.0] * 6 + [1.3] * 6)              # 끊어 잇는 자리: 딱 바뀐다
+            else:
+                self.assertTrue(all(0 <= y - x < .05 for x, y in zip(got, got[1:])))              # 섞어 잇는 구간: 서서히
+                self.assertLess(got[0], 1.01)
+                self.assertGreater(got[-1], 1.29)
+
+    def test_edits_do_not_render_again(self):
+        """자르고 다듬고 옮겨도 같은 조각을 쓴다. 색을 맞춘 화면의 열쇠·컷 연결 처리 열쇠도 그대로."""
+        tl0 = editor(2).timeline
+        a, b = vclips(tl0)
+        tl = ops.set_punch(tl0, a.id, mode="in", z=1.3)
+        _, t0, _ = self.look(tl)
+        self.assertEqual(len(t0), 1)
+        for new in (ops.split(tl, 60 * F), ops.trim(tl, a.id, "out", 90 * F), ops.drag_clips(tl, [a.id], 500 * F)):
+            self.assertEqual(set(self.look(new)[1]), set(t0))
+        self.assertEqual(resolve.fx_key("s", vclips(tl)[0].fx), None)
+        segs, _, live = self.look(tl, have=tuple(t0))
+        self.assertEqual((segs[0].kind, segs[0].ref in t0, live), ("cache", True, []))
+        self.assertEqual(segs[1].kind, "media")
+        self.assertEqual(self.look(tl0)[1:], ({}, []))
+
+    def test_long_clip_in_pieces(self):
+        tl = editor(1, 550).timeline
+        c = vclips(tl)[0]
+        tl = ops.set_punch(tl, c.id, mode="hold", z=1.2)
+        segs, todo, _ = self.look(tl)
+        self.assertEqual([g.dur // F for g in segs], [240, 240, 70])                               # 10초씩
+        self.assertEqual(sum(g.dur for g in segs), 550 * F)
+        self.assertEqual([v["at"] // F for v in todo.values()], [0, 240, 480])
+
+    def test_ops(self):
+        ed = editor(2)
+        a, b = vclips(ed.timeline)
+        ed.do("set_punch", clip_id=a.id, mode="in", z=1.3, x=.2, y=1.4)
+        p = vclips(ed.timeline)[0].fx[0].p
+        self.assertEqual((p["z0"], p["z1"], p["x"], p["y"], p["b"] - p["a"]), (1.0, 1.3, .2, 1.0, a.dur))
+        ed.do("set_punch", clip_id=a.id, z1=9)
+        self.assertEqual(vclips(ed.timeline)[0].fx[0].p["z1"], ops.PUNCH_MAX)
+        ed.do("set_punch", clip_id=a.id, z0=1, z1=1)                                               # 100% → 효과가 없어진다
+        self.assertEqual(vclips(ed.timeline)[0].fx, ())
+        ed.do("cut_punch", clip_id=a.id, t=60 * F, z=1.2, x=.5, y=.3)
+        x, y, _ = vclips(ed.timeline)
+        self.assertEqual((x.fx, y.fx[0].p["z0"], y.start // F), ((), 1.2, 60))
+        self.assertEqual([c.start // F for c in aclips(ed.timeline)], [0, 60, 120])                # 소리도 함께 나뉜다
+        ed.undo()
+        self.assertEqual(len(vclips(ed.timeline)), 2)
+        with self.assertRaises(ops.EditError):
+            ops.set_punch(ed.timeline, aclips(ed.timeline)[0].id, z=1.2)
+
+    def test_late_preview_is_dropped(self):
+        """막대를 놓은 뒤 늦게 도착한 미리 보기 요청이 기록한 값을 가리지 않는다."""
+        from nfcedit.api import Api
+        a = Api(tempfile.mkdtemp())
+        a._ed.history = History(editor(1).project)
+        a._schedule_reload = a._changed = lambda *x, **k: {}
+        cid = vclips(a._ed.timeline)[0].id
+        v = {"z0": 1.3, "z1": 1.3, "x": .5, "y": .5, "ease": False}
+        a.punch_try(cid, v, 5)
+        self.assertEqual(a._punch.trying[cid]["z0"], 1.3)
+        a.punch_set(cid, {"z0": 1.4, "z1": 1.4}, 7)
+        a.punch_try(cid, v, 6)
+        self.assertEqual((a._punch.trying, vclips(a._ed.timeline)[0].fx[0].p["z0"]), ({}, 1.4))
+
+    def test_trying_does_not_render(self):
+        tl = editor(1).timeline
+        c = vclips(tl)[0]
+        segs, todo, live = self.look(tl, attempt={c.id: ops.punch_params(c, mode="hold", z=1.5)})
+        self.assertEqual((segs[0].kind, todo, round(live[0][2](0)[0], 3)), ("media", {}, 1.5))
 
 
 class SharpOnceTest(unittest.TestCase):

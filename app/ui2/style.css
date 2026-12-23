@@ -903,3 +903,16 @@ h4.aiH { font-size: 16px; font-weight: 800; letter-spacing: .01em; color: #fff; 
 .ofcard s { position: absolute; left: 4px; top: 4px; text-decoration: none; background: rgba(0,0,0,.6); color: #fff; font-size: 10.5px; padding: 0 6px; border-radius: 4px; }
 .ofcard .t { font-size: 12.5px; margin: 7px 2px; display: flex; gap: 8px; } .ofcard .t span { color: var(--mute); } .ofcard .b { display: flex; gap: 6px; align-items: center; min-height: 26px; font-size: 12.5px; }
 @media (max-height: 820px) { .of2.top .ofi { max-height: 29vh; } .of4 .ofi { max-height: 15vh; width: 100%; } }
+
+/* 펀치 인 (중간본 48) */
+.clip .pbadge { position: absolute; left: 4px; bottom: 3px; z-index: 2; font-size: 10px; line-height: 15px; padding: 0 6px; border-radius: 7px; white-space: nowrap; background: rgba(255,214,102,.94); color: #241c04; font-weight: 600; }
+.piModes { display: flex; gap: 4px; margin: 6px 0 8px; } .piModes button { flex: 1; font-size: 12px; padding: 5px 4px; white-space: nowrap; }
+.piModes button.on { background: #ffd666; border-color: #ffd666; color: #241c04; font-weight: 700; }
+.piBox { position: relative; flex: none; width: 100%; background: #0c0d0f; border-radius: 6px; overflow: hidden; cursor: crosshair; margin-bottom: 8px; touch-action: none; user-select: none; }
+.piBox img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.piBox .fr { position: absolute; box-sizing: border-box; border: 2px solid #ffd666; border-radius: 2px; }
+.piBox .fr.main { cursor: move; box-shadow: 0 0 0 999px rgba(8,9,11,.55); }
+.piBox .fr.main b { position: absolute; left: 50%; top: 50%; width: 9px; height: 9px; margin: -5px; border-radius: 50%; background: rgba(255,214,102,.85); }
+.piBox .fr.dash { border: 1.5px dashed rgba(255,255,255,.85); pointer-events: none; z-index: 1; }
+[data-pibar] { accent-color: #ffd666; }
+.piEase { display: flex; align-items: center; gap: 6px; font-size: 12.5px; margin: 2px 0 8px; }

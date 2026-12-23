@@ -102,11 +102,12 @@ def thumbnail(path, cache_dir, sig, at=1.0, width=192):
         return "data:image/jpeg;base64," + base64.b64encode(f.read()).decode()
 
 
-def frame_jpeg(path, at, width=1280):
-    """영상 한 장을 data URI로 (편집용 정지 화면)."""
+def frame_jpeg(path, at, width=1280, zoom=None):
+    """영상 한 장을 data URI로 (편집용 정지 화면). zoom: (배율, 기준점 x, y) 펀치 인."""
+    crop = "crop=iw/{0}:ih/{0}:(iw-ow)*{1}:(ih-oh)*{2},".format(*zoom) if zoom else ""
     ffmpeg, _ = tools()
     r = subprocess.run([ffmpeg, "-v", "error", "-ss", f"{max(0.0, at):.4f}", "-i", path, "-frames:v", "1",
-                        "-vf", f"scale='min({width},iw)':-2", "-q:v", "3", "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
+                        "-vf", f"{crop}scale='min({width},iw)':-2", "-q:v", "3", "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
                        capture_output=True, **_NOWIN)
     if r.returncode or not r.stdout:
         return ""
