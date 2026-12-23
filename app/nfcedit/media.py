@@ -106,7 +106,7 @@ def frame_jpeg(path, at, width=1280, zoom=None):
     """영상 한 장을 data URI로 (편집용 정지 화면). zoom: (배율, 기준점 x, y) 펀치 인."""
     crop = "crop=iw/{0}:ih/{0}:(iw-ow)*{1}:(ih-oh)*{2},".format(*zoom) if zoom else ""
     ffmpeg, _ = tools()
-    r = subprocess.run([ffmpeg, "-v", "error", "-ss", f"{max(0.0, at):.4f}", "-i", path, "-frames:v", "1",
+    r = subprocess.run([ffmpeg, "-v", "error", "-ss", f"{max(0.0, at - .01):.4f}", "-i", path, "-frames:v", "1",      # 조금 앞에서 찾아야 바로 그 프레임이 나온다
                         "-vf", f"{crop}scale='min({width},iw)':-2", "-q:v", "3", "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
                        capture_output=True, **_NOWIN)
     if r.returncode or not r.stdout:

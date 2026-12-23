@@ -916,3 +916,24 @@ h4.aiH { font-size: 16px; font-weight: 800; letter-spacing: .01em; color: #fff; 
 .piBox .fr.dash { border: 1.5px dashed rgba(255,255,255,.85); pointer-events: none; z-index: 1; }
 [data-pibar] { accent-color: #ffd666; }
 .piEase { display: flex; align-items: center; gap: 6px; font-size: 12.5px; margin: 2px 0 8px; }
+
+/* 트림 화면 (중간본 49) */
+#trim { position: absolute; inset: 0; z-index: 4; background: #0c0d0f; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; font-size: 12px; }
+#trim[hidden] { display: none; }
+#trim button { height: 26px; padding: 0 9px; font-size: 12px; }
+#trim button:disabled { opacity: .35; }
+.tmTop, .tmBot { display: flex; align-items: center; gap: 8px; flex: none; }
+.tmTop b { font-size: 13px; margin-right: 6px; }
+.tmTip { color: var(--mute); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; flex: 1; min-width: 0; margin-left: 8px; }
+.tmPair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; flex: 1; min-height: 0; }
+.tmS { display: flex; flex-direction: column; gap: 5px; min-width: 0; min-height: 0; border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
+.tmS.on { border-color: #ffd666; }
+.tmCap { display: flex; gap: 8px; align-items: baseline; flex: none; } .tmCap span { color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tmImg { flex: 1; min-height: 0; background: #000; position: relative; } .tmImg img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.tmStrip { display: grid; grid-template-columns: repeat(13, 1fr); gap: 2px; flex: none; }
+.tmStrip i { aspect-ratio: 16/9; background: #1c1e22 center/cover; cursor: pointer; border-top: 2px solid transparent; }
+.tmStrip i.out { opacity: .32; } .tmStrip i.out:hover { opacity: .75; } .tmStrip i.cur { border-top-color: #ee2b3f; box-shadow: 0 0 0 1px #ee2b3f; }
+.tmStrip i.no { cursor: default; } .tmStrip i.no:hover { opacity: .32; }
+.tmBtns { display: flex; align-items: center; gap: 5px; flex: none; } .tmBtns span { flex: 1; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .tmBtns i { font-style: normal; color: var(--mute); margin-left: 6px; }
+.tmBot { justify-content: center; flex-wrap: wrap; } .tmRoll { display: inline-flex; align-items: center; gap: 5px; }
+.tmOff { color: #ffd666; } .tmOff.ok { color: var(--mute); }

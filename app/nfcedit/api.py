@@ -26,6 +26,7 @@ from . import prep
 from .player import NullViewer
 from .outfitdesk import OutfitDesk
 from .punchdesk import PunchDesk
+from .trimdesk import TrimDesk
 from .seams import SeamDesk
 from .sound import SoundDesk
 from .tasks import Tasks
@@ -100,6 +101,7 @@ class Api:
         self._after = {}                     # 작업 열쇠 → 끝나면 부를 함수
         self._seams = SeamDesk(self)
         self._outfit = OutfitDesk(self)
+        self._trim = TrimDesk(self)
         self._punch = PunchDesk(self)
         self._sound = SoundDesk(self)
         self._tasks = Tasks(self)
@@ -583,7 +585,7 @@ class Api:
         if op not in ops.OPS:
             raise ValueError(f"알 수 없는 동작: {op}")
         kw = dict(kw or {})
-        if op in ("trim", "set_xfade"):
+        if op in ("trim", "trim_cut", "set_xfade"):
             kw.setdefault("media_dur", self._ed.media_dur())
         if op == "set_fx" and isinstance(kw.get("fx"), dict):
             kw["fx"] = Fx.load(kw["fx"])
@@ -2031,6 +2033,11 @@ class Api:
         return self._outfit.ai_check(clip_id, pos)
 
     # ── 펀치 인 (중간본 48) ───────────────────────────────
+    @safe
+    def trim_frames(self, clip_id, first, n=1, width=200):
+        """트림 화면: 그 클립 소재의 프레임들 {번호: 화면}."""
+        return {"frames": self._trim.frames(clip_id, first, n, width)}
+
     @safe
     def punch_add(self, clip_ids, mode="hold", z=1.2, at="here"):
         return self._changed({"n": self._punch.add(clip_ids, mode, float(z), at)})

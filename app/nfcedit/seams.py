@@ -1199,9 +1199,10 @@ class SeamDesk:
                 d.update(state="busy", label=self.note[pair])
             elif s:
                 live = resolve.nfc_live(s, a, b)
+                z0, z1 = resolve.zone_extent(tl, s, a, b)
                 m = s.p.get("method", "")
                 d.update(state="done" if live else "stale", method=m, label=sw.METHOD_NAMES.get(m, m),
-                         pre=s.pre, post=s.post)
+                         pre=max(0, a.end - z0) if s.pre else 0, post=max(0, z1 - a.end) if s.post else 0)
                 st = self.still_info(tl, by, a, b, s)
                 if st:
                     d["still"] = {k: round(v["still"] / 24, 1) for k, v in st.items() if v and not v.get("kept")}

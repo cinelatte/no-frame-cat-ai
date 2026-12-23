@@ -1036,6 +1036,21 @@ def seam_retrim(tl, left, right, a_end, b_start, media_dur=None):
     return _no_overlap(_set_tracks(replace(rest, seams=rest.seams + back), out))
 
 
+def trim_cut(tl, left, right, a_end=None, b_start=None, media_dur=None):
+    """트림 화면: 앞 클립 끝·뒤 클립 시작을 소재 시간으로 다시 정한다 (갈 수 있는 데까지만, 뒤는 모두 함께 당기거나 민다).
+    둘을 같은 길이만큼 반대로 바꾸면 컷 자리만 옮겨지고 전체 길이는 그대로다."""
+    (_, a), (_, b) = tl.find(left), tl.find(right)
+    u = tl.frame
+    a0, b0 = a.src_in + a.dur, b.src_in
+    top = (media_dur or {}).get(a.media, INF)
+    a1 = a0 if a_end is None else max(a.src_in + u, min(int(a_end), top // u * u if top < INF else INF))
+    b1 = b0 if b_start is None else max(0, min(int(b_start), b.src_in + b.dur - u))
+    if a_end is not None and b_start is not None:             # 컷 자리만: 한쪽이 막히면 그만큼만
+        d = min(abs(a1 - a0), abs(b1 - b0))
+        a1, b1 = a0 + (d if a1 > a0 else -d), b0 + (d if b1 > b0 else -d)
+    return seam_retrim(tl, left, right, a1, b1, media_dur)
+
+
 def _audio_pair(tl, left, right):
     """컷 연결 양쪽 영상 클립에 연결된 소리 클립 중 같은 트랙에서 맞닿은 짝 (없으면 None)."""
     _, a = tl.find(left)
@@ -1380,7 +1395,7 @@ OPS = {
     "place": place, "append_media": append_media, "insert": insert,
     "split": split, "delete_range": delete_range, "delete_clips": delete_clips,
     "ripple_delete_clips": ripple_delete_clips,
-    "trim": trim, "move": move, "drop_clips": drop_clips, "drag_clips": drag_clips,
+    "trim": trim, "trim_cut": trim_cut, "move": move, "drop_clips": drop_clips, "drag_clips": drag_clips,
     "set_clip": set_clip, "set_fx": set_fx, "set_user_match": set_user_match, "set_outfit": set_outfit, "set_punch": set_punch, "cut_punch": cut_punch, "del_fx": del_fx, "unlink": unlink, "silence": silence,
     "set_seam": set_seam, "set_markers": set_markers,
     "set_transition": set_transition, "remove_seam": remove_seam,
@@ -1394,7 +1409,7 @@ OPS = {
 LABELS = {
     "add_track": "트랙 추가", "set_track": "트랙 설정", "remove_track": "트랙 지우기", "place": "놓기", "append_media": "영상 추가",
     "insert": "끼워 넣기", "split": "자르기", "delete_range": "구간 지우기", "delete_clips": "지우기", "ripple_delete_clips": "지우고 당겨 붙이기",
-    "trim": "다듬기", "move": "옮기기", "drop_clips": "옮기기", "drag_clips": "옮기기", "shift_audio": "음량", "set_clip": "클립 설정", "set_punch": "펀치 인", "cut_punch": "나누고 확대", "set_fx": "효과", "set_user_match": "색감만 맞추기", "set_outfit": "옷 색만 맞추기", "del_fx": "효과 지우기",
+    "trim": "다듬기", "trim_cut": "컷 다듬기", "move": "옮기기", "drop_clips": "옮기기", "drag_clips": "옮기기", "shift_audio": "음량", "set_clip": "클립 설정", "set_punch": "펀치 인", "cut_punch": "나누고 확대", "set_fx": "효과", "set_user_match": "색감만 맞추기", "set_outfit": "옷 색만 맞추기", "del_fx": "효과 지우기",
     "unlink": "연결 풀기", "silence": "무음으로", "set_seam": "컷 연결 처리", "set_markers": "표시",
     "set_transition": "전환", "remove_seam": "전환 지우기",
     "move_track": "트랙 순서 바꾸기", "set_xform": "이미지 크기·위치",

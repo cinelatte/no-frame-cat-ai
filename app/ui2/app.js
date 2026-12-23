@@ -94,7 +94,7 @@ const doOp = (op, kw = {}) => api.do(op, kw).then(apply);
 
 // ── 그리기 ───────────────────────────────────────────────
 function render() {
-  renderTop(); renderPool(); renderTimeline(); renderInspector(); renderWelcome(); renderStatus(); renderCmp(); diagSync(); sendLayout();
+  renderTop(); renderPool(); renderTimeline(); renderInspector(); renderWelcome(); renderStatus(); renderCmp(); diagSync(); renderTrim(); sendLayout();
 }
 
 function renderTop() {
@@ -281,7 +281,7 @@ function nfcInspector(body) {
       ${i.ramp ? `<span class="k">속도 맞춤</span><span class="v">${i.ramp.side === "in" ? "뒤 영상 앞" : "앞 영상 끝"} ${i.ramp.sec}초</span>` : ""}`;
   }
   h += `</div>`;
-  if (cur) h += `<div class="btnCol"><button data-nfc="table">컷 체크리스트에서 다시 고르기</button></div>`;
+  h += `<div class="btnCol"><button data-nfc="trim" title="컷 앞뒤 화면을 나란히 보며 한 프레임씩 다듬습니다 (T)">트림 화면으로 다듬기</button>${cur ? '<button data-nfc="table">컷 체크리스트에서 다시 고르기</button>' : ""}</div>`;
   h += punchSeamHtml();
   if (d.ai) h += `<div class="aisay" data-st="${d.ai.state}">${esc(d.ai.text)}</div>`;
   if (d.ai_can && cur && cur.live && !(d.ai && ["busy", "fix"].includes(d.ai.state))) h += `<div class="btnCol"><button data-nfc="ai" title="지금 이 자리의 처리 화면을 AI가 눈으로 봅니다 (방법은 바꾸지 않음)">AI로 ${d.ai ? "다시 " : ""}검사</button></div>`;
@@ -408,6 +408,7 @@ function nfcClick(b) {
   if (act === "ai") return api.seam_ai(k.left, k.right).then(r => { if (!r.ok) toast(r.error, { err: true }); loadNfc(); });
   if (act === "try") return api.seam_detail(k.left, k.right, true).then(() => loadNfc());
   if (act === "more") return api.seam_more(k.left, k.right).then(done);
+  if (act === "trim") return openTrim([k.left, k.right]);
   if (act === "table") return openChecklist({ focus: [k.left, k.right] });
   if (act === "still") return stillAct(k.left, k.right, b.dataset.side, b.dataset.act);
   if (act === "label") return api.seam_label(k.left, k.right, b.dataset.a).then(r => {
@@ -1336,7 +1337,7 @@ function sendLayout() {
     const r2 = $("vbox2").getBoundingClientRect();
     const free = !S.modal;                           // 질문 창이 열려 있으면 재생 화면을 숨긴다 (참·거짓만 — 빈 값이면 보이기로 읽힘)
     const show2 = !!S.settings.compare && !!S.v.cmp && S.v.cmp.mode !== "ref" && hasClips() && free && !S.cover && r2.width > 4;
-    api.layout({ x: r.left + 1, y: r.top + 1, w: r.width - 2, h: r.height - 2, show: !!(hasClips() && free && !S.stage && !S.cover) }, window.devicePixelRatio || 1,
+    api.layout({ x: r.left + 1, y: r.top + 1, w: r.width - 2, h: r.height - 2, show: !!(hasClips() && free && !S.stage && !S.cover && !trimShown()) }, window.devicePixelRatio || 1,
                { x: r2.left + 1, y: r2.top + 1, w: r2.width - 2, h: r2.height - 2, show: show2 });
   });
 }
@@ -1467,6 +1468,7 @@ function follow() {
 window.nfc = {
   onEvent(e) {
     if (!S.v) return;
+    if (e.type === "pos" || e.type === "play") trimPlayback(e);
     if (e.type === "pos" && !S.scrub) { S.pos = Math.min(e.t, S.v.end); renderPlayhead(); if (S.playing) follow(); else if (S.stage || S.stageFor) updateStage(); }
     else if (e.type === "play") { S.playing = e.playing; renderPlayhead(); updateStage(); }
     else if (e.type === "media") { if (e.media_rev !== S.mediaRev) loadThumbs(); }
@@ -1519,7 +1521,8 @@ const MENUS = {
   modify: [["재생 위치에서 나누기", "S", () => CMD.split(), hasClips], ["모든 트랙 나누기", "Ctrl+Shift+S", () => CMD.split_all(), hasClips],
     ["갈라 끼워 넣기", "N", () => CMD.insert_media()], null,
     ["구간 시작", "I", () => CMD.mark_in(), hasClips], ["구간 끝", "O", () => CMD.mark_out(), hasClips], ["구간 무음", "Shift+S", () => CMD.silence(), hasClips], null,
-    ["전환 넣기 (디졸브)", "Ctrl+D", () => CMD.add_transition(), hasClips], null,
+    ["전환 넣기 (디졸브)", "Ctrl+D", () => CMD.add_transition(), hasClips],
+    ["트림 화면 (컷 앞뒤를 한 프레임씩)", "T", () => CMD.trim_view(), hasClips], null,
     ["펀치 인: 120% 확대", "", () => punchAdd(punchIds(), "hold"), () => punchIds().length > 0],
     ["펀치 인: 서서히 당겨 들어가기", "", () => punchAdd(punchIds(), "in"), () => punchIds().length > 0],
     ["재생 위치에서 나누고 뒤를 확대", "", () => punchCut(), hasClips], null,
@@ -1653,7 +1656,7 @@ const CMD = {
     if (S.v.markers.some(m => m.t === S.pos)) return;
     doOp("set_markers", { markers: [...S.v.markers, { t: S.pos }].sort((a, b) => a.t - b.t) });
   },
-  trim_view() { toast("트림 화면은 다음 단계에서 넣습니다"); },
+  trim_view() { S.trim ? closeTrim() : openTrim(); },
   insert_media() {
     if (!S.poolSel || !mediaOf(S.poolSel)) return toast("미디어 목록에서 넣을 영상을 먼저 눌러 고르세요");
     if (mediaOf(S.poolSel).kind === "image") {
@@ -1681,6 +1684,7 @@ document.addEventListener("keydown", e => {
   if (S.modal) { if (e.key === "Escape") S.outfit ? closeOutfit() : $("mBtns").firstChild.click(); return; }
   if (e.target.tagName === "INPUT") return;
   const name = keyName(e);
+  if (trimShown() && trimKey(name)) return e.preventDefault();
   const cmd = name === "Ctrl+Shift+S" ? "split_all" : (S.keys[name] || EXTRA_KEYS[name]);
   if (cmd && CMD[cmd]) {
     e.preventDefault();
@@ -2071,6 +2075,7 @@ $("scroller").addEventListener("contextmenu", e => {
       showMenu(e.clientX, e.clientY, [
         ["이 클립을 색감 기준으로 정하기", () => { S.colorRef = c.id; status("색감 기준을 정했습니다. 맞출 클립을 우클릭해 '색감만 맞추기'를 고르세요"); }],
         ...(ref ? [[`색감만 맞추기 (기준: ${ref.name})`, () => api.color_match(c.id, ref.id, 1).then(r => { apply(r); if (r.ok) status("색감을 맞추는 중입니다. 끝나면 바로 적용합니다"); })]] : []),
+        ...trimMenu(c),
         ...punchMenu(c),
         [`옷 색만 맞추기…${many}`, () => openOutfit(ofs)],
         ...(ofs.some(i => outfitFx(findClip(i)[1])) ? [[`옷 색 맞춤 지우기${many}`, () => api.outfit_clear(ofs).then(apply)]] : []),
@@ -3828,6 +3833,151 @@ document.addEventListener("pointerdown", e => {
   const up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); if (moved) piCommit(c, { x: p.x, y: p.y }); };
   window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
   if (!inFrame) mv(e);
+});
+
+// ── 트림 화면 (중간본 49) ─────────────────────────────────────
+// 컷 앞뒤 화면을 나란히 두고 한 프레임씩. 누를 때마다 바로 반영되고 (되돌리기 한 번씩), 뒤는 모두 함께 당겨지거나 밀린다.
+const TRIM_BACK = 8, TRIM_FWD = 4;           // 필름 줄: 쓰는 쪽 9장 · 잘린 쪽 4장
+const trimShown = () => !!(S.trim && !S.trim.play);
+function videoCuts() {                       // 영상 클립이 맞닿은 자리들 (시간 순)
+  const out = [];
+  for (const tr of S.v.tracks) if (tr.kind === "video" && !tr.hide) tr.clips.forEach((c, i) => {
+    const n = tr.clips[i + 1];
+    if (n && c.start + c.dur === n.start && isVideoClip(c) && isVideoClip(n)) out.push([c, n]);
+  });
+  return out.sort((a, b) => a[1].start - b[1].start);
+}
+const trimCut = () => S.trim && videoCuts().find(([a, b]) => a.id === S.trim.left && b.id === S.trim.right);
+function openTrim(pair) {
+  const cuts = videoCuts();
+  if (!cuts.length) return toast("영상 클립 두 개가 맞닿은 자리가 없습니다");
+  if (!pair && S.nfcSel) pair = [S.nfcSel.left, S.nfcSel.right];
+  const cut = (pair && cuts.find(([a, b]) => a.id === pair[0] && b.id === pair[1]))
+    || cuts.reduce((m, x) => Math.abs(x[1].start - S.pos) < Math.abs(m[1].start - S.pos) ? x : m);
+  if (S.playing) api.play(false);
+  S.trim = { left: cut[0].id, right: cut[1].id, side: (S.trim && S.trim.side) || "a", img: (S.trim && S.trim.img) || {}, ask: {} };
+  S.sel.clear(); S.stage = null; $("stage").hidden = true;
+  seek(cut[1].start, true); follow(); renderTimeline(); renderTrim(); sendLayout();
+}
+function closeTrim() {
+  S.trim = null; $("trim").hidden = true; $("trim").innerHTML = ""; sendLayout(); updateStage();
+}
+function trimMenu(c) {
+  const cs = videoCuts(), a = cs.find(x => x[1].id === c.id), b = cs.find(x => x[0].id === c.id);
+  return [...(a ? [["트림 화면: 이 클립의 앞쪽 컷", () => openTrim([a[0].id, a[1].id])]] : []), ...(b ? [["트림 화면: 이 클립의 뒤쪽 컷", () => openTrim([b[0].id, b[1].id])]] : [])];
+}
+const trimKeyOf = c => c.media + JSON.stringify(c.fx.filter(f => f.kind !== "fade"));    // 색을 바꾸면 화면도 새로
+function trimEdges([a, b]) {
+  const f = F(), top = m => Math.floor(((mediaOf(m) || {}).dur || 0) / f);
+  return { a: { c: a, at: (a.src_in + a.dur) / f, lo: a.src_in / f + 1, hi: top(a.media) }, b: { c: b, at: b.src_in / f, lo: 0, hi: (b.src_in + b.dur) / f - 1 } };
+}
+function trimImg(c, i, w) { return ((S.trim.img[trimKeyOf(c)] || {})[w] || {})[i]; }
+function trimPull(c, first, n, w) {          // 없는 화면만 한 번에 받아 온다 (자리마다 하나씩만, 받는 동안 바뀌면 마지막 것만)
+  const T = S.trim, slot = c.id + w;
+  if (T.ask[slot]) { T.ask[slot].next = [c, first, n, w]; return; }
+  const top = Math.floor(((mediaOf(c.media) || {}).dur || 0) / F());
+  let a = Math.max(0, first), b = Math.min(first + n, top);
+  while (a < b && trimImg(c, a, w)) a++;
+  while (b > a && trimImg(c, b - 1, w)) b--;
+  if (a >= b) return;
+  const job = T.ask[slot] = {}, key = trimKeyOf(c);
+  api.trim_frames(c.id, a, b - a, w).then(r => {
+    delete T.ask[slot];
+    if (S.trim !== T) { if (S.trim) S.trim.img = T.img; else return; }
+    if (r && r.ok) { const m = ((T.img[key] = T.img[key] || {})[w] = T.img[key][w] || {}); Object.assign(m, r.frames); if (Object.keys(m).length > 300) T.img[key][w] = r.frames; }
+    if (S.trim === T && job.next) { const q = job.next; if (findClip(q[0].id)[1]) trimPull(...q); }
+    if (S.trim) paintTrim();
+  });
+}
+function renderTrim() {
+  const el = $("trim"); if (!S.trim) return;
+  const cut = trimCut(); if (!cut) return closeTrim();
+  if (S.trim.play) return;
+  const cuts = videoCuts(), n = cuts.findIndex(x => x[0].id === cut[0].id && x[1].id === cut[1].id), e = trimEdges(cut), f = F();
+  const s = S.v.seams.find(x => x.kind === "nfc" && x.left === cut[0].id && x.right === cut[1].id);
+  const off = s && (s.pre || s.post) && (s.p.a_end !== e.a.at * f || s.p.b_start !== e.b.at * f);
+  const side = (k, name, more, less) => {
+    const x = e[k], room = k === "a" ? x.hi - x.at : x.at;
+    return `<div class="tmS ${k}${S.trim.side === k ? " on" : ""}" data-tms="${k}"><div class="tmCap"><b>${name}</b><span>${esc(x.c.name)}</span></div>
+      <div class="tmImg"><img data-tmbig="${k}" draggable="false" alt=""></div><div class="tmStrip" data-tmstrip="${k}"></div>
+      <div class="tmBtns"><button data-tm="${k}" data-d="-5" title="5프레임 줄이기">−5</button><button data-tm="${k}" data-d="-1" title="1프레임 줄이기">−1</button>
+        <span>길이 ${(x.c.dur / TPS()).toFixed(2)}초 <i>${room ? `${room}프레임 더 늘릴 수 있음` : "더 늘릴 수 없음"}</i></span>
+        <button data-tm="${k}" data-d="1" title="1프레임 늘리기"${room ? "" : " disabled"}>+1</button><button data-tm="${k}" data-d="5" title="5프레임 늘리기"${room ? "" : " disabled"}>+5</button></div></div>`;
+  };
+  el.innerHTML = `<div class="tmTop"><b>트림 화면</b><button data-tmgo="-1"${n > 0 ? "" : " disabled"} title="앞 컷으로 (↑)">◀</button><span>컷 ${n + 1} / ${cuts.length}</span><button data-tmgo="1"${n < cuts.length - 1 ? "" : " disabled"} title="다음 컷으로 (↓)">▶</button>
+      <span class="tmTip">아래 필름을 누르면 그 자리에서 자릅니다 · ←→ 한 프레임 · Tab 앞뒤 바꾸기</span><button class="tmX" data-tmx title="닫기 (Esc)">닫기</button></div>
+    <div class="tmPair">${side("a", "앞 컷 마지막")}${side("b", "뒤 컷 처음")}</div>
+    <div class="tmBot"><span class="tmRoll">컷 자리만 옮기기 <button data-tmroll="-1" title="앞 컷을 줄이고 뒤 컷을 늘립니다 (전체 길이 그대로)">◀ 1프레임</button><button data-tmroll="1" title="앞 컷을 늘리고 뒤 컷을 줄입니다 (전체 길이 그대로)">1프레임 ▶</button></span>
+      <button class="primary" data-tmplay title="컷 앞뒤 1초를 이어서 재생 (Space)">▶ 이어서 보기</button>
+      ${off ? `<span class="tmOff">자리를 옮겨 ${esc(NFC_METHOD[s.p.method] || "컷 연결")} 처리가 꺼졌습니다 <button data-tmre>이 자리에서 다시 이어 붙이기</button></span>` : `<span class="tmOff ok">${s && (s.pre || s.post) ? `${esc(NFC_METHOD[s.p.method] || "")} 처리 전 화면입니다` : ""}</span>`}</div>`;
+  el.hidden = false;
+  paintTrim();
+  trimPull(e.a.c, e.a.at - 1, 1, 1280); trimPull(e.b.c, e.b.at, 1, 1280);
+  trimPull(e.a.c, e.a.at - 1 - TRIM_BACK, TRIM_BACK + 1 + TRIM_FWD, 200); trimPull(e.b.c, e.b.at - TRIM_FWD, TRIM_BACK + 1 + TRIM_FWD, 200);
+}
+function paintTrim() {
+  const cut = trimShown() && trimCut(); if (!cut || $("trim").hidden) return;
+  const e = trimEdges(cut);
+  for (const k of ["a", "b"]) {
+    const x = e[k], cur = k === "a" ? x.at - 1 : x.at, img = document.querySelector(`[data-tmbig="${k}"]`), src = trimImg(x.c, cur, 1280) || trimImg(x.c, cur, 200);
+    if (src && img.src !== src) img.src = src;
+    const i0 = k === "a" ? cur - TRIM_BACK : cur - TRIM_FWD;
+    document.querySelector(`[data-tmstrip="${k}"]`).innerHTML = Array.from({ length: TRIM_BACK + 1 + TRIM_FWD }, (_, j) => {
+      const i = i0 + j, used = k === "a" ? i <= cur : i >= cur, th = trimImg(x.c, i, 200), can = k === "a" ? i + 1 >= x.lo && i < x.hi : i >= 0 && i <= x.hi;
+      return `<i class="${used ? "" : "out"}${i === cur ? " cur" : ""}${can ? "" : " no"}"${can ? ` data-tmf="${i}" title="${k === "a" ? "앞 컷을 이 화면까지" : "뒤 컷을 이 화면부터"}"` : ""}${th ? ` style="background-image:url(${th})"` : ""}></i>`;
+    }).join("");
+  }
+}
+function trimDo(da, db) {                    // da: 앞 컷 끝을 옮길 프레임 수, db: 뒤 컷 시작을 옮길 프레임 수 (+는 뒤로)
+  const cut = trimCut(); if (!cut || S.trim.wait) return;
+  const e = trimEdges(cut), f = F(), T = S.trim;
+  T.wait = true;
+  return api.do("trim_cut", { left: cut[0].id, right: cut[1].id, a_end: da ? (e.a.at + da) * f : null, b_start: db ? (e.b.at + db) * f : null }).then(r => {
+    T.wait = false; const v0 = S.v.rev; apply(r);
+    if (r.ok && S.v.rev === v0) status("더 갈 수 없습니다");
+    const c = trimCut(); if (c) { S.pos = c[1].start; seek(S.pos, true); }
+  });
+}
+function trimGo(d) {
+  const cs = videoCuts(), i = cs.findIndex(x => x[0].id === S.trim.left && x[1].id === S.trim.right) + d;
+  if (cs[i]) openTrim([cs[i][0].id, cs[i][1].id]);
+}
+function trimPlay() {
+  const c = trimCut(); if (!c) return;
+  S.trim.play = { end: Math.min(S.v.end, c[1].start + TPS()), on: false }; $("trim").hidden = true;
+  seek(Math.max(0, c[1].start - TPS()), true); sendLayout();
+  api.play(true).then(r => { if (r && r.ok) { S.playing = r.playing; renderPlayhead(); } if (!r || !r.ok || !r.playing) trimStop(); });
+}
+function trimStop() {
+  if (!S.trim || !S.trim.play) return;
+  S.trim.play = null; api.play(false); S.playing = false;
+  const c = trimCut(); if (c) seek(c[1].start, true);
+  renderPlayhead(); renderTrim(); sendLayout();
+}
+function trimPlayback(e) {                   // 이어서 보기: 컷 뒤 1초에서 멈추고 트림 화면으로 돌아온다
+  const p = S.trim && S.trim.play; if (!p) return;
+  if (e.type === "play") { if (e.playing) p.on = true; else if (p.on) trimStop(); }
+  else if (e.t >= p.end) trimStop();
+}
+function trimKey(k) {
+  const T = S.trim, st = (n) => T.side === "a" ? trimDo(n, 0) : trimDo(0, n);
+  const map = { Left: () => st(-1), Right: () => st(1), "Shift+Left": () => st(-5), "Shift+Right": () => st(5), Up: () => trimGo(-1), Down: () => trimGo(1),
+    Tab: () => { T.side = T.side === "a" ? "b" : "a"; renderTrim(); }, Space: trimPlay, Escape: closeTrim };
+  if (!map[k]) return false;
+  map[k](); return true;
+}
+$("trim").addEventListener("click", ev => {
+  const t = ev.target, q = s => t.closest(s); if (!S.trim) return;
+  const sd = q("[data-tms]"); if (sd) S.trim.side = sd.dataset.tms;
+  let b;
+  if ((b = q("[data-tm]"))) return b.dataset.tm === "a" ? trimDo(+b.dataset.d, 0) : trimDo(0, -b.dataset.d);
+  if ((b = q("[data-tmf]"))) { const e = trimEdges(trimCut()), k = S.trim.side, i = +b.dataset.tmf; return k === "a" ? trimDo(i + 1 - e.a.at, 0) : trimDo(0, i - e.b.at); }
+  if ((b = q("[data-tmroll]"))) return trimDo(+b.dataset.tmroll, +b.dataset.tmroll);
+  if (q("[data-tmplay]")) return trimPlay();
+  if ((b = q("[data-tmgo]"))) return trimGo(+b.dataset.tmgo);
+  if (q("[data-tmx]")) return closeTrim();
+  if (q("[data-tmre]")) return api.seam_reanalyze(S.trim.left, S.trim.right).then(r => { apply(r); if (r.ok) status("지금 자리를 기준으로 다시 분석해 잇습니다. 다 되면 한 번에 바뀝니다"); });
+  if (sd) renderTrim();
 });
 
 window.__nfcTest = { canvasClick, setNobgm, nobgmDefault, partsAsk, onTasks, renderDiag, diagAsk, api, apply: r => apply(r) };

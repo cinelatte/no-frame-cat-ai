@@ -2088,6 +2088,39 @@ class PunchTest(unittest.TestCase):
         self.assertEqual((segs[0].kind, todo, round(live[0][2](0)[0], 3)), ("media", {}, 1.5))
 
 
+class TrimCutTest(unittest.TestCase):
+    """중간본 49: 트림 화면."""
+
+    def test_trim_cut(self):
+        ed = editor(3)
+        ed.do("trim_cut", left=vclips(ed.timeline)[0].id, right=vclips(ed.timeline)[1].id, a_end=110 * F, media_dur=ed.media_dur())
+        pos = lambda cs: [(c.start // F, c.dur // F, c.src_in // F) for c in cs]                       # noqa: E731
+        self.assertEqual(pos(vclips(ed.timeline)), [(0, 110, 0), (110, 120, 0), (230, 120, 0)])
+        self.assertEqual(pos(aclips(ed.timeline)), pos(vclips(ed.timeline)))                            # 소리도 함께
+        a, b, _ = vclips(ed.timeline)
+        ed.do("trim_cut", left=a.id, right=b.id, b_start=7 * F, media_dur=ed.media_dur())
+        self.assertEqual(pos(vclips(ed.timeline)), [(0, 110, 0), (110, 113, 7), (223, 120, 0)])
+        ed.do("trim_cut", left=a.id, right=b.id, a_end=115 * F, b_start=12 * F, media_dur=ed.media_dur())   # 컷 자리만
+        self.assertEqual(pos(vclips(ed.timeline)), [(0, 115, 0), (115, 108, 12), (223, 120, 0)])
+        ed.do("trim_cut", left=a.id, right=b.id, a_end=100 * F, b_start=-3 * F, media_dur=ed.media_dur())   # 뒤 컷은 12프레임까지만 → 앞도 12
+        self.assertEqual(pos(vclips(ed.timeline)), [(0, 103, 0), (103, 120, 0), (223, 120, 0)])
+        ed.do("trim_cut", left=a.id, right=b.id, a_end=999 * F, media_dur=ed.media_dur())                  # 소재 끝까지만
+        self.assertEqual(pos(vclips(ed.timeline))[0], (0, 120, 0))
+        ed.do("trim_cut", left=a.id, right=b.id, a_end=-5 * F, media_dur=ed.media_dur())                   # 한 프레임은 남는다
+        self.assertEqual(pos(vclips(ed.timeline))[0], (0, 1, 0))
+        rev = ed.history.rev
+        ed.do("trim_cut", left=a.id, right=b.id, b_start=-1 * F, media_dur=ed.media_dur())                 # 더 갈 수 없으면 기록하지 않는다
+        self.assertEqual(ed.history.rev, rev)
+
+    def test_join_comes_back(self):
+        """다듬으면 컷 연결 처리가 꺼지고, 원래 자리로 돌리면 다시 켜진다."""
+        tl = PunchTest.joined(None, n=3)
+        a, b, _ = vclips(tl)
+        x = ops.trim_cut(tl, a.id, b.id, a_end=118 * F)
+        live = lambda t: any(g.kind == "cache" for g in resolve.video_segments(t, cached=lambda k: k.startswith("seam")))      # noqa: E731
+        self.assertEqual((live(tl), live(x), live(ops.trim_cut(x, a.id, b.id, a_end=120 * F))), (True, False, True))
+
+
 class SharpOnceTest(unittest.TestCase):
     """중간본 47: 이어짐 + 선명도 맞춤 — 선명도까지 정한 뒤에 화면을 만들어, 같은 화면을 두 번 만들지 않는다."""
 

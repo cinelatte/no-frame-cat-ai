@@ -3,6 +3,7 @@
   const P = {
     undo: '<path d="M6 4 3 7l3 3"/><path d="M3 7h6.5a3.5 3.5 0 0 1 0 7H7"/>',
     redo: '<path d="m10 4 3 3-3 3"/><path d="M13 7H6.5a3.5 3.5 0 0 0 0 7H9"/>',
+    trimv: '<rect x="1.5" y="4" width="5" height="8" rx="1"/><rect x="9.5" y="4" width="5" height="8" rx="1"/><path d="M8 2v12"/>',
     split: '<path d="M8 2v12"/><path d="M5 5 3 8l2 3"/><path d="m11 5 2 3-2 3"/>',
     del: '<path d="M3 4.5h10"/><path d="M6.5 4.5V3h3v1.5"/><path d="M4.5 4.5l.6 9h5.8l.6-9"/>',
     ripple: '<path d="M2.5 4.5h7"/><path d="M4 4.5l.5 8h3.5"/><path d="M9.5 9.5h4"/><path d="m11.5 7.5 2 2-2 2"/>',
