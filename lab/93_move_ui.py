@@ -135,6 +135,9 @@ try:
             const p = [...v.points]; let i = 1; while (i < p.length - 1 && p[i].x < x) i++; const a = p[i - 1], b = p[i]; return [r.x + x, r.y + a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x)]; }})()""")
         return g
 
+    for _ in range(2): page.keyboard.press("Control+Equal"); page.wait_for_timeout(200)          # 점끼리 겹쳐 잡히지 않게 넓게
+    page.evaluate("document.querySelector('#scroller').scrollLeft = 0"); page.wait_for_timeout(200)
+
     def pull(cid, dy, fx=.5, off=0, keys=(), shot=None):
         x, y = line(cid, fx); page.mouse.move(x, y + off); page.mouse.down()
         for k in keys: page.keyboard.down(k)
