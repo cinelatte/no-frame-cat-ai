@@ -3967,8 +3967,9 @@ function trimPlay() {
 }
 function trimStop() {
   if (!S.trim || !S.trim.play) return;
-  S.trim.play = null; api.play(false); S.playing = false;
-  const c = trimCut(); if (c) seek(c[1].start, true);
+  S.trim.play = null; S.playing = false;
+  const c = trimCut(); if (c) S.pos = c[1].start;
+  api.play(false).then(() => { if (c && S.trim) seek(c[1].start, true); });      // 멈춘 뒤에 옮긴다 (멈추면서 온 자리가 덮지 않게)
   renderPlayhead(); renderTrim(); sendLayout();
 }
 function trimPlayback(e) {                   // 이어서 보기: 컷 뒤 1초에서 멈추고 트림 화면으로 돌아온다

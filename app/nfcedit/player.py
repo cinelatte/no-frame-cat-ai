@@ -466,6 +466,8 @@ class NullViewer(_Base):
         last = time.perf_counter()
         while self.playing:
             time.sleep(0.04)
+            if not self.playing:                     # 멈춘 뒤에 한 칸 더 가지 않게
+                break
             now = time.perf_counter()
             self.t += round((now - last) * TPS)
             last = now

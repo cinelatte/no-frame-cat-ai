@@ -160,7 +160,8 @@ try:
     q = page.locator(f'.clip[data-cid="{s[0]}"] .vpt').nth(1).bounding_box()
     page.mouse.move(q["x"] + 5, q["y"] + 5); page.mouse.down(); page.mouse.move(q["x"] + 25, q["y"] - 2, steps=5); page.mouse.up(); page.wait_for_timeout(400)
     g2 = gain(s[0]); check("점 하나 끌기 (자리·크기)", g2["pts"][1][0] > g["pts"][1][0] and g2["pts"][1][1] > g["pts"][1][1] and g2["pts"][2] == g["pts"][2])
-    pull(s[0], -4, fx=.57, keys=("Shift",)); g3 = gain(s[0])
+    q1, q2, qc = [page.locator(f'.clip[data-cid="{s[0]}"] .vpt').nth(k).bounding_box() for k in (1, 2)] + [page.locator(f'.lane > .clip[data-cid="{s[0]}"]').bounding_box()]
+    pull(s[0], -4, fx=((q1["x"] + q2["x"]) / 2 + 5 - qc["x"]) / qc["width"], keys=("Shift",)); g3 = gain(s[0])
     dl = [round(y[1] - x[1], 1) for x, y in zip(g2["pts"], g3["pts"])]; check("Shift+끌기 → 점 전부 같은 만큼", min(dl) > 0 and max(dl) - min(dl) < .11, str(dl))
     q = page.locator(f'.clip[data-cid="{s[0]}"] .vpt').nth(1).bounding_box(); page.mouse.click(q["x"] + 5, q["y"] + 5, button="right")
     m = page.locator("#ctxmenu").inner_text(); page.locator("#ctxmenu >> text=이 음량 점 지우기").click(); page.wait_for_timeout(400)

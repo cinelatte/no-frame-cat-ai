@@ -67,7 +67,7 @@ try:
     ck('[data-tm="a"][data-d="5"]').count() and check("더 늘릴 수 없으면 단추가 꺼짐", ck('[data-tm="a"][data-d="5"]').is_disabled() and "더 늘릴 수 없음" in ck('[data-tms="a"] .tmBtns').inner_text())
     if n > 2:
         page.keyboard.press("ArrowDown"); wait(); check("↓ 다음 컷", "컷 2 /" in ck(".tmTop").inner_text()); page.keyboard.press("ArrowUp"); wait(300)
-    ck("[data-tmplay]").click(); page.wait_for_timeout(500); hid = not ck("#trim").is_visible(); page.wait_for_function("!document.querySelector('#trim').hidden", timeout=8000)
+    ck("[data-tmplay]").click(); page.wait_for_timeout(500); hid = not ck("#trim").is_visible(); page.wait_for_function("!document.querySelector('#trim').hidden", timeout=8000); wait(500)
     check("이어서 보기: 재생하고 돌아옴", hid and not page.evaluate("__nfcState.playing") and page.evaluate("__nfcState.pos") // F == V()[1][0], page.evaluate("__nfcState.pos") // F)
     page.keyboard.press("Escape"); wait(300); check("Esc로 닫힘", not ck("#trim").is_visible() and page.evaluate("__nfcState.trim") is None)
     c = ck(f'.lane > .clip[data-cid="{page.evaluate("__nfcState.v.tracks.find(t => t.kind === `video`).clips[1].id")}"]'); c.click(button="right", position={"x": 60, "y": 30}); wait(200)
