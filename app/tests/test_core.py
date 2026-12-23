@@ -221,6 +221,122 @@ class OpsTest(unittest.TestCase):
         self.assertEqual(tl.end // F, 240)                                 # C가 있던 자리는 비고 끝이 당겨짐
         ops.check(tl)
 
+    # ── 끌어 옮기기 (중간본 46) ──
+    def starts(self, tl, tid="v1"):
+        return [(c.media, c.start // F) for c in tl.track(tid).clips]
+
+    def test_drag_lands_where_dropped(self):
+        tl0 = editor(3).timeline
+        a, b, c = vclips(tl0)
+        tl = ops.drag_clips(tl0, [b.id], 24 * F)                            # 옆 클립에 붙어 있어도 튕기지 않는다: 뒤가 겹친 만큼 밀린다
+        self.assertEqual(self.starts(tl), [("m1", 0), ("m2", 144), ("m3", 264)])
+        self.assertEqual(self.starts(tl, "a1"), self.starts(tl))
+        tl = ops.drag_clips(tl0, [c.id], 480 * F)                           # 멀리 놓으면 빈자리를 두고 그 자리에
+        self.assertEqual(self.starts(tl), [("m1", 0), ("m2", 120), ("m3", 720)])
+        tl = ops.drag_clips(tl0, [b.id], -24 * F, pt=130 * F)               # 앞 클립과 겹치면 그 끝에 붙는다
+        self.assertEqual(tl, tl0)
+        ops.check(tl)
+
+    def test_drag_reorders_and_follows_preview(self):
+        tl0 = editor(4).timeline
+        a, b, c, d = vclips(tl0)
+        kw = dict(clip_ids=[d.id], dt=-300 * F, pt=100 * F)                 # 커서가 1번 뒤쪽 절반 위 → 1번 뒤에
+        tl = ops.drag_clips(tl0, **kw)
+        self.assertEqual(self.starts(tl), [("m1", 0), ("m4", 120), ("m2", 240), ("m3", 360)])
+        self.assertEqual(self.starts(tl, "a1"), self.starts(tl))
+        pv = ops.drag_preview(tl0, **kw)
+        self.assertEqual(pv["how"], "order")
+        self.assertEqual({k: v[0] for k, v in pv["moves"].items()},
+                         {x.id: x.start for _, x in tl.clips() if x.start != {y.id: y.start for _, y in tl0.clips()}[x.id]})
+        tl = ops.drag_clips(tl0, [a.id], 400 * F, pt=470 * F)               # 맨 뒤로
+        self.assertEqual(self.starts(tl), [("m2", 0), ("m3", 120), ("m4", 240), ("m1", 360)])
+
+    def test_drag_split_piece(self):
+        tl0 = ops.split(editor(2).timeline, 60 * F)
+        self.assertEqual([x.start // F for x in vclips(tl0)], [0, 60, 120])
+        tl = ops.drag_clips(tl0, [vclips(tl0)[1].id], 150 * F, pt=230 * F)
+        self.assertEqual(self.starts(tl), [("m1", 0), ("m2", 60), ("m1", 180)])
+        self.assertEqual(self.starts(tl, "a1"), self.starts(tl))
+
+    def test_drag_shift_moves_everything_after(self):
+        tl0 = editor(4).timeline
+        a, b, c, d = vclips(tl0)
+        tl = ops.drag_clips(tl0, [b.id], 48 * F, shift=True)
+        self.assertEqual(self.starts(tl), [("m1", 0), ("m2", 168), ("m3", 288), ("m4", 408)])
+        self.assertEqual(self.starts(tl, "a1"), self.starts(tl))
+        back = ops.drag_clips(tl, [b.id], -500 * F, shift=True)             # 앞 클립에 닿을 때까지만
+        self.assertEqual(self.starts(back), self.starts(tl0))
+
+    def test_drag_audio_alone(self):
+        tl0 = editor(3).timeline
+        s = aclips(tl0)[1]
+        tl = ops.drag_clips(tl0, [s.id], 24 * F, linked=False)              # 다른 영상의 소리와 겹치면 빈 소리 트랙으로
+        self.assertEqual(self.starts(tl), self.starts(tl0))
+        got = next((tr, x) for tr, x in tl.clips() if x.id == s.id)
+        self.assertEqual((got[1].start // F, got[0].kind, got[0].id != "a1"), (144, "audio", True))
+        self.assertEqual([x[1] for x in self.starts(tl, "a1")], [0, 240])
+        tl2 = ops.add_track(tl0, "audio", track_id="a2")
+        tl2 = ops.place(tl2, "a2", Clip("bg", 0, 48 * F, media="m9"))
+        tl2 = ops.drag_clips(tl2, ["bg"], 30 * F)                            # 배경 소리는 그 트랙에서 자유롭게
+        self.assertEqual(tl2.track("a2").clips[0].start // F, 30)
+        self.assertEqual(self.starts(tl2), self.starts(tl0))
+
+    def test_drag_on_upper_tracks_keeps_others(self):
+        tl = ops.add_track(editor(4).timeline, "audio", track_id="a2")
+        for i, (at, n) in enumerate([(0, 48), (48, 24), (200, 48), (300, 48)]):
+            tl = ops.place(tl, "a2", Clip(f"b{i}", at * F, n * F, media="m9"))
+        at2 = lambda x: [(c.id, c.start // F) for c in x.track("a2").clips]
+        self.assertEqual(at2(ops.drag_clips(tl, ["b1"], -40 * F, pt=10 * F)), [("b1", 0), ("b0", 24), ("b2", 200), ("b3", 300)])
+        self.assertEqual(at2(ops.drag_clips(tl, ["b0"], 200 * F, pt=240 * F)), [("b1", 48), ("b2", 200), ("b0", 248), ("b3", 300)])
+
+    def test_drag_tells_broken_seams(self):
+        tl0 = editor(4).timeline
+        a, b, c, d = vclips(tl0)
+        tl0 = ops.set_seam(tl0, left=a.id, right=b.id, kind="morph", pre=2 * F, post=2 * F)
+        self.assertEqual(ops.drag_preview(tl0, clip_ids=[b.id], dt=24 * F)["lost"], 1)
+        self.assertEqual(ops.drag_preview(tl0, clip_ids=[a.id, b.id], dt=600 * F)["lost"], 0)     # 둘을 함께 옮기면 연결은 그대로
+        self.assertEqual(ops.drag_preview(tl0, clip_ids=[d.id], dt=24 * F)["lost"], 0)
+        self.assertEqual(ops.drag_preview(tl0, clip_ids=[a.id], dt=24 * F, shift=True)["lost"], 0)
+
+    def test_magnet_track(self):
+        ed = editor(4)
+        ids = [c.id for c in vclips(ed.timeline)]
+        ed.do("drag_clips", clip_ids=[ids[3]], dt=240 * F)
+        self.assertEqual(vclips(ed.timeline)[3].start // F, 600)
+        ed.do("set_track", track_id="v1", magnet=True)                      # 켜면 빈틈이 닫힌다
+        self.assertEqual([c.start // F for c in vclips(ed.timeline)], [0, 120, 240, 360])
+        self.assertEqual(self.starts(ed.timeline, "a1"), self.starts(ed.timeline))
+        ed.do("drag_clips", clip_ids=[ids[0]], dt=900 * F)                  # 멀리 놓아도 순서만 바뀐다
+        self.assertEqual(self.starts(ed.timeline), [("m2", 0), ("m3", 120), ("m4", 240), ("m1", 360)])
+        ed.do("delete_clips", clip_ids=[ids[2]], ripple=False)              # 지워도 빈틈이 없다
+        self.assertEqual(self.starts(ed.timeline), [("m2", 0), ("m4", 120), ("m1", 240)])
+        self.assertEqual(self.starts(ed.timeline, "a1"), self.starts(ed.timeline))
+        with tempfile.TemporaryDirectory() as d:                              # 저장했다 열어도 자석이 그대로
+            ed.save(os.path.join(d, "a.nfcp"))
+            self.assertEqual(Editor.open(os.path.join(d, "a.nfcp")).timeline, ed.timeline)
+        for _ in range(4):
+            ed.undo()
+        self.assertEqual([c.id for c in vclips(ed.timeline)], ids)
+
+    def test_volume_points(self):
+        import numpy as np
+        from nfcedit import prep
+        tl0 = editor(2).timeline
+        s0, s1 = aclips(tl0)
+        tl = ops.set_audio(tl0, s0.id, pts=[[48 * F, 6], [0, -60], [48 * F, 3]])
+        g = aclips(tl)[0].fx[0].p
+        self.assertEqual(g["pts"], [[0, -60.0], [48 * F, 3.0]])              # 시간 순서, 같은 자리는 하나
+        tl = ops.shift_audio(tl, [s0.id, s1.id], 2)                           # 함께: 무음은 무음 그대로
+        self.assertEqual(aclips(tl)[0].fx[0].p["pts"], [[0, -60.0], [48 * F, 5.0]])
+        self.assertEqual(aclips(tl)[1].fx[0].p["db"], 2)
+        cut = ops.split(tl, 24 * F)
+        self.assertEqual(aclips(cut)[0].fx[0].p, aclips(cut)[1].fx[0].p)      # 점은 소재 시간이라 잘라도 그대로
+        self.assertEqual(resolve.audio_layout(cut), resolve.audio_layout(tl))
+        tl = ops.set_audio(tl, s0.id, db=0)
+        self.assertEqual(aclips(tl)[0].fx, ())
+        c = prep.gain_curve([[0, -60], [100, 0], [200, 12]], np.array([-5, 0, 100, 200, 900]))
+        np.testing.assert_allclose(c, [0, 0, 1, 10 ** .6, 10 ** .6], atol=1e-5)
+
     def test_split_keeps_playlist(self):
         """나누기만 하면 재생 목록과 소리 배치가 그대로 (화면을 다시 불러오지 않아 깜박이지 않음)."""
         ed = editor(1)
@@ -1059,7 +1175,7 @@ class FuzzTest(unittest.TestCase):
                 t2 = t + rng.randint(1, 60) * F
                 try:
                     kind = rng.choice(["split", "split1", "del", "rip", "delc", "delcr", "ripc", "trim", "trimr",
-                                       "move", "push", "over", "silence", "seam", "dela", "undo", "redo"])
+                                       "move", "push", "over", "drag", "drag", "shift", "magnet", "vol", "silence", "seam", "dela", "undo", "redo"])
                     if kind == "undo":
                         ed.undo()
                     elif kind == "redo":
@@ -1085,6 +1201,24 @@ class FuzzTest(unittest.TestCase):
                     elif kind in ("push", "over") and ids:
                         ed.do("drop_clips", clip_ids=[rng.choice(ids)], dt=rng.randint(-200, 200) * F,
                               mode="push" if kind == "push" else "overwrite", linked=rng.random() < .8)
+                    elif kind in ("drag", "shift") and ids:
+                        kw = dict(clip_ids=rng.sample(ids, min(len(ids), rng.choice([1, 1, 2, 3]))), dt=rng.randint(-200, 200) * F,
+                                  linked=rng.random() < .7, shift=kind == "shift", pt=rng.choice([None, t]))
+                        if rng.random() < .2 and len(kw["clip_ids"]) == 1:
+                            kind0 = next(tr.kind for tr, c in tl.clips() if c.id == kw["clip_ids"][0])
+                            kw["to_track"] = {kw["clip_ids"][0]: rng.choice([tr.id for tr in tl.tracks if tr.kind == kind0])}
+                        want = ops.drag_preview(tl, **kw)["moves"]             # 미리 보인 자리 = 놓인 자리
+                        ed.do("drag_clips", **kw)
+                        self.assertEqual({c.id: c.start for _, c in ed.timeline.clips()},
+                                         {c.id: want.get(c.id, [c.start])[0] for _, c in tl.clips()})
+                        self.assertEqual({c.id: (c.dur, c.src_in, c.link) for _, c in ed.timeline.clips()},
+                                         {c.id: (c.dur, c.src_in, c.link) for _, c in tl.clips()})
+                    elif kind == "magnet":
+                        ed.do("set_track", track_id="v1", magnet=rng.random() < .5)
+                    elif kind == "vol":
+                        a = [c.id for tr, c in tl.clips() if tr.kind == "audio"]
+                        if a:
+                            ed.do("shift_audio", clip_ids=a[:2], d=rng.choice([-3, 2]))
                     elif kind == "silence":
                         ed.do("silence", t0=t, t1=t2)
                     elif kind == "seam":
@@ -1098,6 +1232,9 @@ class FuzzTest(unittest.TestCase):
                 except ops.EditError:
                     pass                                    # 할 수 없는 동작은 거절되고 상태는 그대로
                 self.assertEqual(ops.problems(ed.timeline, md), [])
+                mv = ed.timeline.track("v1")
+                if mv.magnet:
+                    self.assertEqual([c.start for c in mv.clips], [sum(x.dur for x in mv.clips[:i]) for i in range(len(mv.clips))])
                 resolve.video_segments(ed.timeline)
             while ed.redo():
                 pass

@@ -70,6 +70,7 @@ class Track:
     mute: bool = False
     lock: bool = False
     hide: bool = False
+    magnet: bool = False          # 자석: 켜면 이 트랙은 빈틈 없이 붙어 있고, 옮기면 순서만 바뀐다
 
     @classmethod
     def load(cls, d):

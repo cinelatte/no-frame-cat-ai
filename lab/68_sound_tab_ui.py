@@ -1,5 +1,5 @@
 """소리 탭 시험 (devserver2 8779, 파일 scene4·scene5, NFC_SEAM_AUTO=0 — 컷 체크리스트가 저절로 열리지 않게, 주소 ?dev&noparts):
-섞기 — 음량(무음·+6dB)·페이드 인이 실제 소리에 들어감 · 화면 — 노란 음량선 위로 끌기 → +dB · 두 번 누르면 0dB ·
+섞기 — 음량(무음·+6dB)·페이드 인이 실제 소리에 들어감 · 화면 — 노란 음량선 위로 끌기 → +dB · 두 번 누르면 점 · 오른쪽 클릭으로 0dB ·
 페이드 점 끌기 → 페이드 인과 꺾인 선 · 맞닿은 곳 오른쪽 클릭 → 겹쳐 잇기 0.5초 → 띠 → 끝 끌어 길이 → Delete로 풀기 ·
 '전환'의 '소리 겹쳐 잇기' 끌어다 놓기 · 왼쪽 아래 '소리' → 소리 작업 모드(소리 트랙 크게 · 오른쪽 음량·페이드 값)."""
 import os
@@ -63,16 +63,18 @@ with sync_playwright() as p:
     A = "__nfcState.v.tracks.find(t => t.kind === 'audio').clips"
     FX = f"(i => ({A})[i].fx.map(f => [f.kind, f.p]))"
     vol = page.locator(".clip.a .vol").first
-    vb = vol.bounding_box()
-    page.mouse.move(vb["x"] + vb["width"] / 2, vb["y"] + 4); page.mouse.down()
+    vb = vol.bounding_box(); vb["y"] = page.evaluate("(() => { const v = document.querySelector('.clip.a .vol'); return v.ownerSVGElement.getBoundingClientRect().y + v.points[0].y; })()")
+    page.mouse.move(vb["x"] + vb["width"] / 2, vb["y"]); page.mouse.down()
     page.mouse.move(vb["x"] + vb["width"] / 2, vb["y"] - 8, steps=5)
     st = page.locator("#status").inner_text()
     page.mouse.up(); page.wait_for_timeout(300)
     fx = page.evaluate(FX, 0)
     g = next((f[1]["db"] for f in fx if f[0] == "gain"), None)
-    check("음량선 위로 끌기 → +dB (끄는 동안 상태 줄에 값)", g is not None and g > 0 and "음량 +" in st, f"{g} / {st}")
-    page.locator(".clip.a .vol").first.dblclick(); page.wait_for_timeout(300)
-    check("두 번 누르면 0 dB", not any(f[0] == "gain" for f in page.evaluate(FX, 0)))
+    check("음량선 위로 끌기 → +dB (끄는 동안 상태 줄에 값)", g is not None and g > 0 and "+" in st and "dB" in st, f"{g} / {st}")
+    page.mouse.dblclick(vb["x"] + vb["width"] / 2, vb["y"] - 8); page.wait_for_timeout(400)
+    check("두 번 누르면 점", len(next((f[1].get("pts", []) for f in page.evaluate(FX, 0) if f[0] == "gain"), [])) == 1)
+    page.mouse.click(vb["x"] + vb["width"] / 2 - 40, vb["y"] - 8, button="right"); page.locator("#ctxmenu >> text=음량 0 dB로 되돌리기").click(); page.wait_for_timeout(400)
+    check("오른쪽 클릭 → 0 dB로 되돌리기", not any(f[0] == "gain" for f in page.evaluate(FX, 0)))
     dot = page.locator(".clip.a").first.locator(".fdot.l").bounding_box()
     page.mouse.move(dot["x"] + 4, dot["y"] + 4); page.mouse.down()
     page.mouse.move(dot["x"] + 60, dot["y"] + 4, steps=6); page.mouse.up(); page.wait_for_timeout(300)
@@ -113,7 +115,7 @@ with sync_playwright() as p:
     check("오른쪽: 음량·페이드 값 + 소리 손질", "음량 · 페이드" in ins and "앞 겹쳐 잇기" in ins and "0.5초" in ins and "소리 손질" in ins, ins.replace("\n", " ")[:160])
     page.screenshot(path=f"{OUT}/2_sound_mode.png")
     page.locator('#nav [data-mode="edit"]').click(); page.wait_for_timeout(200)
-    check("편집으로 돌아오면 원래 높이", page.evaluate("document.querySelector('.lane[data-kind=\"audio\"]').offsetHeight") < 60)
+    check("편집으로 돌아오면 원래 높이", page.evaluate("document.querySelector('.lane[data-kind=\"audio\"]').offsetHeight") == 60)
     page.keyboard.press("Control+z"); page.wait_for_timeout(300)
     check("되돌리기 (겹쳐 잇기 놓기 전으로)", page.evaluate(XF) is None)
     check("화면 오류 없음", not errors, "; ".join(errors)[:300])

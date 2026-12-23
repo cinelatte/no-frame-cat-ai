@@ -584,6 +584,224 @@ def fsnap_edge(track, t):
     return max(0, t)
 
 
+# ── 끌어 옮기기 (중간본 46) ───────────────────────────────
+# 화면의 미리보기와 실제로 놓는 일이 모두 _drag 하나를 쓴다 → 보이는 자리에 그대로 놓인다.
+#   클립 위에 놓기(커서가 다른 클립 위) : 순서 바꾸기 — 그 클립의 앞이나 뒤에 끼우고 원래 자리는 닫는다
+#                                        (이미지·배경 소리 트랙은 원래 자리를 닫지 않아 나머지가 제자리에 있다)
+#   그 밖                              : 놓은 자리 그대로. 뒤 클립과 겹치면 겹친 만큼만 뒤를 민다
+#   Shift                              : 고른 클립과 그 뒤 전체가 함께
+#   자석 트랙                          : 빈틈 없이 순서만 바뀐다 (pack)
+# 밀리는 영상의 소리는 어느 트랙에 있든 함께 밀린다. 소리만 따로 옮기다 다른 영상의 소리와 겹치면
+# 밀지 않고 빈 소리 트랙에 놓는다 (밀면 그 영상과 소리가 어긋나므로).
+
+def _synced(tl, ids=()):
+    """영상과 연결된 소리 클립 id들 (ids에 든 영상은 빼고 본다)."""
+    vids = {c.link for tr, c in tl.clips() if tr.kind == "video" and c.link and c.id not in ids}
+    return {c.id for tr, c in tl.clips() if tr.kind == "audio" and c.link in vids}
+
+
+def _audio_room(tl, t0, t1, first=(), skip=()):
+    """t0~t1이 빈 소리 트랙 id. 없으면 새로 만든다 → (타임라인, 트랙 id)"""
+    auds = [t for t in tl.tracks if t.kind == "audio" and not t.lock and not t.magnet]
+    for tr in sorted(auds, key=lambda t: t.id not in first):
+        if _free(tr, t0, t1, skip):
+            return tl, tr.id
+    tid = new_id("t")
+    return add_track(tl, "audio", track_id=tid), tid
+
+
+def _arrange(tl, starts, track_of=None, fixed=()):
+    """클립들의 새 시작 자리(starts)와 트랙(track_of)대로 놓고, 겹치는 곳을 푼다.
+    fixed: 움직이지 않을 것(사용자가 놓은 것). 나머지는 겹친 만큼 뒤로 밀리고, 연결된 짝도 같이 밀린다."""
+    track_of, fixed, f = dict(track_of or {}), set(fixed), tl.frame
+    home, by = {}, {}
+    for tr, c in tl.clips():
+        home[c.id], by[c.id] = track_of.get(c.id, tr.id), c
+    pos = {i: starts.get(i, c.start) for i, c in by.items()}
+    group = {}
+    for i, c in by.items():
+        if c.link:
+            group.setdefault(c.link, []).append(i)
+    order = {t.id: [i for i in by if home[i] == t.id] for t in tl.tracks}
+    sync = _synced(tl)
+    kind = {t.id: t.kind for t in tl.tracks}
+    spill = []
+
+    def push(i, d):
+        d = (d + f - 1) // f * f
+        for j in group.get(by[i].link, [i]) if by[i].link else [i]:
+            if j not in fixed:
+                pos[j] += d
+    for _ in range(8 * len(by) + 8):
+        moved = False
+        for t in sorted(tl.tracks, key=lambda t: t.kind == "audio"):         # 영상부터: 영상이 밀리면 소리는 따라간다
+            end, prev = 0, None
+            order[t.id].sort(key=lambda i: (pos[i], i not in fixed, by[i].start))
+            for i in order[t.id]:
+                if i in spill:
+                    continue
+                if pos[i] < end:
+                    if kind[t.id] == "audio" and (i in fixed or i in sync):
+                        spill.append(i if i in fixed or prev not in fixed else prev)
+                        moved = True
+                        break
+                    if i in fixed and prev in fixed:
+                        raise EditError("다른 클립과 겹칩니다")
+                    if i in fixed:                       # 놓은 것은 그대로, 앞에서 걸친 것이 그 뒤로
+                        push(prev, pos[i] + by[i].dur - pos[prev])
+                    else:
+                        push(i, end - pos[i])
+                    moved = True
+                end, prev = pos[i] + by[i].dur, i
+            if moved:
+                break
+        if not moved:
+            break
+    else:
+        raise EditError("다른 클립과 겹칩니다")
+    for tr, c in tl.clips():
+        if tr.lock and (pos[c.id] != c.start or home[c.id] != tr.id):
+            raise EditError("잠긴 트랙의 클립이 밀려야 해서 옮길 수 없습니다")
+    out = []
+    for t in tl.tracks:
+        cs = [replace(by[i], start=pos[i]) if pos[i] != by[i].start else by[i] for i in order[t.id] if i not in spill]
+        out.append(replace(t, clips=tuple(sorted(cs, key=lambda c: c.start))))
+    new = replace(tl, tracks=tuple(out))
+    for i in spill:                                   # 겹치는 소리: 빈 소리 트랙에
+        new, tid = _audio_room(new, pos[i], pos[i] + by[i].dur)
+        new = replace(new, tracks=tuple(replace(t, clips=tuple(sorted(t.clips + (replace(by[i], start=pos[i]),), key=lambda c: c.start)))
+                                        if t.id == tid else t for t in new.tracks))
+    return _no_overlap(_set_tracks(new, new.tracks))
+
+
+def pack(tl):
+    """자석 트랙들의 빈틈을 없앤다. 연결된 소리는 함께 움직이고, 연결되지 않은 다른 트랙(배경 소리 등)은 그대로."""
+    for tid in [t.id for t in tl.tracks if t.magnet and not t.lock]:
+        tr = tl.track(tid)
+        if tr.kind == "audio" and any(c.id in _synced(tl) for c in tr.clips):
+            continue                                    # 영상과 짝인 소리가 섞인 소리 트랙은 붙이면 화면과 어긋난다
+        at, starts, link = 0, {}, {}
+        for c in tr.clips:
+            if c.start != at:
+                starts[c.id] = at
+                if c.link:
+                    link[c.link] = at - c.start
+            at += c.dur
+        if not starts:
+            continue
+        for t, c in tl.clips():
+            if t.id != tid and c.link in link:
+                starts[c.id] = max(0, c.start + link[c.link])
+        tl = _arrange(tl, starts, fixed={c.id for c in tr.clips} | set(starts))
+    return tl
+
+
+def _ripple_move(tl, ids, dt):
+    """Shift 끌기: 고른 클립이 있는 트랙마다 그 클립부터 뒤 전체를 함께. 앞으로 당길 때는 앞 클립에 닿을 때까지만."""
+    first = {}
+    for tr, c in tl.clips():
+        if c.id in ids:
+            first[tr.id] = min(first.get(tr.id, INF), c.start)
+    go = _links(tl, [c.id for tr, c in tl.clips() if tr.id in first and c.start >= first[tr.id]])
+    for tr in tl.tracks:
+        prev = 0
+        for c in tr.clips:
+            if c.id in go:
+                if tr.lock:
+                    raise EditError("잠긴 트랙의 클립이 함께 움직여야 해서 옮길 수 없습니다")
+                if prev is not None:
+                    dt = max(dt, prev - c.start)
+                prev = None                              # 바로 뒤의 함께 가는 것들은 간격이 그대로
+            else:
+                prev = c.end
+    if not dt:
+        return tl
+    return _arrange(tl, {c.id: c.start + dt for _, c in tl.clips() if c.id in go}, fixed=go)
+
+
+def _drag(tl, clip_ids, dt, to_track=None, linked=True, pt=None, shift=False, over=False):
+    """→ (새 타임라인, 어떻게 놓였는지: "free" 그 자리 | "order" 순서 바꾸기 | "ripple" 뒤까지 함께 | "over" 덮어쓰기 | "room" 다른 소리 트랙)"""
+    _need(tl, clip_ids)
+    mine = _links(tl, clip_ids) if linked else set(clip_ids)
+    dt = max(int(dt), -min((c.start for _, c in tl.clips() if c.id in mine), default=0))
+    if over:
+        return drop_clips(tl, clip_ids, dt, to_track, linked, "overwrite"), "over"
+    ids, items = _moving(tl, clip_ids, dt, to_track, linked)
+    if shift and not to_track and not any(tl.track(s).magnet for _, s, _ in items):
+        return _ripple_move(tl, ids, dt), "ripple"
+    g0, g1 = min(c.start for _, _, c in items), max(c.end for _, _, c in items)
+    dst, src, lead = next((x for x in items if tl.track(x[0]).kind == "video"), items[0])
+    prim = tl.track(dst)
+    rest = [c for c in prim.clips if c.id not in ids]
+    pt = (g0 + g1) // 2 + dt if pt is None else int(pt)
+    track_of = {c.id: d for d, s, c in items if d != s}
+    sync = _synced(tl, ids)
+    hit = next((c for c in rest if c.start <= pt < c.end), None)
+    if hit is None and prim.magnet and rest:
+        hit = rest[-1] if pt >= rest[-1].end or pt >= sum(c.dur for c in rest) else next(c for c in rest if c.end > pt)
+    lone = prim.kind == "audio" and any(c.id in sync for c in rest)
+    if hit is not None and not lone and not prim.magnet and dst != next((t.id for t in tl.tracks if t.kind == "video"), None):
+        # 이미지·배경 소리 트랙: 아래 영상에 맞춰 둔 것들이라 원래 자리를 닫지 않는다. 그 클립의 앞이나 뒤에 놓고 겹친 만큼만 민다
+        at = hit.start if pt - hit.start < hit.end - pt else hit.end
+        return _arrange(tl, {c.id: max(0, at + c.start - g0) for _, _, c in items}, track_of, fixed=ids), "order"
+    if hit is not None and not lone:
+        gone = [c for d, s, c in items if s == dst]
+
+        def closed(t):                                   # 원래 자리를 닫은 뒤의 시간으로
+            return t - sum(min(max(t - r.start, 0), r.dur) for r in gone)
+
+        def own(t):                                      # 고른 것들 사이에 끼어 있던 다른 클립만큼은 좁힌다
+            return t - sum(min(max(t - o.start, 0), o.dur) for o in rest)
+        edge = closed(hit.start if pt - hit.start < hit.end - pt else hit.end)
+        starts, link, span = {}, {}, own(g1) - own(g0)
+        for c in rest:
+            s = closed(c.start)
+            starts[c.id] = s + (span if s >= edge else 0)
+            if c.link:
+                link[c.link] = starts[c.id] - c.start
+        for t, c in tl.clips():
+            if c.id in ids or t.id == dst:
+                continue
+            if c.link in link:
+                starts[c.id] = max(0, c.start + link[c.link])
+        for _, _, c in items:
+            starts[c.id] = max(0, edge + own(c.start) - own(g0))
+        return _arrange(tl, starts, track_of, fixed=ids | {c.id for c in rest}), "order"
+    # 놓은 자리 그대로: 앞 클립과 겹치면 그 끝에 붙인다
+    if lone:
+        a, b = lead.start + dt, lead.end + dt
+        if len(items) == 1 and not _free(prim, a, b, ids):
+            tl, tid = _audio_room(tl, a, b, first=(dst,), skip=ids)
+            return _arrange(tl, {lead.id: a}, {lead.id: tid}, fixed=ids), "room"
+    else:
+        again = True
+        while again:
+            again = False
+            for d, _, c in items:
+                if tl.track(d).kind == "audio" and prim.kind != "audio":
+                    continue
+                for o in tl.track(d).clips:
+                    if o.id not in ids and o.start < c.start + dt < o.end:
+                        dt, again = o.end - c.start, True
+    return _arrange(tl, {c.id: c.start + dt for _, _, c in items}, track_of, fixed=ids), "free"
+
+
+def drag_clips(tl, clip_ids, dt, to_track=None, linked=True, pt=None, shift=False, over=False):
+    """끌어 옮긴 클립을 놓는다 (규칙은 위 설명). pt: 커서가 있는 시간."""
+    return _drag(tl, clip_ids, dt, to_track, linked, pt, shift, over)[0]
+
+
+def drag_preview(tl, **kw):
+    """놓으면 어떻게 될지: {"how", "moves": {클립: [시작, 트랙]}, "lost": 풀리는 이음매 수, "room": 새로 생기는 트랙 수}. 아무것도 바꾸지 않는다."""
+    new, how = _drag(tl, **kw)
+    new = pack(new)
+    old = {c.id: (c.start, tr.id) for tr, c in tl.clips()}
+    keep = {s.id for s in new.seams}
+    return {"how": how, "room": len(new.tracks) - len(tl.tracks), "end": new.end,
+            "moves": {c.id: [c.start, tr.id] for tr, c in new.clips() if old.get(c.id) != (c.start, tr.id)},
+            "lost": sum(1 for s in tl.seams if s.id not in keep and s.kind != "xfade")}
+
+
 # ── 클립 속성 ─────────────────────────────────────────────
 
 def _map_clip(tl, clip_id, fn):
@@ -895,20 +1113,30 @@ def _split_fades(c, t):
     return left, right
 
 
-def set_audio(tl, clip_id, db=None, fin=None, fout=None):
-    """소리 클립의 음량(dB, 무음~+12)과 페이드 인·아웃 길이(틱). None 은 그대로. 0 dB·페이드 0 이면 효과를 뗀다."""
+def _points(pts):
+    """음량 점들을 정리: 소재 시간 순서로, 같은 시간은 하나만."""
+    out = {}
+    for t, d in pts or ():
+        out[int(t)] = round(max(GAIN_MIN, min(GAIN_MAX, float(d))), 2)
+    return [[t, out[t]] for t in sorted(out)]
+
+
+def set_audio(tl, clip_id, db=None, fin=None, fout=None, pts=None):
+    """소리 클립의 음량(dB, 무음~+12)과 페이드 인·아웃 길이(틱). None 은 그대로. 0 dB·페이드 0 이면 효과를 뗀다.
+    pts: 음량 점들 [[소재 시간, dB], …] — 점 사이는 선으로 잇는다. 점이 있으면 db 대신 점을 따른다. 빈 목록이면 점을 모두 지운다."""
     tr, c = tl.find(clip_id)
     if not tr or tr.kind != "audio" or c.kind != "media":
         raise EditError("소리 클립이 아닙니다")
     if tr.lock:
         raise EditError("잠긴 트랙입니다")
     fx = list(c.fx)
-    if db is not None:
-        db = max(GAIN_MIN, min(GAIN_MAX, float(db)))
+    if db is not None or pts is not None:
         old = next((x for x in fx if x.kind == "gain"), None)
+        db = max(GAIN_MIN, min(GAIN_MAX, float(db if db is not None else old.p.get("db", 0.0) if old else 0.0)))
+        new = _points(pts)                            # db만 주면 점은 지워지고 한 값으로
         fx = [x for x in fx if x.kind != "gain"]
-        if abs(db) > 0.05:
-            fx.append(Fx("gain", old.id if old else new_id("f"), p={"db": round(db, 2)}))
+        if new or abs(db) > 0.05:
+            fx.append(Fx("gain", old.id if old else new_id("f"), p={"db": round(db, 2), **({"pts": new} if new else {})}))
     if fin is not None or fout is not None:
         old = next((x for x in fx if x.kind == "fade"), None)
         a = int(fin if fin is not None else (old.p.get("fin", 0) if old else 0))
@@ -923,6 +1151,18 @@ def set_audio(tl, clip_id, db=None, fin=None, fout=None):
         if a or b:
             fx.append(Fx("fade", old.id if old else new_id("f"), p={"fin": a, "fout": b}))
     return _map_clip(tl, clip_id, lambda x: replace(x, fx=tuple(fx)))
+
+
+def shift_audio(tl, clip_ids, d):
+    """고른 소리 클립들의 음량을 함께 d(dB)만큼 올리거나 내린다 (점이 있으면 점들도 함께, 서로의 차이는 그대로)."""
+    _need(tl, clip_ids)
+    for tr, c in list(tl.clips()):
+        if c.id not in set(clip_ids) or tr.kind != "audio" or c.kind != "media":
+            continue
+        p = next((x.p for x in c.fx if x.kind == "gain"), {})
+        up = lambda v: v if v <= GAIN_MIN else v + float(d)                       # noqa: E731  (무음은 무음 그대로)
+        tl = set_audio(tl, c.id, db=up(p.get("db", 0.0)), pts=[[t, up(v)] for t, v in p["pts"]] if p.get("pts") else None)
+    return tl
 
 
 XFADE_LENS = (7_056_000, 70_560_000, 352_800_000, 705_600_000)   # 0.01 · 0.1 · 0.5 · 1초 (NO BGM CAT과 같음)
@@ -1088,21 +1328,21 @@ OPS = {
     "place": place, "append_media": append_media, "insert": insert,
     "split": split, "delete_range": delete_range, "delete_clips": delete_clips,
     "ripple_delete_clips": ripple_delete_clips,
-    "trim": trim, "move": move, "drop_clips": drop_clips,
+    "trim": trim, "move": move, "drop_clips": drop_clips, "drag_clips": drag_clips,
     "set_clip": set_clip, "set_fx": set_fx, "set_user_match": set_user_match, "set_outfit": set_outfit, "del_fx": del_fx, "unlink": unlink, "silence": silence,
     "set_seam": set_seam, "set_markers": set_markers,
     "set_transition": set_transition, "remove_seam": remove_seam,
     "move_track": move_track, "set_xform": set_xform,
     "set_nfc_seam": set_nfc_seam, "clear_nfc_seam": clear_nfc_seam, "unsilence": unsilence,
     "fill_range": fill_range, "unfill_range": unfill_range, "set_nobgm": set_nobgm,
-    "set_audio": set_audio, "set_xfade": set_xfade,
+    "set_audio": set_audio, "shift_audio": shift_audio, "set_xfade": set_xfade,
 }
 
 # 되돌리기 목록에 보일 이름
 LABELS = {
     "add_track": "트랙 추가", "set_track": "트랙 설정", "remove_track": "트랙 지우기", "place": "놓기", "append_media": "영상 추가",
     "insert": "끼워 넣기", "split": "자르기", "delete_range": "구간 지우기", "delete_clips": "지우기", "ripple_delete_clips": "지우고 당겨 붙이기",
-    "trim": "다듬기", "move": "옮기기", "drop_clips": "옮기기", "set_clip": "클립 설정", "set_fx": "효과", "set_user_match": "색감만 맞추기", "set_outfit": "옷 색만 맞추기", "del_fx": "효과 지우기",
+    "trim": "다듬기", "move": "옮기기", "drop_clips": "옮기기", "drag_clips": "옮기기", "shift_audio": "음량", "set_clip": "클립 설정", "set_fx": "효과", "set_user_match": "색감만 맞추기", "set_outfit": "옷 색만 맞추기", "del_fx": "효과 지우기",
     "unlink": "연결 풀기", "silence": "무음으로", "set_seam": "컷 연결 처리", "set_markers": "표시",
     "set_transition": "전환", "remove_seam": "전환 지우기",
     "move_track": "트랙 순서 바꾸기", "set_xform": "이미지 크기·위치",

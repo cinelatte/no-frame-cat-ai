@@ -500,6 +500,14 @@ def _mute_filters(seg, src_from, src_len):
     return out
 
 
+def gain_curve(pts, t):
+    """음량 점들 → 소재 시간 t마다의 배수. 화면의 선(음량선 높이)이 곧은 그대로 들리게 높이에서 잇는다 (app.js dbToP와 같은 식)."""
+    import numpy as np
+    top = 10 ** (12 / 20)
+    p = [0.0 if d <= -60 else (10 ** (d / 20) / top) ** .5 for _, d in pts]
+    return (np.interp(t, [a for a, _ in pts], p) ** 2 * top).astype(np.float32)
+
+
 def mix_chunk(root, segs, t0, length, media_by_id, key, srcfn=None):
     """조각 하나를 섞어 WAV로. 소리마다 ffmpeg로 풀고(빠르기·무음·서서히 키우기/줄이기까지),
     조각 안 자리에는 표본 단위로 직접 놓는다 → 길이가 언제나 정확하고 소리가 앞당겨지지 않는다."""
@@ -543,7 +551,10 @@ def mix_chunk(root, segs, t0, length, media_by_id, key, srcfn=None):
                 if pf.get("fout") and s.cend - pf["fout"] < b:
                     x1 = (s.cend - a) / TPS
                     f.append(f"volume=volume='min(1,max(0,({x1:.6f}-t)/{pf['fout'] / TPS:.6f}))':eval=frame")
-        gain_db = next((json.loads(vv).get("db", 0.0) for kk, vv in s.fx if kk == "gain"), 0.0)
+        gp = next((json.loads(vv) for kk, vv in s.fx if kk == "gain"), {})
+        pts, gain_db = gp.get("pts"), gp.get("db", 0.0)
+        if pts:                                                # 음량 점: 아래에서 표본마다 직접 곱한다
+            gain_db = 0.0
         if gain_db <= -60:
             f.append("volume=0")
         elif gain_db:
@@ -559,6 +570,9 @@ def mix_chunk(root, segs, t0, length, media_by_id, key, srcfn=None):
         want = min(n_out - off, int(round((b - a) / TPS * MIX_SR)))
         if want > 0:
             x = x[:want]
+            if pts:
+                x = x * gain_curve(pts, src + np.arange(len(x)) * (TPS / MIX_SR * k))[:, None]
+                gain_db = max(d for _, d in pts)
             if gain_db > 0:                                      # 키운 소리가 찢어지지 않게 0.9 위는 부드럽게 눌러 준다
                 ax = np.abs(x)
                 over = ax > 0.9

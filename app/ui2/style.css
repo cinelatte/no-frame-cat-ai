@@ -613,8 +613,6 @@ input[type=checkbox] { accent-color: var(--accent); }
 .clip .sbadge.done { background: var(--accent, #e5484d); color: #fff; }
 .clip .sbadge.busy, .clip .sbadge.wait { background: rgba(229,72,77,.35); }
 .clip .sbadge.error, .clip .sbadge.need { background: #b3261e; }
-.clip.a { cursor: default; } .clip.a .cn { cursor: grab; }
-.clip.a canvas.wave { cursor: text; }
 #range.one { border-top: 1px solid var(--sel); border-bottom: 1px solid var(--sel); }
 #sndBox h4 .dim { font-weight: 400; margin-left: 4px; }
 #sndBox .ck { display: flex; align-items: center; gap: 6px; font-size: 12px; margin: 3px 0; }
@@ -678,13 +676,32 @@ input[type=checkbox] { accent-color: var(--accent); }
 #bigSnd .bsHelp { font-size: 11px; }
 
 /* 소리 탭: 음량선 · 페이드 점 · 겹쳐 잇기 · 소리 작업 모드 (25) */
-.clip .vol { position: absolute; height: 9px; z-index: 3; cursor: ns-resize; }
-.clip .vol::after { content: ""; position: absolute; left: 0; right: 0; top: 4px; height: 1px; background: rgba(255,214,102,.55); }
-.clip .vol.on::after, .clip .vol:hover::after { height: 2px; top: 3.5px; background: #ffd666; }
-.clip .fdot { position: absolute; width: 8px; height: 8px; border-radius: 50%; z-index: 4; cursor: ew-resize; background: rgba(255,214,102,.35); border: 1px solid rgba(255,214,102,.8); box-sizing: border-box; }
+.clip .env { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 3; overflow: hidden; }
+.clip .env polyline { fill: none; stroke-linejoin: round; }
+.clip .env .ln0 { stroke: rgba(10,12,16,.75); stroke-width: 4; }
+.clip .env .ln { stroke: #ffd666; stroke-width: 2; }
+.clip .env .vol { stroke: transparent; stroke-width: 13; pointer-events: stroke; cursor: ns-resize; }
+.clip .env:hover .ln { stroke: #ffe9a8; stroke-width: 3; }
+.clip .fdot { position: absolute; width: 9px; height: 9px; border-radius: 50%; z-index: 4; cursor: ew-resize; background: rgba(60,50,20,.9); border: 1.5px solid #ffd666; box-sizing: border-box; }
 .clip .fdot.on, .clip .fdot:hover { background: #ffd666; }
-.clip .env { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 2; overflow: visible; }
-.clip .env polyline { fill: none; stroke: #ffd666; stroke-width: 1.5; }
+.clip .vpt { position: absolute; width: 11px; height: 11px; border-radius: 50%; z-index: 5; cursor: move; background: #fff; border: 2px solid #d99a12; box-sizing: border-box; }
+.clip .vpt:hover { transform: scale(1.25); }
+#volTip, #dragTip { position: fixed; z-index: 90; pointer-events: none; padding: 3px 9px; border-radius: 6px; font-size: 12.5px; font-weight: 600; white-space: nowrap;
+  background: #17181b; color: #ffd666; border: 1px solid #5a5c62; box-shadow: 0 4px 14px rgba(0,0,0,.45); font-variant-numeric: tabular-nums; }
+#dragTip { color: #fff; } #dragTip span { color: #b8bac0; font-weight: 400; margin-left: 4px; } #dragTip.bad b { color: #ff8f8f; }
+#dragTip em { display: block; font-style: normal; color: #ffb35c; }
+.landbox { position: absolute; top: 2px; bottom: 2px; box-sizing: border-box; border: 2px solid #ffd666; background: rgba(255,214,102,.18); border-radius: 4px; pointer-events: none; z-index: 2; }
+.landbox.over { border-color: #ff8f5c; background: rgba(255,143,92,.2); }
+body.moving .clip:not(.ghost) { transition: transform .12s ease-out; }
+body.moving .clip.ghost { opacity: .6; z-index: 6; }
+body.moving .nfcb, body.moving .trband { opacity: 0; }
+body.moving, body.moving * { cursor: grabbing !important; }
+.thead { position: relative; flex-wrap: wrap; align-content: center; row-gap: 0; }
+.thead .tn { flex: 1 0 100%; }
+.thead button.mag { filter: grayscale(1); opacity: .5; } .thead button.mag.on { filter: none; opacity: 1; background: rgba(229,72,77,.22); }
+.thead button.mag:disabled { opacity: .18; cursor: default; }
+.thead .hz { position: absolute; left: 0; right: 0; top: -3px; height: 7px; cursor: ns-resize; z-index: 2; }
+.thead .hz:hover { background: rgba(255,214,102,.5); }
 .trband.xf { background: rgba(93,202,165,.22); border-color: rgba(93,202,165,.75); }
 .trband.xf .cut { background: rgba(93,202,165,.9); }
 .tritem.snd .tv.sndx { position: relative; background: #1f2a26; }

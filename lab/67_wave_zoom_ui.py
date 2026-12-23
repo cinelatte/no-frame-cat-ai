@@ -59,7 +59,7 @@ with sync_playwright() as p:
     page.locator("#sndBox [data-sndf='mute']").click()
     page.wait_for_function(f"({AUD}.fx || []).some(f => f.kind === 'mute')", timeout=5000); page.wait_for_timeout(600)
     mid = page.evaluate(PIX, ["sndWave", 0.5, 0.5])
-    top = page.evaluate(PIX, ["sndWave", 0.5, 0.25])
+    top = page.evaluate(PIX, ["sndWave", 0.46, 0.25])          # 0.5는 재생 위치 선
     check("무음: 가운데 납작한 선 (밝음)", mid[0] > 150 and mid[1] > 150, str(mid))
     out = page.evaluate(PIX, ["sndWave", 0.2, 0.5])
     check("무음 구간 파형은 흐림 (밖보다 어두움)", sum(top[:3]) < sum(out[:3]) or top[3] < 200, f"in {top} out {out}")

@@ -31,7 +31,7 @@ class Editor:
 
     def do(self, op, label=None, merge=None, **kw):
         """이름으로 편집 동작을 실행하고 기록한다. 실패하면 아무것도 바뀌지 않는다."""
-        tl = ops.OPS[op](self.timeline, **kw)
+        tl = ops.pack(ops.OPS[op](self.timeline, **kw))          # 자석 트랙은 편집할 때마다 빈틈을 닫는다
         if tl == self.timeline:                 # 아무것도 바뀌지 않았으면 되돌리기 목록에 남기지 않는다
             return self.history.rev
         if self.strict:
@@ -43,6 +43,7 @@ class Editor:
         tl = self.timeline
         for op, kw in steps:
             tl = ops.OPS[op](tl, **kw)
+        tl = ops.pack(tl)
         if tl == self.timeline:
             return self.history.rev
         if self.strict:
@@ -51,12 +52,14 @@ class Editor:
 
     def set_project(self, label, **fields):
         """소재 목록·진단 상태처럼 타임라인 밖의 것을 바꾼다 (이것도 되돌릴 수 있다)."""
+        if fields.get("timeline") is not None:
+            fields["timeline"] = ops.pack(fields["timeline"])
         return self.history.commit(replace(self.project, **fields), label)
 
     def add_media(self, media, to_timeline=True):
         p = replace(self.project, media=self.project.media + (media,))
         if to_timeline:
-            p = replace(p, timeline=ops.append_media(p.timeline, media))
+            p = replace(p, timeline=ops.pack(ops.append_media(p.timeline, media)))
         return self.history.commit(p, "영상 추가")
 
     def undo(self):

@@ -24,7 +24,7 @@ const S = {
   poolSel: null, waves: {}, jobsBusy: false, cat: null, focus: "timeline", selSeam: null, trDrag: null, ptab: "media", nfcSel: null, nfcD: null, colorRef: null,
   vz: { p: "fit", px: 0, py: 0 }, compPending: [], stage: null, stageFrame: "", stageFrameT: null, imgs: {}, dropView: false, mediaDrag: null, hdrag: null,
 };
-const LANE_H = { video: 64, audio: 46, text: 34 };
+const LANE_H = { video: 64, audio: 60, text: 40 };
 const SNAP_PX = 8;
 
 const TPS = () => S.v.tps;
@@ -57,7 +57,7 @@ function hasClips() { return S.v && S.v.tracks.some(t => t.clips.length); }
 function apply(r, opts = {}) {
   if (!r) return r;
   if (!r.ok) { toast(r.error || "할 수 없는 동작입니다", { err: true }); return r; }
-  if (r.settings) S.settings = r.settings;
+  if (r.settings) { S.settings = r.settings; laneHeights(); }
   if (r.keys) S.keys = r.keys;
   if (r.recover) S.recover = r.recover;
   if (r.engine) S.engine = r.engine;
@@ -160,6 +160,12 @@ function alignLanes() {
 }
 new ResizeObserver(() => alignLanes()).observe($("scroller"));
 
+// 자석: 켜면 그 트랙은 늘 빈틈 없이 붙어 있고, 클립을 끌면 순서만 바뀐다
+function magnetBtn(tr) {
+  const own = tr.kind === "audio" && tr.clips.some(c => c.link && S.v.tracks.some(t => t.kind === "video" && t.clips.some(x => x.link === c.link)));
+  const tip = own ? "이 트랙의 소리는 영상과 짝이라 영상 트랙의 자석을 따라갑니다" : tr.magnet ? "자석 켜짐 — 빈틈 없이 붙고, 끌면 순서만 바뀝니다 (누르면 끔)" : "자석 — 켜면 빈틈을 없애고, 끌면 순서만 바뀝니다";
+  return `<button data-tact="magnet" class="mag${tr.magnet && !own ? " on" : ""}"${own ? " disabled" : ""} title="${tip}">🧲</button>`;
+}
 function renderTimeline() {
   if (!S.v) return;
   const order = trackOrder(), sc = $("scroller");
@@ -174,8 +180,9 @@ function renderTimeline() {
     return `<div class="thead${pin ? " pin" : ""}" style="height:${LANE_H[tr.kind]}px" data-tid="${tr.id}" title="${pin ? "기본 영상·소리 트랙 (맨 아래에 붙어 있습니다)" : "끌어서 위아래 순서 바꾸기 (위 트랙이 화면에서 앞에 보입니다)"}">
       <span class="tn" title="${esc(tr.name)}">${esc(tr.name)}</span>
       <button data-tact="${tr.kind === "audio" ? "mute" : "hide"}" class="${eyeOn ? "on" : ""}" title="${tr.kind === "audio" ? "소리 끄기" : "화면에서 숨기기"}">${eye}</button>
+      ${magnetBtn(tr)}
       <button data-tact="lock" class="${tr.lock ? "on" : ""}" title="잠그기 (잠근 트랙은 편집해도 바뀌지 않습니다)">${tr.lock ? "🔒" : "🔓"}</button>
-      <button data-tact="remove" class="del" title="트랙 지우기">✕</button></div>`;
+      <button data-tact="remove" class="del" title="트랙 지우기">✕</button>${tr.kind === "audio" ? '<i class="hz" title="위아래로 끌어 소리 트랙 높이 바꾸기"></i>' : ""}</div>`;
   }).join("");
   // 트랙
   const sel = S.sel, part = partners(sel);
@@ -828,9 +835,12 @@ $("headList").addEventListener("pointerup", () => {
 
 function decodeWave(b64) { const s = atob(b64), a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return a; }
 function drawWaves() {
+  for (const cv of document.querySelectorAll("canvas.wave")) drawWave(cv);
+}
+function drawWave(cv) {
   const color = getComputedStyle(document.documentElement).getPropertyValue("--wave").trim() || "#4b8f70";
-  for (const cv of document.querySelectorAll("canvas.wave")) {
-    const w = S.waves[cv.dataset.media]; if (!w) continue;
+  {
+    const w = S.waves[cv.dataset.media]; if (!w) return;
     const width = Math.min(8000, Math.max(1, Math.round(cv.parentElement.clientWidth))), height = Math.max(1, cv.parentElement.clientHeight - 16);
     cv.width = width; cv.height = height;
     const g = cv.getContext("2d"); g.fillStyle = color;
@@ -946,7 +956,7 @@ function renderInspector0() {
       <button data-cmd="silence"><kbd>Shift+S</kbd>${rangeMuted(S.range.t0, S.range.t1) ? "무음 풀기" : "소리만 무음으로"}</button>
       <button data-act="fillRange">${rangeMuted(S.range.t0, S.range.t1, null, "fill") ? "배경 소리 채우기 풀기" : "소리를 비슷한 배경 소리로 채우기"}</button>
       <button data-cmd="clear_marks"><kbd>Esc</kbd>구간 풀기</button></div>
-      <div class="note">구간은 모든 트랙에 걸칩니다. 잠근 트랙은 바뀌지 않습니다. 소리 트랙 하나만 고르려면 그 클립의 파형 위를 끄세요.</div>`;
+      <div class="note">구간은 모든 트랙에 걸칩니다. 잠근 트랙은 바뀌지 않습니다. 소리 트랙 하나만 고르려면 그 소리 클립을 고른 뒤 눈금자를 Shift+끌기 하세요.</div>`;
     return;
   }
   if (S.mode === "sound") {
@@ -1298,7 +1308,7 @@ function renderStatus() {
   const v = S.v;
   $("status").textContent = `${base()}fps · ${v.size.join("×")} · 클립 ${allClips().length}개 · 길이 ${tc(v.end)}`;
   $("hint").textContent = hasClips()
-    ? "빈 곳을 끌면 여러 클립 고르기 · 가장자리를 끌면 길이 조절(Ctrl: 뒤를 밀고 당김, Alt: 영상과 소리 따로) · 구간: I/O 또는 Shift+눈금자"
+    ? "클립을 끌면 옮기기(Shift: 뒤까지 함께, Alt: 영상과 소리 따로) · 가장자리를 끌면 길이 조절(Ctrl: 뒤를 밀고 당김) · 빈 곳을 끌면 여러 개 고르기 · 구간: Shift+눈금자"
     : "";
 }
 
@@ -1505,7 +1515,7 @@ const MENUS = {
   view: [["비교 화면", "", () => $("bCompare").click(), null, () => !!S.settings.compare],
     ["속성 패널 보기", "", () => { S.sel.clear(); S.selSeam = null; renderTimeline(); renderInspector(); }], null,
     ["타임라인 넓게", "Ctrl+=", () => CMD.zoom_in()], ["타임라인 좁게", "Ctrl+-", () => CMD.zoom_out()], ["전체 보기", "Shift+Z", () => CMD.zoom_fit(), hasClips], null,
-    ["자석", "", () => $("bSnap").click(), null, () => !!S.snap]],
+    ["가장자리에 붙기", "", () => $("bSnap").click(), null, () => !!S.snap]],
   seam: [["컷 체크리스트 열기", "", () => openChecklist(), () => S.v && S.v.seam_total]],
   help: [["단축키 보기", "", () => { S.sel.clear(); S.selSeam = null; renderTimeline(); renderInspector(); }], ["기록 폴더 열기", "", () => api.reveal_log()], null,
     ["NO FRAME CAT 정보", "", () => toast("NO FRAME CAT — AI 영화 편집 (편집 미리보기 중간본)")]],
@@ -1730,21 +1740,19 @@ $("scroller").addEventListener("pointerdown", e => {
   if (nb) { if (nb.dataset.pend) openChecklist({ focus: [nb.dataset.nl, nb.dataset.nr] }); else openNfc(nb.dataset.nl, nb.dataset.nr); return; }
   if (S.selSeam) { S.selSeam = null; }
   if (S.nfcSel) { S.nfcSel = null; S.nfcD = null; }
-  const vh = e.target.closest(".clip .vol, .clip .fdot");
+  const vh = e.target.closest(".clip .vol, .clip .fdot, .clip .vpt");
   if (vh) {
     const ce = vh.closest(".clip"), [tr, c] = findClip(ce.dataset.cid);
     if (tr.lock) { toast("잠긴 트랙입니다. 트랙 머리의 자물쇠를 눌러 풀어 주세요"); return; }
-    const isVol = vh.classList.contains("vol"), now = Date.now();
-    if (isVol && S.lastVol && S.lastVol.id === c.id && now - S.lastVol.t < 400) {      // 두 번 누르면 0 dB
-      S.lastVol = null;
-      if (gainOf(c)) doOp("set_audio", { clip_id: c.id, db: 0 }).then(() => status("음량을 0 dB로 되돌렸습니다"));
-      return;
+    const kind = vh.classList.contains("vpt") ? "vpt" : vh.classList.contains("vol") ? "vol" : "fade", now = Date.now();
+    if (kind === "vol" && S.lastVol && S.lastVol.id === c.id && now - S.lastVol.t < 400 && Math.abs(e.clientX - S.lastVol.x) < 6) {
+      S.lastVol = null; addVolPoint(c, e.clientX); return;                              // 두 번 누르면 점
     }
-    if (isVol) S.lastVol = { id: c.id, t: now };
+    S.lastVol = kind === "vol" ? { id: c.id, t: now, x: e.clientX } : null;
     $("scroller").setPointerCapture(e.pointerId);
-    if (!S.sel.has(c.id)) { S.sel = new Set([c.id]); S.range = null; }
-    S.drag = { type: vh.classList.contains("vol") ? "vol" : "fade", side: vh.classList.contains("l") ? "l" : "r", c, ce, x0: e.clientX, y0: e.clientY, moved: false };
-    ce.classList.add("sel");
+    if (!partners(S.sel).has(c.id)) { S.sel = new Set([c.id]); S.range = null; }
+    S.drag = { type: kind, side: vh.classList.contains("l") ? "l" : "r", i: +vh.dataset.i, c, ce, x0: e.clientX, y0: e.clientY, moved: false, ...volGrab(kind, c, ce, e, +vh.dataset.i) };
+    for (const x of document.querySelectorAll(".clip")) x.classList.toggle("sel", S.sel.has(x.dataset.cid));
     return;
   }
   const clipEl = e.target.closest(".clip");
@@ -1758,18 +1766,13 @@ $("scroller").addEventListener("pointerdown", e => {
       if (!S.sel.has(id)) { S.sel = new Set([id]); renderTimeline(); renderInspector(); }
       return;
     }
-    if (tr.kind === "audio" && !e.shiftKey && !e.ctrlKey && e.clientY - clipEl.getBoundingClientRect().top > 17) {
-      // 파형 위를 끌면 이 소리 트랙만의 구간 (이름 줄을 끌면 옮기기)
-      const t0 = snapTo(tAt(e.clientX), snapTargets(new Set()), e.altKey);
-      S.range = null;
-      S.drag = { type: "range", x0: e.clientX, t0, moved: false, tid: tr.id, clip: id };
-      return;
-    }
-    if (e.shiftKey || e.ctrlKey) { S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id); }
-    else if (!S.sel.has(id)) S.sel = new Set([id]);
+    // 어디를 잡아도 옮기기. Shift·Ctrl은 누르기만 하면 여러 개 고르기, 끌면 '뒤까지 함께'·'덮어쓰기'
+    const multi = e.shiftKey || e.ctrlKey;
+    if (!multi && !S.sel.has(id)) S.sel = new Set([id]);
     S.range = null;
-    renderTimeline(); renderInspector();
-    S.drag = { type: "move", x0: e.clientX, y0: e.clientY, alt: e.altKey, moved: false, dt: 0, fromTrack: tr.id };
+    if (!multi) { renderTimeline(); renderInspector(); }
+    S.drag = { type: "move", id, toggle: multi, x0: e.clientX, y0: e.clientY, sl0: $("scroller").scrollLeft, moved: false, dt: 0,
+               seek: tr.kind === "audio" && !multi && e.clientY - clipEl.getBoundingClientRect().top > 17 };
     return;
   }
   if (laneEl) {
@@ -1781,13 +1784,17 @@ $("scroller").addEventListener("pointerdown", e => {
 
 window.addEventListener("pointermove", e => {
   const d = S.drag; if (!d) return;
-  if (!d.moved && Math.abs(e.clientX - d.x0) < 3 && (!["move", "box", "vol"].includes(d.type) || Math.abs(e.clientY - d.y0) < 3)) return;
+  if (!d.moved && Math.abs(e.clientX - d.x0) < 3 && (!["move", "box", "vol", "vpt"].includes(d.type) || Math.abs(e.clientY - d.y0) < 3)) return;
+  if (!d.moved && d.type === "vol" && Math.abs(e.clientX - d.x0) > Math.abs(e.clientY - d.y0)) {      // 음량선을 잡았어도 옆으로 끌면 옮기기
+    Object.assign(d, { type: "move", id: d.c.id, sl0: $("scroller").scrollLeft, dt: 0 }); S.lastVol = null;
+    if (!S.sel.has(d.id)) S.sel = new Set([d.id]);
+  }
   d.moved = true;
-  if (d.type === "move") dragMove(e, d);
+  if (d.type === "move") { dragMove(e, d); edgeScroll(e, d); }
   else if (d.type === "trim") dragTrim(e, d);
   else if (d.type === "box") dragBox(e, d);
   else if (d.type === "band") dragBand(e, d);
-  else if (d.type === "vol" || d.type === "fade") dragVol(e, d);
+  else if (d.type === "vol" || d.type === "vpt" || d.type === "fade") dragVol(e, d);
   else if (d.type === "xfband") dragXf(e, d);
   else if (d.type === "range") {
     const ex = new Set(), tg = snapTargets(ex);
@@ -1829,11 +1836,17 @@ function dragBox(e, d) {
   }
   $("status").textContent = sel.size ? `클립 ${sel.size}개 고름 · 고른 클립 하나를 끌면 함께 움직입니다` : "끌어서 클립 고르기";
 }
-function moving(d) { const ids = d.alt ? new Set(S.sel) : partners(S.sel); return ids; }
+// ── 끌어 옮기기 (중간본 46) ──
+// 놓일 자리는 파이썬(ops.drag_preview)이 계산하고, 놓을 때도 같은 계산(drag_clips)을 쓴다 → 보이는 자리에 그대로 놓인다.
+function moving(d) { return d.alt ? new Set(S.sel) : partners(S.sel); }
 function dragMove(e, d) {
-  const ids = moving(d);
-  let dt = x2t(e.clientX - d.x0);
-  const tg = snapTargets(ids);
+  d.last = e;
+  if (d.toggle && !S.sel.has(d.id)) S.sel = new Set([d.id]);
+  d.toggle = false;
+  d.alt = e.altKey; d.shift = e.shiftKey; d.over = e.ctrlKey;
+  const ids = moving(d), sc = $("scroller");
+  let dt = x2t(e.clientX - d.x0 + sc.scrollLeft - d.sl0);
+  const free = dt, tg = snapTargets(ids);
   let best = null, line = null, bd = SNAP_PX / S.pps * TPS(), minStart = Infinity;
   for (const [, c] of allClips()) if (ids.has(c.id)) {
     minStart = Math.min(minStart, c.start);
@@ -1845,37 +1858,83 @@ function dragMove(e, d) {
   if (minStart + dt < 0) dt = -minStart;
   d.dt = dt;
   if (best !== null) showSnap(line); else hideSnap();
-  for (const el of document.querySelectorAll(".clip")) {
-    if (ids.has(el.dataset.cid)) { el.classList.add("ghost"); el.style.transform = `translateX(${t2x(dt)}px)`; }
-  }
-  // 한 트랙에서 같은 종류의 다른 트랙으로 (연결이 없거나 Alt일 때)
-  const lane = document.elementFromPoint(e.clientX, e.clientY)?.closest?.(".lane");
+  // 같은 종류의 다른 트랙 위로 끌면 그 트랙으로 (하나만 골랐을 때)
+  const lane = document.elementsFromPoint(e.clientX, e.clientY).map(x => x.closest && x.closest(".lane")).find(Boolean);
   d.toTrack = null;
-  if (lane && S.sel.size === 1 && (d.alt || !findClip([...S.sel][0])[1].link)) {
-    const [tr] = findClip([...S.sel][0]);
-    if (lane.dataset.tid !== tr.id && lane.dataset.kind === tr.kind) d.toTrack = lane.dataset.tid;
+  if (lane && S.sel.size === 1) {
+    const [tr] = findClip([...S.sel][0]), to = S.v.tracks.find(t => t.id === lane.dataset.tid);
+    if (to && to.id !== tr.id && to.kind === tr.kind && !to.lock) d.toTrack = to.id;
   }
-  const over = landsOnOthers(ids, dt, d.toTrack);
-  d.mode = e.ctrlKey ? "overwrite" : "push";
-  dropLine(over && !e.ctrlKey ? pushEdge(ids, dt) : null);
-  const how = !over ? "옮기기" : e.ctrlKey ? "놓으면 덮어쓰기" : "놓으면 끼워 넣기 (뒤 클립 밀림 · Ctrl을 누르면 덮어쓰기)";
-  $("status").textContent = `${how} ${dt >= 0 ? "+" : "−"}${secsText(Math.abs(dt))} (${Math.round(dt / F())}프레임)${d.toTrack ? " · 다른 트랙으로" : ""}`;
-}
-function landsOnOthers(ids, dt, toTrack) {
-  for (const [tr, c] of allClips()) if (ids.has(c.id)) {
-    const dst = (toTrack && S.sel.size === 1) ? S.v.tracks.find(t => t.id === toTrack) : tr;
-    const a = c.start + dt, b = c.start + c.dur + dt;
-    if (dst.clips.some(o => !ids.has(o.id) && o.start < b && a < o.start + o.dur)) return true;
+  d.kw = { clip_ids: selIds(), dt, linked: !d.alt, pt: Math.round(tAt(e.clientX)), shift: d.shift, over: d.over };
+  if (d.toTrack) d.kw.to_track = { [[...S.sel][0]]: d.toTrack };
+  document.body.classList.add("moving");
+  for (const el of document.querySelectorAll(".lane > .clip")) {
+    const mine = ids.has(el.dataset.cid);
+    el.classList.toggle("ghost", mine);
+    if (mine) el.style.transform = `translateX(${t2x(Math.max(free, -minStart))}px)`;      // 잡은 클립은 커서를 따라다닌다
   }
-  return false;
+  askDrop(d); dragTip(e, d);
 }
-function pushEdge(ids, dt) {
-  let g0 = Infinity, prim = null;
-  for (const [tr, c] of allClips()) if (ids.has(c.id)) { g0 = Math.min(g0, c.start); if (!prim || tr.kind === "video") prim = prim && prim.kind === "video" ? prim : tr; }
-  const t = g0 + dt;
-  for (const c of prim.clips) if (!ids.has(c.id) && c.start < t && t < c.start + c.dur) return t - c.start <= c.start + c.dur - t ? c.start : c.start + c.dur;
-  return fsnap(t);
+async function askDrop(d) {                                     // 한 번에 하나만 묻고, 그 사이 바뀌면 마지막 것만 다시
+  if (d.asking) { d.again = true; return; }
+  d.asking = true;
+  const r = await api.drag_preview(d.kw);
+  d.asking = false;
+  if (S.drag !== d) return;
+  if (r && r.ok) { d.pv = r; showDrop(d); }
+  if (d.again) { d.again = false; askDrop(d); }
 }
+function showDrop(d) {
+  const ids = moving(d), pv = d.pv, mv = pv.moves || {};
+  document.querySelectorAll(".landbox").forEach(x => x.remove());
+  for (const el of document.querySelectorAll(".lane > .clip")) {
+    const id = el.dataset.cid; if (ids.has(id)) continue;
+    const m = mv[id], c = m && findClip(id)[1];
+    el.style.transform = c && m[0] !== c.start ? `translateX(${t2x(m[0] - c.start)}px)` : "";
+  }
+  if (!pv.no) for (const id of ids) {
+    const [tr, c] = findClip(id); if (!c) continue;
+    const [at, tid] = mv[id] || [c.start, tr.id], lane = document.querySelector(`.lane[data-tid="${tid}"]`);
+    if (!lane) continue;
+    const el = document.createElement("div");
+    el.className = "landbox" + (pv.how === "over" ? " over" : ""); el.style.left = t2x(at) + "px"; el.style.width = Math.max(2, t2x(c.dur)) + "px";
+    lane.appendChild(el);
+  }
+  dragTip(d.last, d);
+}
+function dragTip(e, d) {
+  let el = $("dragTip");
+  if (!el) { el = document.createElement("div"); el.id = "dragTip"; document.body.appendChild(el); }
+  const pv = d.pv || {}, first = d.id && findClip(d.id)[1], at = pv.moves && pv.moves[d.id] ? pv.moves[d.id][0] : first ? first.start : 0;
+  const how = pv.no ? pv.no : pv.how === "order" ? "순서 바꾸기" : pv.how === "ripple" ? "뒤 클립까지 함께" : pv.how === "over" ? "덮어쓰기"
+    : pv.how === "room" || pv.room ? `${pv.room ? "새" : "빈"} 소리 트랙에 놓기` : "여기에 놓기";
+  el.innerHTML = `<b>${how}</b> <span>${tc(at)}</span>${pv.lost ? `<em>컷 연결 ${pv.lost}곳이 풀립니다</em>` : ""}`;
+  el.classList.toggle("bad", !!pv.no);
+  const w = el.offsetWidth;
+  el.style.left = Math.max(4, Math.min(innerWidth - w - 8, e.clientX + 14)) + "px"; el.style.top = Math.max(4, e.clientY - 44) + "px";
+  $("status").textContent = "끄는 중 · Shift: 뒤 클립까지 함께 · Alt: 영상과 소리 따로 · Ctrl: 덮어쓰기 · Esc: 취소";
+}
+function endMove(d) {
+  clearInterval(d.timer); document.body.classList.remove("moving"); hideSnap();
+  const el = $("dragTip"); if (el) el.remove();
+}
+function edgeScroll(e, d) {                                      // 화면 끝까지 끌면 타임라인이 따라 넘어간다
+  const r = $("scroller").getBoundingClientRect(), v = e.clientX > r.right - 36 ? 1 : e.clientX < r.left + 36 ? -1 : 0;
+  if (!v) { clearInterval(d.timer); d.timer = 0; return; }
+  if (d.timer) return;
+  d.timer = setInterval(() => {
+    if (S.drag !== d) return clearInterval(d.timer);
+    const sc = $("scroller"), was = sc.scrollLeft;
+    const x = d.last.clientX, far = Math.min(4, 1 + Math.max(0, x - (r.right - 36), r.left + 36 - x) / 18);
+    sc.scrollLeft += (x > r.right - 36 ? 1 : -1) * 9 * far;
+    if (sc.scrollLeft !== was) dragMove(d.last, d);
+  }, 30);
+}
+window.addEventListener("keydown", e => {
+  const d = S.drag; if (e.key !== "Escape" || !d || !["move", "vol", "vpt", "fade"].includes(d.type)) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  S.drag = null; S.volLive = null; endMove(d); volTip(null); renderTimeline(); status("끌기를 취소했습니다");
+}, true);
 function dragTrim(e, d) {
   const c = d.c, m = mediaOf(c.media);
   const [tr] = findClip(c.id);
@@ -1906,13 +1965,15 @@ window.addEventListener("pointerup", async e => {
   const d = S.drag; S.drag = null; hideSnap();
   if (!d) return;
   if (d.type === "move") {
-    dropLine(null);
-    if (d.moved && (d.dt || d.toTrack)) {
-      const kw = { clip_ids: selIds(), dt: d.dt, linked: !d.alt, mode: e.ctrlKey ? "overwrite" : "push" };
-      if (d.toTrack) kw.to_track = Object.fromEntries(selIds().map(id => [id, d.toTrack]));
-      const r = await doOp("drop_clips", kw);
-      if (!r.ok) renderTimeline();
-    } else renderTimeline();
+    endMove(d);
+    if (d.moved && d.kw && (d.dt || d.toTrack || (d.pv && Object.keys(d.pv.moves || {}).length))) {
+      const lost = d.pv && d.pv.lost, r = await doOp("drag_clips", d.kw);
+      if (!r.ok) renderTimeline(); else if (lost) toast(`옮기면서 컷 연결 ${lost}곳이 풀렸습니다`, { undo: true });
+    } else {
+      if (!d.moved && d.toggle) { S.sel.has(d.id) ? S.sel.delete(d.id) : S.sel.add(d.id); renderInspector(); }
+      if (!d.moved && d.seek) seek(tAt(e.clientX), true);
+      renderTimeline();
+    }
     renderStatus();
   } else if (d.type === "trim") {
     if (d.moved && d.t !== undefined) {
@@ -1929,12 +1990,12 @@ window.addEventListener("pointerup", async e => {
     if (!d.moved && d.clip) { S.sel = new Set([d.clip]); seek(tAt(e.clientX), true); renderTimeline(); }
     renderRange(); renderInspector();
   } else if (d.type === "rangeEdge") renderInspector();
-  else if (d.type === "vol" || d.type === "fade") {
-    if (d.moved && d.val !== undefined) {
-      const kw = { clip_id: d.c.id };
-      if (d.type === "vol") kw.db = d.val; else kw[d.side === "l" ? "fin" : "fout"] = d.val;
-      const r = await doOp("set_audio", kw); if (!r.ok) renderTimeline();
-    } else renderInspector();                                // 다시 그리지 않아야 두 번 누르기가 이어진다
+  else if (d.type === "vol" || d.type === "vpt" || d.type === "fade") {
+    volTip(null);
+    if (d.moved && d.steps) {
+      const r = await api.batch(d.steps, d.type === "fade" ? "페이드" : d.steps.length > 1 ? `음량 (${d.steps.length}개)` : "음량").then(x => { S.volLive = null; return apply(x); });
+      if (!r.ok) renderTimeline();
+    } else { S.volLive = null; renderInspector(); }          // 다시 그리지 않아야 두 번 누르기가 이어진다
     renderStatus();
   }
   else if (d.type === "xfband") {
@@ -1956,10 +2017,11 @@ function startScrub(e) {
   if (e.button !== 0 || !S.v) return;
   const mk = e.target.closest(".marker");
   if (mk) { seek(+mk.dataset.mt, true); return; }
-  if (e.shiftKey && e.currentTarget === $("ruler")) {
+  if (e.shiftKey) {
     const t0 = snapTo(tAt(e.clientX), snapTargets(new Set()), false);
+    const one = S.sel.size === 1 && findClip([...S.sel][0]), only = one && one[0] && one[0].kind === "audio" ? one[0].id : null;   // 소리 클립을 골라 두었으면 그 트랙만
     S.range = { t0, t1: t0 }; S.sel.clear();
-    S.drag = { type: "range", x0: e.clientX, t0, moved: false };
+    S.drag = { type: "range", x0: e.clientX, t0, moved: false, ...(only ? { tid: only } : {}) };
     renderTimeline(); return;
   }
   S.scrub = true; S.drag = { type: "scrub", x0: e.clientX, moved: true };
@@ -1981,8 +2043,8 @@ $("scroller").addEventListener("contextmenu", e => {
     const [, c] = findClip(ce.dataset.cid);
     if (isImageClip(c)) { e.preventDefault(); S.sel = new Set([c.id]); renderTimeline(); renderInspector(); imageMenu(c, e.clientX, e.clientY); }
     else if (c && c.media && findClip(c.id)[0].kind === "audio") {
-      e.preventDefault(); if (!S.sel.has(c.id)) { S.sel = new Set([c.id]); renderTimeline(); renderInspector(); }
-      soundMenu(c, e.clientX, e.clientY);
+      e.preventDefault(); if (!partners(S.sel).has(c.id)) { S.sel = new Set([c.id]); renderTimeline(); renderInspector(); }
+      { const v = e.target.closest(".vpt"); soundMenu(c, e.clientX, e.clientY, v ? +v.dataset.i : undefined); }
     }
     else if (c && c.media && (mediaOf(c.media) || {}).kind === "video") {
       e.preventDefault(); if (!S.sel.has(c.id)) S.sel = new Set([c.id]); renderTimeline(); renderInspector();
@@ -2315,12 +2377,12 @@ function partsLine() {
 }
 function fillRange(c) {
   const r = S.range;
-  if (!r || r.t1 <= r.t0) return status("먼저 채울 구간을 고르세요 (소리 클립의 파형 위를 끌기)");
+  if (!r || r.t1 <= r.t0) return status("먼저 채울 구간을 고르세요 (소리 클립을 고르고 위쪽 눈금자를 Shift+끌기)");
   const tid = r.tid || (c ? findClip(c.id)[0].id : null), on = rangeMuted(r.t0, r.t1, null, "fill", tid);
   return doOp(on ? "unfill_range" : "fill_range", Object.assign({ t0: r.t0, t1: r.t1 }, tid ? { track_ids: [tid] } : {}))
     .then(x => { if (x && x.ok) status(on ? "채우기를 풀었습니다" : "비슷한 배경 소리로 채우는 중입니다. 끝나면 그 소리로 틉니다"); });
 }
-function soundMenu(c, x, y) {
+function soundMenu(c, x, y, pt) {
   const sd = SND()[c.id], on = !!fxOf(c, "nobgm"), ids = selSoundIds();
   const r = S.range && S.range.t1 > S.range.t0 && S.range.t0 < c.start + c.dur && c.start < S.range.t1 ? S.range : null;
   const items = on
@@ -2332,7 +2394,7 @@ function soundMenu(c, x, y) {
   items.push(...xfItems(c, x));
   if (sd && sd.state === "error") items.push("-", ["다시 해 보기", () => api.sound_retry(c.id).then(apply)]);
   if (sd && sd.state === "need" && (S.v.parts || {}).state !== "busy") items.push("-", ["배경음악 없애기 부품 받기", partsAsk]);
-  showMenu(x, y, items);
+  showMenu(x, y, [...volItems(c, pt), ...items]);
 }
 function linkedSoundItems(v) {
   if (!v.link) return [];
@@ -2648,55 +2710,121 @@ function trackRangeInspector(body) {
     <div class="note">이 소리 트랙에만 걸리는 구간입니다. '비슷한 배경 소리로 채우기'는 같은 소리 안에서 앞뒤와 가장 비슷한 배경 소리를 찾아 덮습니다 (Seedance 영상 첫머리 '딩' 소리 같은 것).</div>`;
 }
 // ── 소리 탭: 음량선 · 페이드 점 · 소리 겹쳐 잇기 · 소리 작업 모드 ─────────────────────
-// 음량: 클립 안 노란 선을 위아래로 (무음 ~ +12dB, 가운데가 0dB, 두 번 누르면 0dB). 페이드: 선 양 끝 점을 좌우로.
+// 음량: 클립 안 노란 선을 위아래로 (무음 ~ +12dB, 두 번 누르면 점). 페이드: 선 양 끝 점을 좌우로.
 const GMAX = Math.pow(10, 12 / 20);
 function envAt(c, srcT) {             // 파형 높이에 음량·페이드를 반영 (보이는 크기는 파형처럼 0.6제곱)
-  const db = gainOf(c), [fi, fo] = fadeOf(c);
+  const db = dbAt(c, srcT), [fi, fo] = fadeOf(c);
   let k = db <= -60 ? 0 : Math.pow(Math.pow(10, db / 20), 0.6);
   const t = srcT - c.src_in;
   if (fi && t < fi) k *= Math.max(0, t / fi);
   if (fo && t > c.dur - fo) k *= Math.max(0, (c.dur - t) / fo);
   return k;
 }
-function gainOf(c) { const f = fxOf(c, "gain"); return f ? +f.p.db : 0; }
-function fadeOf(c) { const f = fxOf(c, "fade"); return f ? [f.p.fin || 0, f.p.fout || 0] : [0, 0]; }
+// 끄는 동안에는 S.volLive[클립] = {db, pts, fade}의 값을 먼저 보여 준다
+function live(c) { return (S.volLive && S.volLive[c.id]) || {}; }
+function gainOf(c) { const l = live(c); if (l.db !== undefined) return l.db; const f = fxOf(c, "gain"); return f ? +f.p.db : 0; }
+function ptsOf(c) { const l = live(c); if (l.pts) return l.pts; const f = fxOf(c, "gain"); return (f && f.p.pts) || []; }
+function fadeOf(c) { const l = live(c); if (l.fade) return l.fade; const f = fxOf(c, "fade"); return f ? [f.p.fin || 0, f.p.fout || 0] : [0, 0]; }
+function pAt(c, srcT) {                // 그 자리의 선 높이 0~1 (점 사이는 곧은 선 — prep.gain_curve와 같은 식)
+  const ps = ptsOf(c); if (!ps.length) return dbToP(gainOf(c));
+  if (srcT <= ps[0][0]) return dbToP(ps[0][1]);
+  for (let i = 1; i < ps.length; i++) if (srcT <= ps[i][0]) { const [a, x] = ps[i - 1], [b, y] = ps[i]; return dbToP(x) + (dbToP(y) - dbToP(x)) * (srcT - a) / (b - a); }
+  return dbToP(ps[ps.length - 1][1]);
+}
+function dbAt(c, srcT) { const p = pAt(c, srcT); return p <= 0 ? -60 : Math.max(-60, 20 * Math.log10(p * p * GMAX)); }
 function dbToP(db) { return db <= -60 ? 0 : Math.sqrt(Math.pow(10, db / 20) / GMAX); }
 function pToDb(p) { if (p <= 0.03) return -60; let db = 20 * Math.log10(p * p * GMAX); if (Math.abs(db) < 0.6) db = 0; return Math.max(-60, Math.min(12, Math.round(db * 10) / 10)); }
 function dbText(db) { return db <= -60 ? "무음" : (db > 0 ? "+" : "") + db.toFixed(1) + " dB"; }
+function volText(c) { const ps = ptsOf(c); if (!ps.length) return dbText(gainOf(c)); const v = ps.map(x => x[1]); return `점 ${ps.length}개 (${dbText(Math.min(...v))} ~ ${dbText(Math.max(...v))})`; }
 function volGeo() { const H = LANE_H.audio - 6, top = 15; return { top, wh: Math.max(10, H - top - 3) }; }
 function volHtml(c, w) {
-  const [fi, fo] = fadeOf(c), db = gainOf(c), g = volGeo(), y = g.top + (1 - dbToP(db)) * g.wh, bot = g.top + g.wh;
-  const xi = Math.min(t2x(fi), w), xo = Math.max(0, w - t2x(fo));
-  const env = (fi || fo) ? `<svg class="env" width="${w}" height="${bot + 2}"><polyline points="${fi ? `0,${bot} ` : ""}${xi},${y} ${xo},${y}${fo ? ` ${w},${bot}` : ""}"/></svg>` : "";
-  return `${env}<div class="vol${db ? " on" : ""}" style="left:${xi}px;width:${Math.max(4, xo - xi)}px;top:${y - 4}px" title="음량 ${dbText(db)} — 위아래로 끌기 (두 번 누르면 0 dB)"></div>
-    <div class="fdot l${fi ? " on" : ""}" style="left:${xi - 4}px;top:${y - 4}px" title="페이드 인 ${secsText(fi)} — 좌우로 끌기"></div>
-    <div class="fdot r${fo ? " on" : ""}" style="left:${xo - 4}px;top:${y - 4}px" title="페이드 아웃 ${secsText(fo)} — 좌우로 끌기"></div>`;
+  const [fi, fo] = fadeOf(c), g = volGeo(), bot = g.top + g.wh, Y = t => g.top + (1 - pAt(c, c.src_in + t)) * g.wh;
+  const xi = Math.min(t2x(fi), w), xo = Math.max(0, w - t2x(fo)), n = v => v.toFixed(1);
+  const inside = ptsOf(c).map((p, i) => [p[0] - c.src_in, p[1], i]).filter(p => p[0] >= 0 && p[0] <= c.dur);
+  const yi = Y(Math.min(fi, c.dur)), yo = Y(Math.max(0, c.dur - fo));
+  const mid = [[xi, yi], ...inside.map(p => [t2x(p[0]), Y(p[0])]).filter(p => p[0] > xi && p[0] < xo), [Math.max(xi, xo), yo]].map(p => p.map(n).join()).join(" ");
+  const line = `${fi ? `0,${bot} ` : ""}${mid}${fo ? ` ${n(w)},${bot}` : ""}`;
+  const on = gainOf(c) || inside.length || fi || fo;
+  return `<svg class="env${on ? " on" : ""}" width="${w}" height="${bot + 3}"><polyline class="ln0" points="${line}"/><polyline class="ln" points="${line}"/><polyline class="vol" points="${mid}"><title>음량 ${volText(c)} — 위아래로 끌기 · 두 번 누르면 점</title></polyline></svg>
+    <div class="fdot l${fi ? " on" : ""}" style="left:${xi - 4}px;top:${yi - 4}px" title="페이드 인 ${secsText(fi)} — 좌우로 끌기"></div>
+    <div class="fdot r${fo ? " on" : ""}" style="left:${xo - 5}px;top:${yo - 4}px" title="페이드 아웃 ${secsText(fo)} — 좌우로 끌기"></div>` +
+    inside.map(([t, db, i]) => `<div class="vpt" data-i="${i}" style="left:${t2x(t) - 5}px;top:${Y(t) - 5}px" title="음량 점 ${dbText(db)} — 끌어서 옮기기 · 오른쪽 클릭으로 지우기"></div>`).join("");
 }
+function redrawVol(ids) {              // 끄는 동안 그 클립의 선과 파형만 다시 그린다
+  for (const id of ids) {
+    const ce = document.querySelector(`.lane > .clip[data-cid="${id}"]`), c = findClip(id)[1]; if (!ce || !c) continue;
+    ce.querySelectorAll(".env, .fdot, .vpt").forEach(x => x.remove());
+    ce.insertAdjacentHTML("beforeend", volHtml(c, Math.max(2, t2x(c.dur))));
+    const cv = ce.querySelector("canvas.wave"); if (cv) drawWave(cv);
+  }
+}
+function srcAt(c, clientX) { return Math.round(Math.max(0, Math.min(c.dur, tAt(clientX) - c.start)) + c.src_in); }
+function volGrab(kind, c, ce, e, i) {
+  if (kind === "fade") return {};
+  const ps = ptsOf(c), t = srcAt(c, e.clientX), g = volGeo(), y = (e.clientY - ce.getBoundingClientRect().top - g.top) / g.wh;
+  const p0 = kind === "vpt" ? dbToP(ps[i][1]) : pAt(c, t);
+  let seg = null;                      // 점 사이의 선을 끌면 양쪽 점만 함께 (그 부분만), 점 바깥은 끝 점, Shift는 전체
+  if (kind === "vol" && ps.length) { const k = ps.findIndex(p => p[0] >= t); seg = k < 0 ? [ps.length - 1] : k === 0 ? [0] : [k - 1, k]; }
+  const many = kind === "vol" ? [...partners(S.sel)].filter(id => id !== c.id).map(findClip).filter(([tr, x]) => tr && tr.kind === "audio" && !tr.lock && x.media).map(([, x]) => x) : [];
+  return { ps, p0, off: p0 - (1 - y), seg, many, db0: gainOf(c), ids: [c.id, ...many.map(x => x.id)] };
+}
+const lift = (v, d) => v <= -60 ? v : Math.max(-60, Math.min(12, Math.round((v + d) * 100) / 100));    // ops.shift_audio와 같은 규칙
 function dragVol(e, d) {
-  const c = d.c, r = d.ce.getBoundingClientRect(), g = volGeo();
-  const vol = d.ce.querySelector(".vol"), dl = d.ce.querySelector(".fdot.l"), dr = d.ce.querySelector(".fdot.r");
-  if (d.type === "vol") {
-    const p = Math.min(1, Math.max(0, 1 - (e.clientY - r.top - g.top) / g.wh)), db = pToDb(p), y = g.top + (1 - dbToP(db)) * g.wh;
-    d.val = db;
-    for (const el of [vol, dl, dr]) if (el) el.style.top = (y - 4) + "px";
-    const sv = d.ce.querySelector(".env"); if (sv) sv.remove();
-    $("status").textContent = `음량 ${dbText(db)}`;
-  } else {
+  const c = d.c, r = d.ce.getBoundingClientRect(), g = volGeo(), L = {};
+  if (d.type === "fade") {
+    S.volLive = null;
     const [fi, fo] = fadeOf(c), t = tAt(e.clientX);
     let v = d.side === "l" ? t - c.start : c.start + c.dur - t;
     v = Math.max(0, Math.min(c.dur - (d.side === "l" ? fo : fi), Math.round(v / (TPS() / 100)) * (TPS() / 100)));   // 0.01초 단위
     if (v < TPS() / 50) v = 0;
-    d.val = v;
-    const x = t2x(v);
-    if (d.side === "l") { dl.style.left = (x - 4) + "px"; vol.style.left = x + "px"; vol.style.width = Math.max(4, r.width - x - t2x(fo)) + "px"; }
-    else { dr.style.left = (r.width - x - 4) + "px"; vol.style.width = Math.max(4, r.width - x - t2x(fi)) + "px"; }
-    $("status").textContent = `페이드 ${d.side === "l" ? "인" : "아웃"} ${v ? (v / TPS()).toFixed(2) + "초" : "없음"}`;
+    L[c.id] = { fade: d.side === "l" ? [v, fo] : [fi, v] };
+    d.steps = [["set_audio", { clip_id: c.id, [d.side === "l" ? "fin" : "fout"]: v }]];
+    volTip(e, `페이드 ${d.side === "l" ? "인" : "아웃"} ${v ? (v / TPS()).toFixed(2) + "초" : "없음"}`);
+  } else {
+    const db = pToDb(Math.min(1, Math.max(0, 1 - (e.clientY - r.top - g.top) / g.wh + d.off)));
+    const from = d.p0 <= 0 ? -60 : 20 * Math.log10(d.p0 * d.p0 * GMAX), delta = db <= -60 ? -72 : db - from;
+    if (d.type === "vpt") {
+      const ps = d.ps.map(p => [...p]), lo = d.i ? ps[d.i - 1][0] + 1 : 0, hi = d.i < ps.length - 1 ? ps[d.i + 1][0] - 1 : Infinity;
+      ps[d.i] = [Math.max(lo, Math.min(hi, Math.abs(e.clientX - d.x0) < 4 ? ps[d.i][0] : srcAt(c, e.clientX))), db];
+      L[c.id] = { pts: ps };
+      d.steps = [["set_audio", { clip_id: c.id, pts: ps }]];
+    } else if (d.ps.length && !d.many.length) {
+      const ps = d.ps.map(([t, v], k) => [t, e.shiftKey || d.seg.includes(k) ? (v <= -60 && delta > 0 ? db : lift(v, delta)) : v]);
+      L[c.id] = { pts: ps };
+      d.steps = [["set_audio", { clip_id: c.id, pts: ps }]];
+    } else {
+      const all = [c, ...(d.p0 > 0 ? d.many : [])];
+      d.steps = [];
+      for (const x of all) {
+        const f = fxOf(x, "gain"), b = f ? +f.p.db : 0, ps = (f && f.p.pts) || [];
+        if (x === c && !ps.length) { L[x.id] = { db }; d.steps.push(["set_audio", { clip_id: x.id, db }]); }
+        else { L[x.id] = { db: lift(b, delta), pts: ps.map(([t, v]) => [t, lift(v, delta)]) }; d.steps.push(["shift_audio", { clip_ids: [x.id], d: delta }]); }
+      }
+    }
+    volTip(e, dbText(db) + (d.many.length && d.p0 > 0 ? ` · 소리 ${d.ids.length}개 함께` : ""));
   }
+  S.volLive = L;
+  redrawVol(Object.keys(L));
 }
-document.addEventListener("dblclick", e => {
-  const v = e.target.closest(".clip .vol"); if (!v) return;
-  const [, c] = findClip(v.closest(".clip").dataset.cid); if (c && gainOf(c)) doOp("set_audio", { clip_id: c.id, db: 0 }).then(() => status("음량을 0 dB로 되돌렸습니다"));
-});
+function volTip(e, text) {
+  let el = $("volTip");
+  if (!e) { if (el) el.remove(); return; }
+  if (!el) { el = document.createElement("div"); el.id = "volTip"; document.body.appendChild(el); }
+  el.textContent = text; $("status").textContent = text;
+  el.style.left = Math.min(innerWidth - el.offsetWidth - 8, e.clientX + 14) + "px"; el.style.top = Math.max(4, e.clientY - 30) + "px";
+}
+function addVolPoint(c, clientX) {
+  const t = srcAt(c, clientX), ps = ptsOf(c), db = Math.round(dbAt(c, t) * 10) / 10;
+  doOp("set_audio", { clip_id: c.id, pts: [...ps, [t, db]] }).then(r => { if (r.ok) status("음량 점을 넣었습니다 · 점을 끌면 그 부분만, 점 사이의 선을 끌면 그 사이만 바뀝니다"); });
+}
+function volItems(c, i) {              // 오른쪽 클릭 메뉴
+  const ps = ptsOf(c), out = [];
+  if (i !== undefined && ps[i]) out.push(["이 음량 점 지우기", () => doOp("set_audio", { clip_id: c.id, pts: ps.filter((_, k) => k !== i) })]);
+  if (ps.length) out.push(["음량 점 모두 지우기", () => doOp("set_audio", { clip_id: c.id, pts: [] })]);
+  const ids = [...partners(S.sel)].filter(id => { const [tr, x] = findClip(id); return tr && tr.kind === "audio" && !tr.lock && x.media && (gainOf(x) || ptsOf(x).length); });
+  if (ids.length) out.push([`음량 0 dB로 되돌리기${ids.length > 1 ? ` (소리 ${ids.length}개)` : ""}`, () => api.batch(ids.map(id => ["set_audio", { clip_id: id, db: 0 }]), "음량 되돌리기").then(apply)]);
+  return out.length ? [...out, "-"] : [];
+}
 // 소리 겹쳐 잇기 띠 (사용자가 정한 것만 보인다 — 자르기·컷 연결이 자동으로 거는 짧은 겹침은 숨김)
 function xfBandHtml(x) {
   const [, l] = findClip(x.left); if (!l) return "";
@@ -2753,28 +2881,45 @@ function xfGhost(tg) {
   el.innerHTML = `<div class="tl">겹쳐 잇기</div>`; lane.appendChild(el);
 }
 // 소리 작업 모드 (왼쪽 아래 '소리')
+function laneHeights() {
+  const h = S.settings.lane_h || {}, snd = S.mode === "sound";
+  LANE_H.audio = snd ? h.sound || 96 : h.audio || 60; LANE_H.video = snd ? 44 : 64;
+}
+$("headList").addEventListener("pointerdown", e => {
+  if (!e.target.classList.contains("hz") || e.button !== 0) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  const y0 = e.clientY, h0 = LANE_H.audio;
+  const mv = x => { LANE_H.audio = Math.max(46, Math.min(260, Math.round(h0 + y0 - x.clientY))); renderTimeline(); $("status").textContent = `소리 트랙 높이 ${LANE_H.audio}`; };
+  const up = () => {
+    window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up);
+    if (LANE_H.audio === h0) return;
+    S.settings.lane_h = { ...(S.settings.lane_h || {}), [S.mode === "sound" ? "sound" : "audio"]: LANE_H.audio };
+    api.set_setting("lane_h", S.settings.lane_h); renderStatus();
+  };
+  window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
+}, true);
 function setMode(m) {
   S.mode = m;
   document.body.classList.toggle("mode-sound", m === "sound");
-  LANE_H.audio = m === "sound" ? 96 : 46; LANE_H.video = m === "sound" ? 44 : 64;
+  laneHeights();
   for (const b of document.querySelectorAll("#nav [data-mode]")) b.classList.toggle("on", b.dataset.mode === m);
   renderTimeline(); renderInspector();
   status(m === "sound" ? "소리 작업: 노란 선을 위아래로 끌어 음량, 양 끝 점을 좌우로 끌어 페이드, 맞닿은 곳을 오른쪽 클릭해 겹쳐 잇기" : "편집");
 }
 document.addEventListener("click", e => { const b = e.target.closest("#nav [data-mode]"); if (b && !b.disabled) setMode(b.dataset.mode); });
 function soundValuesHelp() {
-  return `<div class="keys"><span>노란 선 위아래</span><span>음량 (무음 ~ +12 dB)</span><span>선 양 끝 점</span><span>페이드 인 · 아웃</span>
-    <span>맞닿은 곳 오른쪽 클릭</span><span>소리 겹쳐 잇기</span><span>파형 위 끌기</span><span>그 트랙만의 구간</span></div>`;
+  return `<div class="keys"><span>노란 선 위아래</span><span>음량 (무음 ~ +12 dB)</span><span>노란 선 두 번 누르기</span><span>점 넣기 — 일부분만 크거나 작게</span><span>점 있는 선 Shift+끌기</span><span>전체를 함께</span><span>선 양 끝 점</span><span>페이드 인 · 아웃</span>
+    <span>맞닿은 곳 오른쪽 클릭</span><span>소리 겹쳐 잇기</span><span>소리 클립 고르고 눈금자 Shift+끌기</span><span>그 트랙만의 구간</span></div>`;
 }
 function soundValues(tr, c) {
   const [fi, fo] = fadeOf(c), db = gainOf(c);
   const xf = (l, r) => { const x = S.v.seams.find(s => s.kind === "xfade" && s.left === l && s.right === r && s.p && s.p.len); return x ? secsText(x.p.len) : "없음"; };
   const i = tr.clips.findIndex(x => x.id === c.id), prev = tr.clips[i - 1], next = tr.clips[i + 1];
   const pv = prev && prev.start + prev.dur === c.start ? xf(prev.id, c.id) : "—", nx = next && next.start === c.start + c.dur ? xf(c.id, next.id) : "—";
-  return `<h4>음량 · 페이드</h4><div class="prop"><span class="k">음량</span><span class="v">${dbText(db)}</span>
+  return `<h4>음량 · 페이드</h4><div class="prop"><span class="k">음량</span><span class="v">${volText(c)}</span>
     <span class="k">페이드 인</span><span class="v">${fi ? secsText(fi) : "없음"}</span><span class="k">페이드 아웃</span><span class="v">${fo ? secsText(fo) : "없음"}</span>
     <span class="k">앞 겹쳐 잇기</span><span class="v">${pv}</span><span class="k">뒤 겹쳐 잇기</span><span class="v">${nx}</span></div>
-    <div class="note">클립 안 노란 선을 위아래로 끌면 음량(두 번 누르면 0 dB), 선 양 끝 점을 좌우로 끌면 페이드입니다. 두 소리 클립이 맞닿은 곳을 오른쪽 클릭하거나, 왼쪽 '전환'의 '소리 겹쳐 잇기'를 끌어다 놓으면 겹쳐 잇습니다.</div>`;
+    <div class="note">클립 안 노란 선을 위아래로 끌면 음량, 두 번 누르면 점이 생겨 일부분만 바꿀 수 있습니다. 여러 클립을 골라 끌면 함께 바뀝니다. 0 dB로 되돌리기는 오른쪽 클릭 메뉴에 있습니다. 선 양 끝 점을 좌우로 끌면 페이드입니다. 두 소리 클립이 맞닿은 곳을 오른쪽 클릭하거나, 왼쪽 '전환'의 '소리 겹쳐 잇기'를 끌어다 놓으면 겹쳐 잇습니다.</div>`;
 }
 // ── 내보내기 ─────────────────────────────────────────
 function radios(name, opts, val) {

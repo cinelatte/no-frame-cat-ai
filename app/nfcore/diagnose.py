@@ -97,7 +97,7 @@ def apply(editor, f: Finding, fix_id):
     tl = preview(tl, f, fix_id, editor.media_dur())
     ops.check(tl, editor.media_dur())
     p = editor.project
-    return editor.history.commit(replace(p, timeline=tl, diag={**p.diag, f.id: "applied"}), f"제안 적용: {fix.label}")
+    return editor.history.commit(replace(p, timeline=ops.pack(tl), diag={**p.diag, f.id: "applied"}), f"제안 적용: {fix.label}")
 
 
 def ignore(editor, f: Finding):

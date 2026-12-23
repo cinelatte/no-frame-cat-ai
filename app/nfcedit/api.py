@@ -161,7 +161,7 @@ class Api:
 
     @safe
     def set_setting(self, key, value):
-        if key not in ("theme", "fps", "compare", "keys", "logo"):
+        if key not in ("theme", "fps", "compare", "keys", "logo", "lane_h"):
             raise ValueError("알 수 없는 설정입니다")
         self._settings[key] = value
         self._save_settings()
@@ -170,6 +170,7 @@ class Api:
     def _public_settings(self):
         s = self._settings
         return {"theme": s["theme"], "fps": s["fps"], "compare": s["compare"], "logo": s.get("logo", "red"),
+                "lane_h": s.get("lane_h") or {},
                 "claude_on": bool((s.get("claude") or {}).get("on")), "openai_on": bool((s.get("openai") or {}).get("on")),
                 "ai_use": self.ai_use(),
                 "cache_root": self._cache,
@@ -591,6 +592,14 @@ class Api:
         return self._changed(extra)
 
     @safe
+    def drag_preview(self, kw):
+        """끄는 동안: 지금 놓으면 어떻게 될지 (아무것도 바꾸지 않는다)."""
+        try:
+            return {"ok": True, **ops.drag_preview(self._ed.timeline, **dict(kw or {}))}
+        except ops.EditError as e:
+            return {"ok": True, "no": str(e)}
+
+    @safe
     def batch(self, steps, label):
         with self._lock:
             self._ed.batch([(op, dict(kw)) for op, kw in steps], label)
@@ -699,7 +708,7 @@ class Api:
                 if to_timeline:
                     for m in new:
                         tl = ops.append_media(tl, m)
-                self._ed.history.commit(replace(proj, media=proj.media + tuple(new), timeline=tl),
+                self._ed.history.commit(replace(proj, media=proj.media + tuple(new), timeline=ops.pack(tl)),
                                        f"미디어 추가 {len(new)}개")
                 if to_timeline:                  # 컷 체크리스트는 불러오면서 생긴 이음새만 (원래 클립과 새 영상이 만나는 곳 포함)
                     self._seams.watch_import(self._ed.project, old_ids)
@@ -829,7 +838,7 @@ class Api:
                     at += dur
             ops.check(tl, self._ed.media_dur())
             label = "갈라 끼워 넣기" if split else "이미지 넣기" if all(by[i].kind == "image" for i in media_ids) else "타임라인에 넣기"
-            self._ed.history.commit(replace(self._ed.project, timeline=tl), label)
+            self._ed.history.commit(replace(self._ed.project, timeline=ops.pack(tl)), label)
         return self._changed()
 
     @safe
@@ -845,7 +854,7 @@ class Api:
             media = tuple(m for m in p.media if m.id not in ids)
             if len(media) == len(p.media):
                 raise ValueError("지울 미디어를 찾을 수 없습니다")
-            self._ed.history.commit(replace(p, media=media, timeline=tl),
+            self._ed.history.commit(replace(p, media=media, timeline=ops.pack(tl)),
                                     f"미디어 지우기 {len(p.media) - len(media)}개" + (f" (클립 {len(used)}개 포함)" if used else ""))
         self.media_rev += 1
         return self._changed()

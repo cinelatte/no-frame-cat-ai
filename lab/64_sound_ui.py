@@ -63,14 +63,15 @@ with sync_playwright() as p:
     page.locator("#sndBox input[data-snd='voice']").check()
     page.wait_for_function(f"({FX})().some(f => f[0] === 'nobgm' && f[1].includes('\"voice\":true'))", timeout=5000)
     check("대사만 남기기 켬", True)
-    # 파형 위 끌기 → 이 트랙만의 구간 → 채우기
+    # 눈금자 Shift+끌기 → 이 트랙만의 구간 → 채우기
     bb = page.locator(".clip.a").first.bounding_box()
-    y = bb["y"] + bb["height"] * 0.88          # 음량선(가운데) 아래 파형
+    y = page.locator("#ruler").bounding_box()["y"] + 10          # 소리 클립을 고른 채 눈금자를 Shift+끌기
+    page.keyboard.down("Shift")
     page.mouse.move(bb["x"] + bb["width"] * 0.20, y); page.mouse.down()
-    page.mouse.move(bb["x"] + bb["width"] * 0.30, y, steps=6); page.mouse.up()
+    page.mouse.move(bb["x"] + bb["width"] * 0.30, y, steps=6); page.mouse.up(); page.keyboard.up("Shift")
     rng = page.evaluate("__nfcState.range || null") if page.evaluate("'range' in window.__nfcState") else None
     title = page.locator("#insTitle").inner_text()
-    check("파형 끌기 = 소리 트랙 하나의 구간", "고른 구간 · " in title, title)
+    check("눈금자 Shift+끌기 = 소리 트랙 하나의 구간", "고른 구간 · " in title, title)
     check("구간 표시가 그 트랙 높이만", page.evaluate("document.getElementById('range').classList.contains('one')"))
     vfx = page.evaluate("(__nfcState.v.tracks.find(t => t.kind === 'video').clips[0].fx || []).length")
     page.locator("#insBody button[data-act='fillRange']").click()
