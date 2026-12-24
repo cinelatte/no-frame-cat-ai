@@ -59,11 +59,11 @@ q = api.outfit_fix(D30, .5, "skip", .39, .92)
 cv2.imwrite(OUT + "/still.jpg", np.vstack(rows))
 q = api.outfit_four(ids[1], .5); ok("네 칸", q["ok"] and [x["keep"] for x in q["four"]] == [0, .2, .35, .5] and len({x["img"] for x in q["four"]}) == 4)
 cv2.imwrite(OUT + "/four.jpg", np.hstack([dec(x["img"]) for x in q["four"]]))
-q = api.outfit_vals({"keep": .5, "bright": .6}, ids[2]); ok("한 클립만 다르게", q["own"] == {ids[2]: {"keep": .5, "bright": .6}} and abs(q["vals"]["keep"] - .35) < .01, str(q))
+q = api.outfit_vals({"keep": .5, "bright": .6}, ids[2]); ok("한 클립만 다르게", q["own"] == {ids[2]: {"keep": .5, "bright": .6}} and q["vals"]["keep"] == 0, str(q))
 rev = tl()
 q = api.outfit_apply(); ok("적용", q["ok"] and q["n"] == 4, str(q.get("error")))
 P = {c.id: c.fx[0].p for c in V() if c.fx}
-ok("효과 값", P[ids[1]]["v"] == 2 and abs(P[ids[1]]["keep"] - .35) < .01 and P[ids[2]]["keep"] == .5 and len(P[ids[1]]["dst"]["curve"]) == 15 and P[ids[1]]["at"]["path"] == REF)
+ok("효과 값", P[ids[1]]["v"] == 2 and P[ids[1]]["keep"] == 0 and P[ids[2]]["keep"] == .5 and len(P[ids[1]]["dst"]["curve"]) == 15 and P[ids[1]]["at"]["path"] == REF)
 ok("상태", set(q["view"]["outfits"].values()) == {"wait"}, str(q["view"]["outfits"]))
 t0 = time.time(); seen = set(); first = None
 while time.time() - t0 < 900:

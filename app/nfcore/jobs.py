@@ -15,7 +15,8 @@ import itertools
 import threading
 from dataclasses import dataclass, field
 
-LANES = {"heavy": 1, "light": 2, "net": 2, "seam": 1, "sound": 1, "export": 1}   # seam: 이음매 계산 · sound: 배경음악 없애기 (둘 다 재생 중에도 멈추지 않음)
+LANES = {"heavy": 1, "light": 2, "net": 2, "seam": 1, "sound": 1, "export": 1, "pre": 1}
+# seam: 이음매 계산 · sound: 배경음악 없애기 (둘 다 재생 중에도 멈추지 않음) · pre: 미리 해 두는 일 (재생·편집 중에는 스스로 쉰다)
 
 
 class Cancelled(Exception):

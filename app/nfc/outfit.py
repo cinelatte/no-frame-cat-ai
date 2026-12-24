@@ -30,7 +30,7 @@ SW = 1920.0                   # 재는 크기: 가로를 이만큼으로 본다 
 HB, RB, RMAX, HSTEP = 180, 48, 1.44, 2.0        # 색 분포 칸: 색상각 2도, 진하기 비 0.03
 LSTEP, LB = 1.5, 67           # 색 분포의 밝기 칸
 Q = np.linspace(1, 99, 15)    # 옷 안의 밝기 순위 (%)
-KEEP, BRIGHT = .35, .30       # 처음 값: 원본 색 남기기(두 옷 색이 비슷할 때) · 옷 밝기(0=원래, 1=기준만큼)
+KEEP, BRIGHT = 0.0, .30       # 처음 값: 원본 색 남기기 · 옷 밝기(0=원래, 1=기준만큼)
 MIN_RATIO = 0.10              # 이보다 색이 옅은 옷(검정·흰색·회색)은 색으로 고를 수 없다
 SMALL = 0.0012                # 옷이 화면의 이만큼도 안 되면 '아주 작음'
 
@@ -423,15 +423,269 @@ def _one_cloth(w, x, y):
     return ((lb == np.bincount(near).argmax()) & (m > 0)).astype(np.uint8)
 
 
-def refine(frame, w, x, y, c):
+# ── 옷에 붙은 다른 천 (배낭·끈) 가려내기 (중간본 51) ─────────
+# 옷과 색이 비슷한 배낭은 옷 자리에 함께 잡혀, 기준 옷 색이 배낭 쪽으로 밀렸다 (scene4: 옷 72도 · 배낭 91도 → 86도로 잼).
+# 빛은 색상각을 조금밖에 못 바꾸므로 색상각이 다른 큰 한 덩어리를 '다른 천'으로 보고, 경계는 실제 윤곽에 맞춘다.
+PW = 640                      # 가려낼 때 보는 크기 (가로)
+OTHER = {"dh": 10.0, "dp": 1.6, "solid": .8, "tan": .045, "light": 1.7, "touch": .45, "share": (.08, .75)}
+# 색상각 차이 · 두 무리가 갈라진 정도 · 한 덩어리로 모인 정도 · 색 차이의 크기 · 밝기 비(넘으면 햇빛과 그늘) · 둘레가 옷에 닿은 비율 · 차지하는 몫
+
+
+def _soft(frame, m):
+    """옷 자리 안에서만 흐린 색 (바깥 색이 섞이지 않게) → (작은 Lab, 작은 옷 자리, 색 비, 밝기)."""
+    H, W = frame.shape[:2]
+    h = int(round(H * PW / W))
+    L = lab_of(cv2.resize(frame, (PW, h), interpolation=cv2.INTER_AREA))
+    m = cv2.resize(m.astype(np.uint8), (PW, h), interpolation=cv2.INTER_NEAREST) > 0
+    f = m.astype(np.float32)
+    z = np.maximum(cv2.GaussianBlur(f, (0, 0), 3.5), 1e-3)
+    g = [cv2.GaussianBlur(L[..., i] * f, (0, 0), 3.5) / z for i in range(3)]
+    return L, m, np.dstack([g[1], g[2]]) / np.maximum(g[0], 3)[..., None], g[0]
+
+
+def _contour(L, m, z, sure=None):
+    """다른 천 자리 z의 경계를 실제 윤곽에 맞춘다 (색은 많이, 밝기는 덜 본다). sure: 틀림없이 다른 천인 화소만."""
+    G = np.dstack([L[..., 0] * 1.2, 128 + L[..., 1] * 6, 128 + L[..., 2] * 6]).clip(0, 255).astype(np.uint8)
+    u = z.astype(np.uint8)
+    B = np.full(m.shape, cv2.GC_BGD, np.uint8)
+    B[m & (cv2.dilate(u, np.ones((13, 13), np.uint8)) > 0)] = cv2.GC_PR_BGD
+    B[m & z] = cv2.GC_PR_FGD
+    B[m & (cv2.erode(u, np.ones((9, 9), np.uint8)) > 0) & (sure if sure is not None else True)] = cv2.GC_FGD
+    if not (B == cv2.GC_FGD).any() or not (m & (B == cv2.GC_BGD)).any():
+        return z
+    cv2.setRNGSeed(5)
+    try:
+        cv2.grabCut(G, B, None, np.zeros((1, 65)), np.zeros((1, 65)), 4, cv2.GC_INIT_WITH_MASK)
+    except cv2.error:
+        return z
+    return ((B == cv2.GC_FGD) | (B == cv2.GC_PR_FGD)) & m
+
+
+def _lump(z, at=None):
+    """가장 큰(또는 at을 품은) 한 덩어리 → (자리, 전체에서 차지하는 몫)."""
+    z = cv2.morphologyEx(z.astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
+    k, lb, st, _ = cv2.connectedComponentsWithStats(z)
+    if k < 2:
+        return None, 0.0
+    if at is not None:
+        q = lb[max(0, at[1] - 6):at[1] + 7, max(0, at[0] - 6):at[0] + 7]
+        q = q[q > 0]
+        if not len(q):
+            return None, 0.0
+        j = int(np.bincount(q).argmax())
+    else:
+        j = 1 + int(np.argmax(st[1:, 4]))
+    return lb == j, st[j, 4] / max(1, int(z.sum()))
+
+
+def _up(z, shape):
+    return cv2.resize(z.astype(np.float32), (shape[1], shape[0]), interpolation=cv2.INTER_LINEAR) > .5
+
+
+def _split(q, n, lm):
+    """옷 자리 q를 색상각으로 두 무리로 나눠, 한 덩어리로 모인 쪽을 찾는다 → (자리, 색상각 차이, 갈라진 정도, 모인 정도, 틀림없는 화소) 또는 None."""
+    core = (cv2.erode(q.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0) & (lm > 5)
+    if core.sum() < 1200:
+        return None
+    c = np.median(n[core], 0)
+    r = float(np.hypot(*c))
+    if r < .03:
+        return None
+    u = c / r
+    ang = np.degrees(np.arctan2(n @ np.array([-u[1], u[0]]), n @ u)).astype(np.float32)
+    X = ang[core]
+    X = np.clip(X, *np.percentile(X, [2, 98])).astype(np.float32).reshape(-1, 1)
+    cv2.setRNGSeed(5)
+    _, _, C = cv2.kmeans(X, 2, None, (3, 60, 1e-3), 4, cv2.KMEANS_PP_CENTERS)
+    C = np.sort(C[:, 0])
+    f = q.astype(np.float32)
+    t = np.clip((ang - C[0]) / max(float(C[1] - C[0]), 1e-3), -1, 2) * f
+    t = cv2.GaussianBlur(t, (0, 0), 4) / np.maximum(cv2.GaussianBlur(f, (0, 0), 4), 1e-3)
+    best = None
+    hi = q & (t > .55)
+    for z in (hi, q & (t < .45)):
+        a, solid = _lump(z)
+        if a is None or (q & ~a).sum() < 600:
+            continue
+        b = q & ~a
+        dh = abs(float(np.median(ang[a]) - np.median(ang[b])))
+        dp = dh / max(1e-3, float(np.hypot(np.std(ang[a]), np.std(ang[b]))))
+        if best is None or dp * solid > best[0]:
+            best = (dp * solid, a, dh, dp, solid, t > .8 if z is hi else t < .2)
+    if best is None:
+        return None
+    return best[1:]
+
+
+def other_cloth(frame, m):
+    """옷 한 벌로 잡힌 자리 m에 섞인 다른 천(배낭) 자리. 확실하지 않으면 None (옷을 잘못 빼느니 두고, 사용자가 클릭해서 뺀다)."""
+    L, q, n, lm = _soft(frame, m)
+    got = _split(q, n, lm)
+    if got is None:
+        return None
+    a, dh, dp, solid, sure = got
+    T = OTHER
+    share = float(a.sum()) / max(1, int(q.sum()))
+    if dh < T["dh"] or dp < T["dp"] or solid < T["solid"] or not T["share"][0] < share < T["share"][1]:
+        return None
+    if float(np.median(np.hypot(n[..., 0], n[..., 1])[q])) * np.sin(np.radians(min(dh, 90))) < T["tan"]:
+        return None
+    a, _ = _lump(_contour(L, q, a, sure))
+    if a is None:
+        return None
+    b = q & ~a
+    if a.sum() < 300 or b.sum() < 600:
+        return None
+    k = float(np.median(L[a][:, 0]) / max(1.0, np.median(L[b][:, 0])))
+    d = cv2.distanceTransform(1 - a.astype(np.uint8), cv2.DIST_L2, 5)
+    rim = (d > 0) & (d < 4)
+    if not 1 / T["light"] < k < T["light"] or (rim & b).sum() < T["touch"] * rim.sum():
+        return None
+    return _up(a, frame.shape)
+
+
+def piece(frame, m, x, y, cloth):
+    """사용자가 뺄 곳으로 누른 (x, y)의 천 한 장 (배낭 등). 가를 수 없으면 None.
+    먼저 색상각으로 갈라지는 큰 덩어리를 찾아 그 안을 눌렀으면 그것 전체 (사용자가 짚었으니 기준은 느슨하게),
+    아니면 누른 곳의 색과 옷 색(cloth: 색상각·비) 가운데 누른 곳에 가까운, 가까이 이어진 자리."""
+    L, q, n, lm = _soft(frame, m)
+    h = q.shape[0]
+    px, py = int(np.clip(x * PW, 0, PW - 1)), int(np.clip(y * h, 0, h - 1))
+    got = _split(q, n, lm)
+    if got is not None:
+        z, dh, dp, solid, sure = got
+        if (dh >= 4 and dp >= .9 or dh >= 2 and dp >= 3) and solid >= .65 and z.sum() < .75 * q.sum():
+            c, _ = cv2.findContours(z.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            hull = cv2.convexHull(max(c, key=cv2.contourArea))
+            if cv2.pointPolygonTest(hull, (float(px), float(py)), True) > -4:
+                k, _ = _lump(_contour(L, q, z, sure))
+                if k is not None:
+                    return _fill(k, frame.shape)
+    S = (slice(max(0, py - 9), py + 10), slice(max(0, px - 9), px + 10))
+    if q[S].sum() < 40:
+        return None
+    a = np.median(n[S][q[S]], 0)
+    th = np.radians(cloth["hue"])
+    b = cloth["ratio"] * np.array([np.cos(th), np.sin(th)])
+    v = a - b
+    D = float(np.hypot(*v))
+    if D < .02:
+        return None
+    f = q.astype(np.float32)
+    t = np.clip((n - b) @ (v / D) / D, -1, 2).astype(np.float32) * f
+    t = cv2.GaussianBlur(t, (0, 0), 3) / np.maximum(cv2.GaussianBlur(f, (0, 0), 3), 1e-3)
+    yy, xx = np.mgrid[:h, :PW]
+    z, _ = _lump(q & (t > .5) & (np.hypot(xx - px, yy - py) < .11 * PW), (px, py))
+    if z is None or z.sum() < 120 or z.sum() > .8 * q.sum():
+        return None
+    k, lb = cv2.connectedComponents(_contour(L, q, z).astype(np.uint8))             # 누른 곳과 이어진 것만
+    g = lb[S][lb[S] > 0]
+    return _fill(lb == np.bincount(g).argmax(), frame.shape) if len(g) else None
+
+
+def _fill(z, shape):
+    """버클·끈 구멍을 메우고 원래 크기로."""
+    z = cv2.morphologyEx(z.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+    c, _ = cv2.findContours(z, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    cv2.drawContours(z, c, -1, 1, -1)
+    return _up(z > 0, shape)
+
+
+def _tint(lab, z):
+    """자리 z의 색 (색상각, 진하기 비)."""
+    X = np.median(lab[z], 0)
+    return float(np.degrees(np.arctan2(X[2], X[1]))), float(np.hypot(X[1], X[2]) / max(float(X[0]), 3))
+
+
+def _kin(lab, w, m, c, off):
+    """총·끈에 끊긴 같은 옷의 다른 조각(반대쪽 소매 등): 가깝고, 옷 색 c와 비슷한 곳이 많은 것만 → 조각들."""
+    H, W = m.shape
+    k, lb, st, _ = cv2.connectedComponentsWithStats((w > .4).astype(np.uint8))
+    if k < 3 or not m.any():
+        return []
+    near = np.abs(hdiff(np.degrees(np.arctan2(lab[..., 2], lab[..., 1])), c["hue"])) < 13
+    near &= np.abs(np.log(np.maximum(np.hypot(lab[..., 1], lab[..., 2]) / np.maximum(lab[..., 0], 3), 1e-3) / max(c["ratio"], 1e-3))) < .55
+    veto = _tint(lab, off)[0] if off.any() else None         # 이미 뺀 천(배낭)에 더 가까운 조각은 넣지 않는다
+    n0, seen, out, left = int(m.sum()), m.copy(), [], set(range(1, k))
+    while True:                                              # 붙인 조각에서 다시 가까운 조각으로
+        d, add = cv2.distanceTransform(1 - seen, cv2.DIST_L2, 5), False
+        for j in sorted(left):
+            z = lb == j
+            if st[j, 4] < max(400, .03 * n0) or (m[z] > 0).mean() > .5 or near[z].mean() < .35:
+                left.discard(j)
+            elif d[z].min() < .07 * W:
+                left.discard(j)
+                h = _tint(lab, z)[0]
+                if veto is None or abs(hdiff(h, c["hue"])) < abs(hdiff(h, veto)):
+                    seen[z], add = 1, True
+                    out.append(z)
+        if not add:
+            return out
+
+
+def garment(frame, find, x, y, outs=(), auto=True):
+    """기준 화면에서 누른 옷 한 벌과 그 색 (중간본 51): 배낭처럼 색이 다른 천은 빼고 잰다.
+    find(색) → 그 색의 옷 자리(0~1). outs: 사용자가 뺀 곳 [(x, y), …]. auto: 다른 천을 스스로 빼기.
+    → (색(curve까지), 옷 자리 0/1, 뺀 자리 0/1, 스스로 뺀 것이 있는지)"""
+    f = _fit(frame)
+    H, W = f.shape[:2]
+    c = pick(f, x, y)
+    px, py = int(np.clip(x * W, 0, W - 1)), int(np.clip(y * H, 0, H - 1))
+    lab = cv2.GaussianBlur(lab_of(f), (0, 0), 3.0)
+    off, found = np.zeros((H, W), bool), False
+    grow = lambda z: cv2.dilate(z.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0       # noqa: E731
+    for turn in range(2):                                    # 두 번째는 옷만 잰 색으로 (처음엔 누른 자리 색이라 반대쪽 소매가 빠지기도 한다)
+        w = find(c)
+        if w.shape[:2] != (H, W):
+            w = cv2.resize(w, (W, H), interpolation=cv2.INTER_AREA)
+        w = w * (1 - off)
+        m = _one_cloth(w, x, y)
+        z = other_cloth(f, m) if auto and m.any() else None
+        if z is not None:
+            if z[max(0, py - 4):py + 5, max(0, px - 4):px + 5].mean() > .5:              # 배낭을 누른 것: 배낭이 고른 천
+                z = (m > 0) & ~z
+            off, found = off | grow(z), True
+            m = ((m > 0) & ~off).astype(np.uint8)
+        if not m.any():
+            break
+        c = refine(f, w, x, y, c, m)
+    if not m.any():
+        c = pick(f, x, y)
+        w = find(c)
+        m = _one_cloth(cv2.resize(w, (W, H), interpolation=cv2.INTER_AREA) if w.shape[:2] != (H, W) else w, x, y)
+        return refine(f, w, x, y, c), m, np.zeros((H, W), np.uint8), False
+    if auto:
+        for q in _kin(lab, w * (1 - off), m, c, off):        # 다른 조각에도 배낭이 섞여 있을 수 있어 조각마다 가려낸다
+            z = other_cloth(f, q.astype(np.uint8))
+            if z is not None:
+                r = q & ~z
+                if abs(hdiff(_tint(lab, z)[0], c["hue"])) < abs(hdiff(_tint(lab, r)[0], c["hue"])):
+                    z, r = r, z
+                off, q, found = off | grow(z), r, True
+            m[q & ~off] = 1
+        m[off] = 0
+    for ox, oy in outs:
+        z = piece(f, m, ox, oy, c)
+        if z is None:                                        # 색으로 못 가르면 누른 둘레만
+            z = np.zeros((H, W), np.uint8)
+            cv2.circle(z, (int(ox * W), int(oy * H)), int(W * .03), 1, -1)
+        off |= grow(z)
+        k = (m > 0) & ~off
+        if k.sum() < 300:
+            raise ValueError("이곳을 빼면 색을 잴 옷이 남지 않습니다")
+        m = k.astype(np.uint8)
+    return refine(f, w, x, y, c, m), m, off.astype(np.uint8), found
+
+
+def refine(frame, w, x, y, c, m=None):
     """클릭한 색을 그 옷 전체에서 다시 잰다 (누른 자리의 밝기·주름에 따라 색이 달라지지 않게).
-    curve: 옷 안의 밝기 순위(Q)마다 [밝기, a, b] — 그늘과 빛 받는 곳의 색이 다른 것까지."""
+    curve: 옷 안의 밝기 순위(Q)마다 [밝기, a, b] — 그늘과 빛 받는 곳의 색이 다른 것까지. m: 잴 자리를 이미 알면 그것."""
     f = _fit(frame)
     H, W = f.shape[:2]
     if w.shape[:2] != (H, W):
         w = cv2.resize(w, (W, H), interpolation=cv2.INTER_AREA)
     lab = cv2.GaussianBlur(lab_of(f), (0, 0), 1.2)
-    m = _one_cloth(w, x, y)
+    m = _one_cloth(w, x, y) if m is None else m
     e = cv2.erode(m, np.ones((5, 5), np.uint8))
     m = e if e.sum() > 1500 else m
     X = lab[m > 0]
@@ -449,11 +703,36 @@ def refine(frame, w, x, y, c):
             "rgb": [int(round(float(np.clip(v, 0, 1)) * 255)) for v in bgr[::-1]], "curve": np.round(np.c_[Lq, ab], 2).tolist()}
 
 
-def keep_for(src, dst):
-    """'원본 색 남기기'의 처음 값: 두 옷 색이 비슷하면(갈색→카키) 조금 남기고, 많이 다르면(빨강→파랑) 남기지 않는다."""
-    if min(src["ratio"], dst["ratio"]) < MIN_RATIO:
-        return 0.0
-    return round(round(KEEP * float(1 - ss(abs(hdiff(src["hue"], dst["hue"])), 42, 62)) / .05) * .05, 2)
+def gauge(frame, w, dst):
+    """바꾼 화면의 옷(w)을 기준 옷(dst)과 견주어 잰다 (중간본 51) →
+    {"hue": 색상각 차이(도), "k": 진하기 몇 배, "light": 밝기 몇 배, "d": 색 거리(같은 밝기로 맞춘 a·b)} 또는 None.
+    밝기 순위마다 견주므로 그늘은 그늘끼리, 빛 받는 곳은 빛 받는 곳끼리 본다."""
+    f = _fit(frame)
+    H, W = f.shape[:2]
+    if w is None:
+        return None
+    if w.shape[:2] != (H, W):
+        w = cv2.resize(w, (W, H), interpolation=cv2.INTER_AREA)
+    m = cv2.erode((w > .75).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    if m.sum() < 400:
+        m = w > .6
+    X = cv2.GaussianBlur(lab_of(f), (0, 0), 1.2)[m]
+    X = X[X[:, 0] > 4]
+    if len(X) < 200:
+        return None
+    if dst.get("curve"):
+        R = np.array(dst["curve"], np.float64)
+    else:
+        R = np.linspace(.6, 1.5, len(Q)) * max(dst["l"], 4)
+        R = np.c_[R, dst["ratio"] * R * np.cos(np.radians(dst["hue"])), dst["ratio"] * R * np.sin(np.radians(dst["hue"]))]
+    Lq = np.percentile(X[:, 0], Q)
+    ab = np.array([np.median(X[np.abs(X[:, 0] - v) < max(.8, .05 * v)][:, 1:], 0) for v in Lq])
+    j = slice(2, -2)                                         # 맨 어두운·밝은 끝은 잡음이 많다
+    A, B = ab[j] / Lq[j, None], R[j, 1:] / np.maximum(R[j, :1], 1)
+    za, zb = (A[:, 0] + 1j * A[:, 1]), (B[:, 0] + 1j * B[:, 1])
+    rot = np.angle(np.sum(za * np.conj(zb)))
+    return {"hue": round(float(np.degrees(rot)), 1), "k": round(float(np.abs(za).mean() / max(1e-3, np.abs(zb).mean())), 3),
+            "light": round(float(np.median(Lq) / max(1.0, np.median(R[:, 0]))), 3), "d": round(float(np.mean(np.abs(za - zb) * R[j, 0])), 2)}
 
 
 COLOR_NAMES = ((20, "붉은색"), (45, "붉은 갈색"), (68, "갈색"), (88, "누런 카키"), (112, "올리브"), (165, "녹색"), (215, "청록"), (290, "파란색"), (330, "보라색"), (361, "붉은색"))
@@ -771,16 +1050,22 @@ class Skip:
         self.M = {int(f): np.float64([[1, 0, 0], [0, 1, 0]])}        # 프레임 → 고른 화면에서 그 화면으로
 
     @classmethod
-    def at(cls, plan, frame, f, x, y):
-        """화면의 (x, y: 0~1)에서 색이 바뀌는 자리 가운데 누른 곳과 비슷한 한 덩어리."""
+    def at(cls, plan, frame, f, x, y, cloth=False):
+        """화면의 (x, y: 0~1)에서 색이 바뀌는 자리 가운데 누른 곳과 비슷한 한 덩어리.
+        cloth: 옷에 붙은 다른 천(배낭)을 누른 것이면 그 천 전체 (중간본 51부터, 그 전에 뺀 자리는 예전 그대로)."""
         fr = _fit(frame)
         H, W = fr.shape[:2]
         w = plan.mask(fr, f)
         px, py = int(np.clip(x * W, 0, W - 1)), int(np.clip(y * H, 0, H - 1))
         q, room = _small_lab(fr, w)
         sx, sy = min(639, int(px * 640 / W)), min(q.shape[0] - 1, int(py * 640 / W))
+        z = None
+        if cloth and w[max(0, py - 14):py + 15, max(0, px - 14):px + 15].max() > .3:
+            z = piece(fr, _one_cloth(w, x, y), x, y, {"hue": float(plan.hm[f]), "ratio": float(plan.rm[f])})
+            if z is not None and (z.sum() < .004 * W * H or z[:3].any() or z[:, :3].any() or z[:, -3:].any()):
+                z = None                                             # 작은 얼룩이거나, 화면 위·옆까지 닿은 넓은 배경
         area = _spread(q.copy(), [(sx, sy)], room)
-        if area.mean() > AREA:
+        if z is None and area.mean() > AREA:
             inner = cv2.erode(area, np.ones((7, 7), np.uint8))
             ys, xs = np.nonzero(inner if inner.any() else area)
             t = np.random.default_rng(3).permutation(len(xs))[:60]
@@ -799,6 +1084,11 @@ class Skip:
         m = (lb == lb[py - b, px - a]).astype(np.uint8)
         g = max(3, int(W * .004)) | 1
         m = cv2.dilate(cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((g * 2 + 1,) * 2, np.uint8)), np.ones((g, g), np.uint8))
+        if z is not None:
+            z = cv2.dilate(z.astype(np.uint8), np.ones((g, g), np.uint8))
+            xs, ys = np.nonzero(z.any(0))[0], np.nonzero(z.any(1))[0]
+            a, b = int(xs[0]), int(ys[0])
+            m = z[b:ys[-1] + 1, a:xs[-1] + 1]
         m = cv2.copyMakeBorder(m, 8, 8, 8, 8, cv2.BORDER_CONSTANT)
         return cls(cv2.GaussianBlur(m.astype(np.float32), (0, 0), 2.0), a - 8, b - 8, f)
 

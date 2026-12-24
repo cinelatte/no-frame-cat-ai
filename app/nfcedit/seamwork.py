@@ -342,6 +342,12 @@ class SeamJob:
         """시험용으로 기억해 둔 보정 프레임을 버린다."""
         self._memo = {}
 
+    tick = None                          # 틈틈이 부를 것 (멈춤·쉬기)
+
+    def _tick(self):
+        if self.tick:
+            self.tick()
+
     def zone_frames(self, dec, method="opencv"):
         p = dec["plan"]
         self.job._set_method(method)
@@ -353,8 +359,10 @@ class SeamJob:
             memo = self._memo.setdefault(id(fam), {})
         proc = self.proc(p, memo)
         for x in dec["a_pos"]:
+            self._tick()
             yield self.job._frame_at([p], proc, 0, x, method)
         for x in dec["b_pos"]:
+            self._tick()
             yield self.job._frame_at([p], proc, 1, x, method)
 
     def timeline_frames(self, dec, pad=40, method="opencv", plain=False):
@@ -370,6 +378,7 @@ class SeamJob:
             out += list(self.zone_frames(dec, method))
         z1 = len(out)
         for i in range(b_from + post, min(self.B.n, b_from + post + pad)):
+            self._tick()
             f = self.raw_b(i) if plain else self.get_b(i)
             out.append(gfx(f, self.b0 + i) if gfx else f)
         return out, z0, z1

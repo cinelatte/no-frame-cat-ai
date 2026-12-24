@@ -1793,6 +1793,65 @@ class GenDefects(unittest.TestCase):
         self.assertEqual(gc.cuts_of([np.uint8(a + i) for i in range(24)]), [])
 
 
+
+class FasterSameTest(unittest.TestCase):
+    """중간본 51: 나눠 계산해도 결과는 한 값도 다르지 않다."""
+
+    def test_colour_and_sharpness(self):
+        import cv2
+        import numpy as np
+        from nfc import grade, texture
+        r = np.random.default_rng(3)
+        im = cv2.GaussianBlur(r.integers(0, 256, (400, 640, 3), np.uint8), (0, 0), 1.2)
+        g = grade.Grade.__new__(grade.Grade)
+        g.ok, g.table = True, r.integers(-40, 40, (grade.Q ** 3, 3)).astype(np.int16)
+        g.drift_luts = [np.stack([np.clip(np.arange(256) * k + 3, 0, 255).astype(np.uint8) for k in (.9, 1.05, 1.1)])]
+        ch = cv2.split(im)
+        cb = cv2.merge([cv2.LUT(ch[c], g.drift_luts[0][c]) for c in range(3)])
+        q = (cb >> 1).astype(np.uint32)
+        want = np.clip(cb.astype(np.int16) + g.table[(q[..., 0] * grade.Q + q[..., 1]) * grade.Q + q[..., 2]], 0, 255).astype(np.uint8)
+        self.assertTrue(np.array_equal(g.apply(im, 0), want))
+        f = im.astype(np.float32)
+        want = np.clip(f + .8 * (f - cv2.GaussianBlur(f, (0, 0), texture.SIGMA * 640 / 1920.0)), 0, 255).astype(np.uint8)
+        self.assertTrue(np.array_equal(texture.apply_sharp(im, .8), want))
+
+    def test_parallel_order_and_nesting(self):
+        from nfc import par
+        self.assertEqual(par.run(lambda x: sum(par.run(lambda y: x * y, range(5))), range(40)), [x * 10 for x in range(40)])
+
+
+class PreTrialTest(unittest.TestCase):
+    """중간본 51: 체크리스트를 보는 동안 미리 하는 시험."""
+
+    def test_rests_while_editing_or_playing(self):
+        import threading
+        import time
+        from nfcedit.seams import _Quiet
+
+        class A:
+            playing, _user_at = True, 0.0
+
+        class C:
+            def check(self):
+                pass
+        a, pre = A(), {"fast": False}
+        t = threading.Thread(target=_Quiet(C(), a, pre).check, daemon=True)
+        t.start()
+        time.sleep(.4)
+        self.assertTrue(t.is_alive())                       # 재생 중에는 쉰다
+        pre["fast"] = True
+        t.join(2)
+        self.assertFalse(t.is_alive())                      # '이대로 작업'을 누르면 쉬지 않는다
+        a.playing, a._user_at, pre["fast"] = False, time.time(), False
+        t = threading.Thread(target=_Quiet(C(), a, pre).check, daemon=True)
+        t.start()
+        time.sleep(.3)
+        self.assertTrue(t.is_alive())                       # 방금 편집했으면 잠시 쉰다
+        a._user_at = 0
+        t.join(2)
+        self.assertFalse(t.is_alive())
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -1904,8 +1963,6 @@ class OutfitTest(unittest.TestCase):
         self.assertAlmostEqual(got(bright=1.0)["l"], c["l"], delta=1.8)                    # 끝까지 옮기면 기준만큼
         self.assertLess(got(mult=0.0)["ratio"], .06)
         self.assertTrue(np.array_equal(P.apply(ims[0], 0, keep=.35, bright=.3)[:20, :300], ims[0][:20, :300]))
-        self.assertAlmostEqual(outfit.keep_for({"hue": 54, "ratio": .53}, {"hue": 87, "ratio": .5}), .35, delta=.01)
-        self.assertEqual(outfit.keep_for({"hue": 30, "ratio": .8}, {"hue": 270, "ratio": .8}), 0)
 
     def test_later_grade_does_not_move_cloth(self):
         """뒤에 걸리는 색감 맞춤(컷 연결)이 옷 색을 밀어도, 다 걸린 뒤의 옷 색은 그대로다."""
@@ -1937,14 +1994,15 @@ class OutfitTest(unittest.TestCase):
         from nfc import outfit
         from nfcedit import aiapi, aioutfit as ao
         for i, x in enumerate("ABCD"):
-            r = ao.read_pick('{"best":"%s","second":"A","brightness":"too_dark","strength":"ok","sure":0.7,"why":"비슷합니다"}' % x)
-            self.assertEqual(r["keep"], ao.KEEPS[ao.SHUFFLE[i]])
+            r = ao.read_pick('{"best":"%s","second":"A","brightness":"too_dark","sure":0.7,"why":"비슷합니다"}' % x)
+            self.assertEqual(r["i"], ao.SHUFFLE[i])
             self.assertEqual(r["tips"], ["옷 밝기를 조금 밝게"])
         self.assertRaises(aiapi.AIError, ao.read_pick, '{"best":"Z"}')
         self.assertRaises(aiapi.AIError, ao.read_check, '{"x":1}')
         ims = [self._img() for _ in range(3)]
-        n = [p for p in ao.pick_parts(ims[0], ims + ims[:1]) if not isinstance(p, str)]
-        self.assertEqual(len(n), 5)
+        ps = ao.pick_parts(ims[0], [{"out": x, "g": {"hue": h}} for x, h in zip(ims + ims[:1], (0, -8, 9, 1))])
+        self.assertEqual(len([p for p in ps if not isinstance(p, str)]), 5)
+        self.assertIn("8 degrees browner", " ".join(p for p in ps if isinstance(p, str)))          # 잰 색 차이를 함께 알린다
         got = ao.read_check('{"mistakes":[{"kind":"spill","cell":"e4","where":"왼쪽","sure":0.9},{"kind":"missed","cell":"Z9","where":"","sure":1},{"kind":"x","cell":"A1"},"bad"]}')
         self.assertEqual([(m["kind"], m["col"], m["row"]) for m in got], [("spill", 4, 3)])
         P = self._plan({"hue": 77.0, "ratio": .4}, ims)
@@ -2003,6 +2061,98 @@ class OutfitTest(unittest.TestCase):
         self.assertEqual(ao.tone_words(100)[0], ("갈색 쪽", "초록 쪽"))
         got = ao.read_check('{"mistakes":[{"frame":3,"kind":"spill","cell":"E4","where":"뺨","sure":0.9},{"kind":"spill","cell":"A1","where":"","sure":1}]}')
         self.assertEqual([m["frame"] for m in got], [2, 0])
+
+    @staticmethod
+    def _soldier(pack=(38, 74, 78), seed=2):
+        """갈색 회색 옷(가운데 큰 네모)에 올리브 배낭(그 안의 네모). BGR."""
+        import numpy as np
+        im = np.zeros((540, 960, 3), np.uint8)
+        im[:] = (70, 48, 26)
+        im[60:520, 280:680] = (48, 60, 70)
+        im[160:400, 380:580] = pack
+        r = np.random.default_rng(seed).integers(-2, 3, im.shape)
+        return np.clip(im.astype(int) + r, 0, 255).astype(np.uint8)
+
+    def _garment(self, im, x, y, **k):
+        from nfc import outfit
+        sc = outfit.scan_still({0: im}, {0}, self._No())
+        return outfit.garment(im, lambda c: outfit.Plan(sc, c, c).mask(im, 0), x, y, **k)
+
+    def test_backpack_is_left_out(self):
+        """중간본 51: 기준 옷을 어디서 클릭해도 배낭은 저절로 빠지고, 끄면 섞이고, 클릭해서도 뺀다."""
+        from nfc import outfit
+        im = self._soldier()
+        coat, pack = outfit.pick(im, .33, .5), outfit.pick(im, .5, .5)
+        self.assertGreater(abs(outfit.hdiff(pack["hue"], coat["hue"])), 12)
+        for x, y in ((.33, .5), (.66, .6), (.5, .2), (.5, .9)):
+            c, m, off, found = self._garment(im, x, y)
+            self.assertTrue(found)
+            self.assertLess(abs(outfit.hdiff(c["hue"], coat["hue"])), 2)
+            self.assertGreater(off[290, 480], 0)
+            self.assertEqual(m[290, 480], 0)
+        c, _, _, found = self._garment(im, .33, .5, auto=False, outs=[(.5, .5)])
+        self.assertFalse(found)
+        self.assertLess(abs(outfit.hdiff(c["hue"], coat["hue"])), 2)
+        c, m, _, _ = self._garment(im, .5, .5)                                             # 배낭을 누르면 배낭 색
+        self.assertLess(abs(outfit.hdiff(c["hue"], pack["hue"])), 3)
+        plain = self._soldier(pack=(48, 60, 70))
+        c, m, off, found = self._garment(plain, .33, .5)                                   # 배낭이 없으면 아무것도 빼지 않는다
+        self.assertFalse(found or off.any())
+
+    def test_lit_half_is_not_another_cloth(self):
+        """햇빛 받는 반쪽(밝기가 크게 다름)은 다른 천이 아니다."""
+        import numpy as np
+        im = self._soldier(pack=(48, 60, 70)).astype(np.float32)
+        im[60:520, 480:680] = im[60:520, 480:680] * [1.75, 2.3, 2.55]
+        _, _, off, found = self._garment(np.clip(im, 0, 255).astype(np.uint8), .33, .5)
+        self.assertFalse(found or off.any())
+
+    def test_target_backpack_skip_takes_only_backpack(self):
+        """새 색 쪽 '여기는 빼기': 배낭만 원래 색으로, 옷은 새 색 그대로. 예전에 뺀 자리(cloth 없음)는 예전 계산."""
+        import numpy as np
+        from nfc import outfit
+        im = self._soldier(pack=(34, 72, 100))
+        im[60:520, 280:680][:100] = im[60:520, 280:680][-100:]
+        coat = np.zeros(im.shape[:2], bool)
+        coat[60:520, 280:680] = True
+        im2 = im.copy()
+        im2[coat] = np.clip(im2[coat].astype(int) + (-14, -2, 20), 0, 255)
+        sc = outfit.scan(lambda i: im2, 3, self._No())
+        P = outfit.Plan(sc, outfit.pick(im2, .33, .5), {"hue": 100.0, "ratio": .3})
+        self.assertGreater(P.mask(im2, 0)[290, 480], .5)
+        P.skips = [outfit.Skip.at(P, im2, 0, .5, .5, True)]
+        w = P.mask(im2, 0)
+        self.assertLess(w[180:380, 400:560].max(), .3)
+        self.assertGreater(w[180:380, 300:360].min(), .7)
+
+    def test_gauge_and_fit(self):
+        """재기: 기준과 같은 색이면 거의 0, 진하게 만들면 그 배수. 진하기 맞추기는 1배로."""
+        from nfc import outfit
+        from nfcedit import outfitdesk as od
+        ims, P = self._curved()
+        w = P.mask(ims[0], 0)
+        g = outfit.gauge(P.apply(ims[0], 0, w=w), w, P.dst)
+        self.assertLess(abs(g["hue"]), 3)
+        g2 = outfit.gauge(P.apply(ims[0], 0, w=w, mult=2.0), w, P.dst)
+        self.assertAlmostEqual(g2["k"] / g["k"], 2.0, delta=.15)
+        self.assertIn("진함", od.say(g2, P.dst)["text"])
+        d = od.OutfitDesk.__new__(od.OutfitDesk)
+        v, g3, _ = d._fit_mult(P, ims[0], 0, w, {"keep": .35, "bright": .3, "mult": 1.0, "tone": 0.0}, P.dst)
+        self.assertAlmostEqual(g3["k"], 1, delta=.04)
+        self.assertNotEqual(v["mult"], 1.0)
+        self.assertTrue(od.farther({"hue": 2, "light": 1.0}, {"hue": 9, "light": 1.0}))
+        self.assertFalse(od.farther({"hue": 9, "light": 1.0}, {"hue": 2, "light": 1.02}))
+
+    def test_check_leaves_skipped_places(self):
+        """AI가 일부러 뺀 자리를 '빠진 옷'으로 짚어도 버린다."""
+        import numpy as np
+        from nfcedit import aioutfit as ao
+        ims = [self._img() for _ in range(3)]
+        P = self._plan({"hue": 77.0, "ratio": .4}, ims)
+        w = np.zeros(ims[0].shape[:2], np.float32)
+        m = {"kind": "missed", "col": 6, "row": 4}
+        self.assertIsNotNone(ao.spot(P, ims[0], 0, w, m))
+        self.assertIsNone(ao.spot(P, ims[0], 0, w, m, np.ones_like(w)))
 
     def test_ops_first_and_one_undo(self):
         from nfcore import ops, resolve

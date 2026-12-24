@@ -13,6 +13,8 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from nfc import par
+
 SIZE = (480, 270)
 WEIGHTS = {"pop": 1.0, "wobble": 1.0, "jerk": 1.0, "blur": 1.0, "tone": 1.0}
 
@@ -126,7 +128,7 @@ def score(frames, z0, z1, base_pad=8):
     n = len(frames)
     c0 = max(1, z0 - CORE_PRE)
     c1 = min(n - 1, min(max(z1, z0), z0 + CORE_POST) + 4)
-    ps = [pair_stats(frames[i - 1], frames[i]) for i in range(1, n)]     # ps[i-1]: i-1 → i
+    ps = par.run(lambda i: pair_stats(frames[i - 1], frames[i]), range(1, n))     # ps[i-1]: i-1 → i
     fs = [frame_stats(g) for g in frames]
     inside = set(range(c0, c1 + 1))
     outside = [i for i in range(1, n) if i not in inside] or list(range(1, n))

@@ -68,6 +68,7 @@ class Api:
         self._dialogs = dialogs                      # 파일 고르기 창 (창 프로그램이 넣어 준다)
         self._log = logmod.get(data_dir)
         self._engine = {"state": "준비 중", "detail": ""}
+        self._user_at = 0.0
         self._layout_seen = None
         self._settings = self._load_settings()
         self._settings["compare"] = False        # 비교 화면은 프로그램을 켤 때 늘 꺼진 채로 (쓰는 동안 켜고 끄는 것만)
@@ -577,6 +578,7 @@ class Api:
             pass
 
     def _changed(self, extra=None):
+        self._user_at = time.time()          # 사용자가 방금 편집함 (미리 해 두는 일은 잠시 쉰다)
         self._schedule_reload()
         out = {"view": self._view()}
         if extra:
@@ -1465,7 +1467,7 @@ class Api:
                 self._seams.on_still(job, what)
             except Exception:      # noqa: BLE001
                 self._log.exception("정지 구간 알림 실패")
-        if job.kind in ("seam", "seamapply", "seamprep", "seamzone", "fxr", "seamkind", "seamsimple"):
+        if job.kind in ("seam", "seamapply", "seamprep", "seamzone", "fxr", "seamkind", "seamsimple", "seampre"):
             if what == "done":
                 try:
                     self._seams.on_done(job)
@@ -1478,8 +1480,8 @@ class Api:
                 if job.kind in ("seamzone", "fxr") and what == "error":
                     self._seams.fails[job.key] = self._seams.fails.get(job.key, 0) + 1
                     self._notify({"type": "error", "text": f"{job.label}을(를) 만들지 못했습니다. 기록 폴더의 editor.log를 봐 주세요."})
-                elif job.kind in ("seam", "seamapply", "seamprep", "seamkind", "seamsimple"):
-                    if what == "error":
+                elif job.kind in ("seam", "seamapply", "seamprep", "seamkind", "seamsimple", "seampre"):
+                    if what == "error" or job.kind == "seampre":
                         self._seams.on_error(job)
                     elif job.kind == "seamkind":
                         self._seams.kind_wait.discard(str(job.key or "")[len("kind-"):])      # 가벼운 판단만 그만둠: 하던 무거운 일은 그대로
@@ -2005,6 +2007,11 @@ class Api:
     @safe
     def outfit_pick_ref(self, x, y):
         return self._outfit.pick_ref(float(x), float(y))
+
+    @safe
+    def outfit_ref_fix(self, tool, x=0, y=0):
+        """기준 화면에서 배낭 등을 빼기·되돌리기·자동 빼기 켬끔."""
+        return self._outfit.ref_fix(tool, float(x or 0), float(y or 0))
 
     @safe
     def outfit_target(self, clip_id, pos):

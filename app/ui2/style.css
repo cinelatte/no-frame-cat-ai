@@ -957,3 +957,13 @@ h4.aiH { font-size: 16px; font-weight: 800; letter-spacing: .01em; color: #fff; 
 .gdT { display: flex; gap: 8px; align-items: center; margin: 7px 0 3px; font-size: 12px; } .gdK { color: #ffd666; } .gdC.lv3 .gdK { color: #ff9a8d; } .gdW { font-size: 12px; line-height: 1.5; } .gdB { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
 .gdNone { margin: 12px 0; padding: 12px; border-radius: 6px; background: var(--field); font-size: 13px; }
 .gdM { position: absolute; bottom: 2px; height: 7px; border-radius: 3px; background: #ffd666; box-shadow: 0 0 0 1px #1b1b1b; cursor: pointer; z-index: 6; } .gdM.lv3 { background: #ff7a6b; } .gdM.on { box-shadow: 0 0 0 2px #fff; }
+
+/* 중간본 51: 기준 화면에서 빼기 · 잰 결과 */
+.ofcut { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-height: 28px; margin-top: 6px; font-size: 12.5px; }
+.ofi.aim { cursor: crosshair; outline: 2px solid var(--accent); outline-offset: -2px; }
+.ofsay { color: #ffc46b; font-style: normal; font-size: 12px; } .ofsay.near { color: #a6f04a; }
+.of4 .ofsay { display: block; margin-top: 2px; }
+.ofcards.pick { grid-template-columns: repeat(4, minmax(0, 1fr)); } .ofcards.pick .p > div { position: relative; }
+.ofcards.pick u { position: absolute; right: 4px; top: 4px; text-decoration: none; background: #a6f04a; color: #17210a; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 4px; }
+.ofcards.pick .t { flex-wrap: wrap; } .ofnear { font-style: normal; font-size: 11px; color: #a6f04a; border: 1px solid #a6f04a; border-radius: 4px; padding: 0 5px; }
+.ofscene > div { margin-top: 3px; }

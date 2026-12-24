@@ -21,6 +21,8 @@ from .flowutil import flow, gray_norm, valid_mask, warp
 SIZE = (640, 360)       # 짝짓기용 축소 크기
 BINS = 32               # 곡선을 만들 때 나누는 구간 수
 MIN_N = 40              # 구간마다 필요한 최소 점 수
+from . import par
+
 N3 = 17                 # 색별 보정 격자 크기
 LAM = 30.0              # 자료가 적은 칸을 0 쪽으로 당기는 세기
 LIMIT = 20.0            # 색별 보정 한도 (0~255 단위)
@@ -203,9 +205,16 @@ class Grade:
         if self.drift_luts is None:
             self.set_drift([np.ones(3)])
         luts = self.drift_luts[min(max(k, 0), len(self.drift_luts) - 1)]
-        ch = cv2.split(frame)
-        cb = cv2.merge([cv2.LUT(ch[c], luts[c]) for c in range(3)])
-        q = (cb >> 1).astype(np.uint32)                              # Q=128: 0~255 -> 0~127
-        idx = (q[..., 0] * Q + q[..., 1]) * Q + q[..., 2]
-        res = self.table[idx]
-        return np.clip(cb.astype(np.int16) + res, 0, 255).astype(np.uint8)
+        lut = np.stack([luts[c] for c in range(3)], 1).reshape(1, 256, 3).astype(np.uint8)
+        out = np.empty_like(frame)
+
+        def band(y):                                                 # 가로 띠로 나눠 여러 코어로 (화소마다 따로 하는 계산이라 결과는 같다)
+            for y0 in range(y.start, y.stop, 16):                    # 작은 덩이로: 큰 표를 찾는 동안 기억 장치를 덜 오간다
+                z = slice(y0, min(y.stop, y0 + 16))
+                cb = cv2.LUT(frame[z], lut)
+                q = (cb >> 1).astype(np.intp)                        # Q=128: 0~255 -> 0~127
+                res = np.take(self.table, (q[..., 0] * Q + q[..., 1]) * Q + q[..., 2], axis=0, mode="clip")
+                res += cb
+                out[z] = np.clip(res, 0, 255, out=res)
+        par.rows(band, frame.shape[0])
+        return out

@@ -17,7 +17,7 @@ GROUPS = {   # 말풍선 묶음: (수를 세는 일, 묶음을 이어 주는 일
 }
 CUT_KINDS = {"seamkind", "seamstill", "seamsimple", "seam", "seamapply", "seamprep"}
 CUT_WORK = {"seamsimple", "seam", "seamapply", "seamprep"}
-STAGE = {"seamkind": "컷 연결 판단하는 중", "seamstill": "정지 구간 찾는 중", "seam": "이음매 만드는 중",
+STAGE = {"seamkind": "컷 연결 판단하는 중", "seamstill": "정지 구간 찾는 중", "seam": "이음매 만드는 중", "seampre": "이음매 만드는 중",
          "seamsimple": "바로 붙이는 중", "seamapply": "적용하는 중", "seamprep": "처리 화면 준비하는 중",
          "colormatch": "색감 맞추는 중"}
 SMALL = [   # 말풍선에만: (일 종류, 영어 문구)
@@ -127,12 +127,17 @@ class Tasks:
             waits = ["-".join(p) for p in list(self.api._seams.go)]
         except Exception:       # noqa: BLE001
             waits = []
+        # 미리 시험하던 자리를 '이대로 작업'으로 넘기면 그때부터 보통 작업처럼 보인다 (그전에는 알리지 않는다: 사용자가 시킨 일이 아니다)
+        pre = getattr(getattr(self.api, "_seams", None), "pre", None)
+        prej = [j for j in pend if j.kind == "seampre"] if pre and pre.get("fast") else []
         with self._lock:
+            if prej:
+                self.b.setdefault("cutwork", {"tags": set(), "done": set()})["tags"].add(prej[0].tag)
             for g, (count, keep) in GROUPS.items():       # 노캣 말풍선: 묶음 전체에서 끝난 곳 수
                 b = self.b.get(g)
                 if not b:
                     continue
-                if not any(k in kinds for k in keep):
+                if not any(k in kinds for k in keep) and not (g == "cutwork" and prej):
                     del self.b[g]
                     continue
                 live_tags = {j.tag or f"job{j.id}" for j in pend if j.kind in CUT_KINDS}
@@ -147,6 +152,8 @@ class Tasks:
             for j in pend:
                 if j.tag and j.kind in CUT_KINDS:
                     live.setdefault(j.tag, []).append(j)
+            for j in prej:
+                live.setdefault(j.tag, []).append(j)
             for tag in [t for t in self.t if t not in live]:
                 del self.t[tag]
             for tag in waits:

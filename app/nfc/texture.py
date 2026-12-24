@@ -14,6 +14,7 @@
 import cv2
 import numpy as np
 
+from . import par
 from .flowutil import flow, gray_norm
 
 SIGMA = 1.2            # 세부 질감을 가르는 흐림 정도 (1080p 기준)
@@ -98,8 +99,11 @@ def sharp_amount(a_frames, b_frames, weights=None):
             picks.append(0.0)
             continue
         best = (abs(e0 - ea), 0.0)
-        for amt in steps:
-            e = lap_var(apply_sharp(f, float(amt) * max(w, 1e-3), SEAM_SIGMA), mask)
+        x = f.astype(np.float32)                                  # 흐린 화면은 강도와 상관없으니 한 번만 만든다 (전에는 강도마다)
+        d = x - cv2.GaussianBlur(x, (0, 0), SEAM_SIGMA * f.shape[1] / 1920.0)
+        es = par.run(lambda amt: lap_var(np.clip(x + float(amt) * max(w, 1e-3) * d, 0, 255).astype(np.uint8)
+                                         if abs(float(amt) * max(w, 1e-3)) >= 1e-3 else f, mask), steps)
+        for amt, e in zip(steps, es):
             if abs(e - ea) < best[0]:
                 best = (abs(e - ea), float(amt))
         picks.append(best[1])
@@ -114,7 +118,12 @@ def apply_sharp(frame, amt, sigma=None):
     f = frame.astype(np.float32)
     s = (sigma if sigma else SIGMA) * frame.shape[1] / 1920.0
     blur = cv2.GaussianBlur(f, (0, 0), s)
-    return np.clip(f + amt * (f - blur), 0, 255).astype(np.uint8)
+    out = np.empty_like(frame)
+
+    def band(y):
+        out[y] = np.clip(f[y] + amt * (f[y] - blur[y]), 0, 255).astype(np.uint8)
+    par.rows(band, frame.shape[0])
+    return out
 
 
 L_MIN, L_MAX = 0.25, 6.0      # 인물 밝기 차이(8비트 L)가 이 안일 때만 맞춤 — 작은 차이도 맞춤 (손 작업처럼, 중간본 36) (색감 맞춤 뒤 남은 차이 — 크면 다른 것을 재고 있는 것)

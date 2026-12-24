@@ -76,6 +76,8 @@ class SeamDesk:
         self.stills = {}         # 정지 찾기 열쇠 → {"a": 앞 끝 정지, "b": 뒤 시작 정지} (없으면 None)
         self.still_wait = set()
         self._tell_seen = set()
+        self.pre = None          # 미리 하고 있는 방법 시험 {"key", "pair", "fast": 이미 '이대로 작업'을 누름}
+        self.pre_done, self.pre_bad = set(), set()
         self.labels = {}         # 컷 연결 자리·적용 상태 → 이번에 남긴 느낌 (good/bad)
         self.tag_info = {}       # 클립 쪽 자리 열쇠 → 찾은 정지 (다른 쪽을 줄여 다시 찾는 동안에도 답을 기록하게)
         self._answers = None     # 알린 것·답한 것 (cache/seam/still_answers.json)
@@ -606,6 +608,8 @@ class SeamDesk:
         tl, by = p.timeline, p.media_by_id()
         ids = {c.id for _, c in tl.clips()}
         for j in self.api._q.pending():                  # 지웠거나 되돌려서 사라진 클립의 판단·정지 찾기는 그만둔다
+            if j.kind == "seampre" and j.tag and not set(j.tag.split("-")) <= ids:
+                self.api._q.cancel(job_id=j.id)
             if j.kind in ("seamkind", "seamstill") and j.status == "wait" and j.tag and not set(j.tag.split("-")) <= ids:
                 self.kind_wait.discard((j.key or "")[len("kind-"):])
                 self.api._q.cancel(job_id=j.id)
@@ -635,6 +639,12 @@ class SeamDesk:
             ar, br = _rng(a), _rng(b)
             opts = self.go[(a.id, b.id)]
             key = self.akey(by, a.media, ar, b.media, br, opts)
+            if self.pre:
+                if self.pre["key"] == key:                # 미리 하던 바로 그 시험: 쉬지 않고 끝까지 하게 두고 그 결과를 쓴다
+                    self.pre["fast"] = True
+                    self.note[(a.id, b.id)] = "분석 중"
+                    return
+                self.api._q.cancel(key="pre-" + self.pre["key"])          # 다르게 골랐다: 그만두고 고른 대로
             if self.fails.get(key, 0) >= 2:
                 self.go.pop((a.id, b.id), None)
                 self._plain((a.id, b.id), (ar, br), "분석하지 못해 그냥 붙였습니다")
@@ -642,6 +652,10 @@ class SeamDesk:
             self._queue_analyze(tl, by, a, b, ar, br, key, auto=True, opts=opts)
             return
         self._queue_renders(p)
+        try:
+            self._queue_pre(tl, by)
+        except Exception:      # noqa: BLE001  미리 하는 일이라 안 되면 누를 때 한다
+            self.api._log.exception("컷 연결 미리 시험 넣기 실패")
 
     def _chain(self, c, fx, ctx=None, then=()):
         """클립 c의 효과들(fx) → 프레임 함수. 옷 색 계산이 없으면 만들고 다시."""
@@ -687,6 +701,107 @@ class SeamDesk:
             pickle.dump(mp, f, protocol=4)
         os.replace(path + ".part", path)
 
+    def _fxk(self, a, b):
+        """분석이 보는 것 가운데 분석 열쇠에 없는 것: 두 클립에 이미 걸린 효과, 잇는 방식."""
+        return cache_key("ctx", [(x.id, x.p) for x in a.fx if x.on], [(x.id, x.p) for x in b.fx if x.on and x.id == ops.OUTFIT], sw.best_method())
+
+    def _kept(self, key, a, b):
+        """같은 자리를 같은 조건으로 시험해 둔 결과. 조건이 다르거나 색 계산 파일이 없어졌으면 None."""
+        d = self.load_res(key)
+        if not d or not d.get("variants") or d.get("fxk") != self._fxk(a, b):
+            return None
+        for v in d["variants"]:
+            g = v["dec"].get("grade")
+            if g and not os.path.exists(sw.obj_path(self.root, g["gk"])):
+                return None
+        return d
+
+    def _analyze(self, ctx, a, b, ar, br, pa, pb, key, opts, base, pair):
+        """후보 찾기 + 잇는 방법 시험 → 결과(파일로도 남긴다)."""
+        t0 = time.time()
+        sj = sw.SeamJob(pa, ar, pb, br, a_fx=self._a_fx(a), b_fx=self._b_fx(b))
+        sj.base_opts = dict(base)
+        sj.tick = ctx.check
+        try:
+            ctx.progress(0.03, "컷 연결 후보 찾는 중")
+            res = sj.analyze(cancel=_Cancel(ctx))
+            t1 = time.time()
+            data = {"cands": res["cands"], "kind": res["kind"], "n": res["n"], "fxk": self._fxk(a, b),
+                    "raw": [sw._clean(c) for c in sj._raw], "keep_still": bool(opts and opts.get("keep_still")),
+                    "full": bool(opts and opts.get("full")), "no_blend": bool(opts and opts.get("no_blend"))}
+            ctx.progress(0.2, "이어진 시점 찾는 중")
+            self._sync(sj, data)
+            sj._raw = data["raw"]
+            data["variants"] = self._trials(sj, data, ar, br, ctx)
+            ao = self.aopts(opts)
+            for v in data["variants"]:
+                v["dec"]["p"]["aopts"] = ao
+            data["methods"] = self._ranking(data["variants"], res["kind"])
+            os.makedirs(os.path.dirname(self.res_path(key)), exist_ok=True)
+            with open(self.res_path(key) + ".part", "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(self.res_path(key) + ".part", self.res_path(key))
+            self.res[key] = data
+            log = self.api._log
+            log.info("컷 연결 분석 %s: 후보 %s · %.1f초 + 시험 %.1f초 (RIFE %s, 코어 %s)", pair,
+                     [(c["kind"], c.get("a"), c.get("b"), c.get("grade")) for c in res["cands"]],
+                     t1 - t0, time.time() - t1, self.rife, os.cpu_count())
+            for pk, v in (data.get("sync") or {}).items():
+                log.info("  이어진 시점 후보%s: %s", pk, v)
+            for m in data["methods"]:
+                log.info("  %s %s 점수 %.2f (%s)%s · %.1f초", "추천" if m.get("best") else "    ", m["label"], m["score"], m["desc"],
+                         f" · 검사 {m['check']['ratio']}{'' if m['check']['pass'] else ' 통과 못 함'}" if m.get("check") else "",
+                         data["variants"][m["vi"]].get("sec") or 0)
+            return data
+        finally:
+            sj.close()
+
+    # ── 미리 시험하기 (중간본 51): 컷 체크리스트를 보는 동안 기본값 그대로 먼저 해 둔다 ──
+    def _pre_opts(self, tl, by, a, b):
+        """체크리스트의 처음 값으로 '이대로 작업'을 눌렀을 때와 똑같은 고른 것."""
+        return {"color": True, "keep_still": bool(self._still_row(tl, by, a, b)), "tkind": "cont"}
+
+    def _queue_pre(self, tl, by):
+        """'이어짐'으로 본 자리의 방법 시험을 하나 미리 넣는다. 앞 자리가 먼저 처리되면 색이 바뀌는 자리는 헛일이 되므로 하지 않는다."""
+        if self.pre or self.busy or self.analyzing or self.go or not self.auto:
+            return
+        pend = self.pending(tl, by)
+        if not pend or not all(self.kind_of(by, a, b) and self._still_ready(tl, by, a, b) for a, b in pend):
+            return
+        if any(j.lane == "seam" for j in self.api._q.pending()):
+            return
+        cont = {(a.id, b.id) for a, b in pend if self.kind_of(by, a, b)["kind"] == "cont"}
+        for a, b in pend:
+            if (a.id, b.id) not in cont or any(r == a.id for _, r in cont):
+                continue
+            opts, ar, br = self._pre_opts(tl, by, a, b), _rng(a), _rng(b)
+            key = self.akey(by, a.media, ar, b.media, br, opts)
+            if key in self.pre_bad or self._kept(key, a, b):
+                continue
+            pa, pb, pair = by[a.media].path, by[b.media].path, (a.id, b.id)
+            self.pre = {"key": key, "pair": pair, "fast": False}
+            pre = self.pre
+
+            def run(ctx):
+                c = _Quiet(ctx, self.api, pre)
+                self._analyze(c, a, b, ar, br, pa, pb, key, opts, {}, pair)
+                return {"key": key, "pair": pair}
+            self.api._q.add("seampre", run, lane="pre", prio=0, key="pre-" + key, label="컷 연결 미리 시험", tag="-".join(pair))
+            return
+
+    def _pre_end(self, job, ok):
+        """미리 하던 시험이 끝남(또는 그만둠). 이미 '이대로 작업'을 눌러 기다리던 자리면 이어서 작업한다."""
+        p, self.pre = self.pre, None
+        if not p:
+            return
+        if ok:
+            self.pre_done.add(p["key"])
+        elif job.status == "error":
+            self.pre_bad.add(p["key"])
+            self.api._log.warning("컷 연결 미리 시험 못 함 (이대로 작업할 때 다시 합니다): %s", job.error)
+        if p["fast"]:
+            self.note.pop(p["pair"], None)
+
     def _queue_analyze(self, tl, by, a, b, ar, br, key, auto=False, then=None, opts=None):
         """분석 (자동이면 가장 나은 방법까지 정해 둔다). opts: 컷 체크리스트에서 고른 것 ({"color": bool})."""
         pa, pb = by[a.media].path, by[b.media].path
@@ -697,51 +812,23 @@ class SeamDesk:
         self.analyzing.add(pair)
 
         def run(ctx):
-            t0 = time.time()
-            sj = sw.SeamJob(pa, ar, pb, br, a_fx=self._a_fx(a), b_fx=self._b_fx(b))
-            sj.base_opts = dict(base)
-            try:
-                ctx.progress(0.03, "컷 연결 후보 찾는 중")
-                res = sj.analyze(cancel=_Cancel(ctx))
-                t1 = time.time()
-                data = {"cands": res["cands"], "kind": res["kind"], "n": res["n"],
-                        "raw": [sw._clean(c) for c in sj._raw], "keep_still": bool(opts and opts.get("keep_still")),
-                        "full": bool(opts and opts.get("full")), "no_blend": bool(opts and opts.get("no_blend"))}
-                ctx.progress(0.2, "이어진 시점 찾는 중")
-                self._sync(sj, data)
-                sj._raw = data["raw"]
-                data["variants"] = self._trials(sj, data, ar, br, ctx)
-                ao = self.aopts(opts)
-                for v in data["variants"]:
-                    v["dec"]["p"]["aopts"] = ao
-                    if opts and opts.get("tkind"):
-                        v["dec"]["p"]["tkind"] = opts["tkind"]      # 컷 체크리스트에서 고른 판단
-                data["methods"] = self._ranking(data["variants"], res["kind"])
-                os.makedirs(os.path.dirname(self.res_path(key)), exist_ok=True)
-                with open(self.res_path(key) + ".part", "w", encoding="utf-8") as f:
-                    json.dump(data, f, ensure_ascii=False)
-                os.replace(self.res_path(key) + ".part", self.res_path(key))
-                self.res[key] = data
-                log = self.api._log
-                log.info("컷 연결 분석 %s: 후보 %s · %.1f초 + 시험 %.1f초 (RIFE %s)", pair,
-                         [(c["kind"], c.get("a"), c.get("b"), c.get("grade")) for c in res["cands"]],
-                         t1 - t0, time.time() - t1, self.rife)
-                for pk, v in (data.get("sync") or {}).items():
-                    log.info("  이어진 시점 후보%s: %s", pk, v)
-                for m in data["methods"]:
-                    log.info("  %s %s 점수 %.2f (%s)%s", "추천" if m.get("best") else "    ", m["label"], m["score"], m["desc"],
-                             f" · 검사 {m['check']['ratio']}{'' if m['check']['pass'] else ' 통과 못 함'}" if m.get("check") else "")
-                dec, fail = None, None
-                if auto:
-                    top = data["methods"][0]
-                    if top.get("ok"):
-                        dec = data["variants"][top["vi"]]["dec"]
-                    else:
-                        fail = self._fail_text(data)
-                        log.info("  자동 적용 안 함: %s", fail)
-                return {"pair": pair, "key": key, "dec": dec, "auto": auto, "ranges": (ar, br), "fail": fail}
-            finally:
-                sj.close()
+            data = self._kept(key, a, b) if auto else None                  # 미리 해 두었거나 같은 컷을 전에 시험했으면 그 결과로
+            if data is None:
+                data = self._analyze(ctx, a, b, ar, br, pa, pb, key, opts, base, pair)
+            else:
+                self.api._log.info("컷 연결 분석 %s: 해 둔 결과를 씀 (%s)", pair, "미리 시험" if key in self.pre_done else "전에 시험")
+            for v in data["variants"]:
+                if opts and opts.get("tkind"):
+                    v["dec"]["p"]["tkind"] = opts["tkind"]      # 컷 체크리스트에서 고른 판단
+            dec, fail = None, None
+            if auto:
+                top = data["methods"][0]
+                if top.get("ok"):
+                    dec = data["variants"][top["vi"]]["dec"]
+                else:
+                    fail = self._fail_text(data)
+                    self.api._log.info("  자동 적용 안 함: %s", fail)
+            return {"pair": pair, "key": key, "dec": dec, "auto": auto, "ranges": (ar, br), "fail": fail}
         self.api._q.add("seam", run, lane="seam", prio=9, key="seam-" + key, label="컷 연결 분석", tag="-".join(pair))
         self.api._push_jobs()
 
@@ -864,6 +951,7 @@ class SeamDesk:
                 data["skip_why"] = "follow_ok"
                 break
             ctx.progress(0.25 + 0.7 * i / len(vs), f"잇기 방법 시험 중 ({i + 1}/{len(vs)})")
+            t0 = time.time()
             try:
                 if v["key"] in ("morph", "dissolve", "cut"):
                     if v["pick"] not in fams:
@@ -885,12 +973,14 @@ class SeamDesk:
                     self.api._log.warning("자체 검사 실패 %s: %s", v["label"], e)
                     chk = {"ratio": 0.0, "peak": 0.0, "base": 0.0, "pass": False, "err": str(e)[:80]}
             except Exception as e:      # noqa: BLE001  한 방법이 안 되면 그 방법만 뺀다
+                if type(e).__name__ == "Cancelled":
+                    raise
                 self.api._log.warning("컷 연결 방법 시험 실패 %s: %s", v["label"], e)
                 continue
             dec["p"]["vi"] = len(out)
             dec["info"]["score"] = score["total"]
             dec["info"]["check"] = chk
-            out.append(dict(v, dec=dec, score=score, check=chk))
+            out.append(dict(v, dec=dec, score=score, check=chk, sec=round(time.time() - t0, 1)))
         sj.forget()
         return out
 
@@ -943,6 +1033,8 @@ class SeamDesk:
     def on_done(self, job):
         if job.kind == "seamkind":
             return self._on_kind(job)
+        if job.kind == "seampre":
+            return self._pre_end(job, True)
         if job.kind not in ("seam", "seamapply", "seamprep", "seamsimple"):
             return
         r = job.result
@@ -976,6 +1068,8 @@ class SeamDesk:
             self.fails[key] = self.fails.get(key, 0) + 1
             self.api._log.warning("컷 연결 판단 실패: %s", job.error)
             return
+        if job.kind == "seampre":
+            return self._pre_end(job, False)
         if job.kind not in ("seam", "seamapply", "seamprep", "seamsimple"):
             return
         if job.kind == "seam":
@@ -1788,3 +1882,21 @@ class _Cancel:
             return False
         except Exception:      # noqa: BLE001
             return True
+
+
+class _Quiet:
+    """미리 하는 일의 ctx: 재생하거나 편집하는 동안은 쉰다 ('이대로 작업'을 누른 뒤에는 쉬지 않는다)."""
+    REST = 4.0               # 마지막 편집 뒤 이만큼은 쉰다 (초)
+
+    def __init__(self, ctx, api, pre):
+        self.ctx, self.api, self.pre = ctx, api, pre
+
+    def check(self):
+        self.ctx.check()
+        while not self.pre["fast"] and (self.api.playing or time.time() - self.api._user_at < self.REST):
+            time.sleep(.15)
+            self.ctx.check()
+
+    def progress(self, f, label=None):
+        self.ctx.progress(f, label)
+        self.check()
