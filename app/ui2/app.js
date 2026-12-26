@@ -3502,7 +3502,8 @@ const OUT_BARS = [
   ["keep", "원본 색 남기기", "기준 색만", "원본 색 많이", 100, "원래 옷의 색을 얼마나 섞어 남길지"],
   ["bright", "옷 밝기", "기준만큼", "원래 밝기", 100, "옷의 밝기만 기준 화면 쪽으로 옮깁니다 (배경과 얼굴은 그대로)"],
   ["mult", "색 진하기", "색 없음", "진하게", 150, "100%가 기준 화면과 같은 진하기"],
-  ["tone", "색 기울기", "", "", 25, "기준 색에서 한쪽으로 조금 기울입니다. 가운데가 기준 화면 그대로", -25]];
+  ["tone", "색 기울기", "", "", 25, "기준 색에서 한쪽으로 조금 기울입니다. 가운데가 기준 화면 그대로", -25],
+  ["bag", "배낭 색 진하기", "색 없음", "진하게", 150, "100%가 기준 배낭과 같은 진하기 (따로 맞춘 배낭에만)"]];
 const toneWords = c => { const h = (((c || {}).hue ?? 90) % 360 + 360) % 360; return h >= 20 && h < 150 ? ["갈색 쪽", "초록 쪽"] : h >= 150 && h < 330 ? ["초록 쪽", "보라 쪽"] : ["보라 쪽", "주황 쪽"]; };
 const outNum = (k, v) => k === "tone" ? Math.round(v) : k === "bright" ? Math.round((1 - v) * 100) : Math.round(v * 100);       // 값 → 막대 (밝기는 오른쪽이 원래 밝기)
 const outVal = (k, n) => k === "tone" ? n : k === "bright" ? 1 - n / 100 : n / 100;
@@ -3527,8 +3528,9 @@ function renderOut2() {
       <div id="ofAiOut"></div>
     </div></div>`;
   if (many) $("ofRows").onclick = e => { const el = e.target.closest(".oft"); if (el && el.dataset.cid !== O.cur) { O.cur = el.dataset.cid; O.tool = ""; outShow(); outNow(); } };
-  $("ofNew").onclick = outNewClick;
+  $("ofNew").onclick = outNewClick; $("ofNew").onpointerdown = outBox;
   $("ofWhere").onclick = outWhere;
+  $("ofWhere").onchange = e => { if (e.target.id === "ofPos") outGo(O.cur, e.target.value / 1000); };
   $("of4").onclick = e => { const el = e.target.closest("[data-keep]"); if (el) outSet("keep", +el.dataset.keep, 0); };
   $("ofAiPick").onclick = () => outAi("pick"); $("ofAiCheck").onclick = () => outAi("check"); $("ofAiTune").onclick = () => outAi("tune"); $("ofAiMany").onclick = () => outAi("many");
   $("ofAiOut").onclick = outAiClick;
@@ -3547,13 +3549,15 @@ function outThumb(id) {
 }
 function outNew() {
   const O = S.outfit, v = outOf(O.cur), c = O.clips.find(x => x.id === O.cur), u = O.peek ? v.a : v.b;
-  $("ofNew").innerHTML = `<div class="ofi${u ? " has" : ""}${O.tool ? " aim" : ""}">${u ? `<img src="${u}" draggable="false">` : `<span>${v.state === "err" ? esc(v.why) : "준비하는 중…"}</span>`}${v.busy && u ? "<i>다시 그리는 중…</i>" : ""}<s>${O.peek ? "원본" : "새 색"} · ${esc(c.name)}</s></div>`;
-  $("ofWhere").innerHTML = `<small class="${v.state}">${v.state === "check" || v.state === "none" ? "! " + esc(v.why) : v.say && !O.peek ? `<span class="ofsay${v.say.near ? " near" : ""}" title="기준 옷과 견주어 잰 결과입니다">잰 결과: ${esc(v.say.text)}</span>` : ""}</small><span class="g"></span>
+  $("ofNew").innerHTML = `<div class="ofi${u ? " has" : ""}${O.tool ? " aim" : ""}">${u ? `<img src="${u}" draggable="false">` : `<span>${v.state === "err" ? esc(v.why) : "준비하는 중…"}</span>`}${v.busy && u ? `<i>${v.follow ? "배낭을 영상 내내 따라가는 중…" : "다시 그리는 중…"}</i>` : ""}<s>${O.peek ? "원본" : "새 색"} · ${esc(c.name)}</s></div>`;
+  $("ofWhere").innerHTML = `<small class="${v.state}">${v.state === "check" || v.state === "none" ? "! " + esc(v.why) : v.say && !O.peek ? `<span class="ofsay${v.say.near ? " near" : ""}" title="기준 옷과 견주어 잰 결과입니다">잰 결과: ${v.bagsay ? "옷 " : ""}${esc(v.say.text)}</span>${v.bagsay ? ` <span class="ofsay${v.bagsay.near ? " near" : ""}">· 배낭 ${esc(v.bagsay.text)}</span>` : ""}` : ""}</small><span class="g"></span>
     ${OUT_POS.map(([n, p]) => `<button class="mini${Math.abs(v.pos - p) < .01 ? " on" : ""}" data-ofp="${p}">${n}</button>`).join("")}
+    <input type="range" class="ofpos" id="ofPos" min="0" max="1000" value="${Math.round(v.pos * 1000)}" title="장면 옮기기">
     <button class="mini${O.peek ? " on" : ""}" data-ofpeek="1" title="바꾸기 전 화면과 번갈아 봅니다">원본 보기</button><span class="ofsep"></span>
     <button class="mini${O.tool === "skip" ? " on" : ""}" data-oft="skip" title="색이 잘못 묻은 자리(뺨 등)를 클릭하면 원래 색으로 돌아갑니다">여기는 빼기</button>
     <button class="mini${O.tool === "add" ? " on" : ""}" data-oft="add" title="같은 옷인데 색이 안 바뀐 자리(그늘진 소매 등)를 클릭하면 함께 바꿉니다">여기도 넣기</button>
-    ${v.fix ? `<button class="mini" data-ofu="1" title="마지막으로 빼거나 넣은 것을 되돌립니다">고친 곳 되돌리기 (${v.fix})</button>` : ""}`;
+    <button class="mini${O.tool === "bag" ? " on" : ""}" data-oft="bag" title="배낭을 네모로 끌어 감싸면 옷과 나눠서 기준 화면의 배낭 색으로 맞춥니다. 인물이 움직여도 영상 내내 따라갑니다">배낭 따로 맞추기</button>
+    ${v.fix ? `<button class="mini" data-ofu="1" title="마지막으로 고친 것을 되돌립니다">고친 곳 되돌리기 (${v.fix})</button>` : ""}`;
 }
 function outFour() {
   const O = S.outfit, v = outOf(O.cur), k = outVals(O.cur).keep, say = { 0: "0% · 기준 색만", .2: "20%", .35: "35%", .5: "50%" };
@@ -3568,14 +3572,14 @@ function outFour() {
 }
 function outBars() {
   const O = S.outfit, id = O.cur, v = outVals(id), own = O.own[id];
-  $("ofBars").innerHTML = OUT_BARS.map(([k, name, a, b, max, tip, min]) => { const n = outNum(k, v[k] ?? 0), t = toneWords(O.dst);
+  $("ofBars").innerHTML = OUT_BARS.filter(b => b[0] !== "bag" || outOf(id).bags).map(([k, name, a, b, max, tip, min]) => { const n = outNum(k, v[k] ?? 0), t = toneWords(O.dst);
     return `<label title="${tip}"><b>${name}</b><span>${a || t[0]}</span><input type="range" min="${min || 0}" max="${max}" step="1" value="${n}" data-ofbar="${k}"><span>${b || t[1]}</span><output>${outSay(k, n, O.dst)}</output></label>`; }).join("")
     + (O.clips.length > 1 ? `<label class="own"><input type="checkbox" id="ofOwn"${own ? " checked" : ""}> 이 클립만 다르게 <span class="dim">${own ? "다른 클립의 값은 바뀌지 않습니다" : "꺼 두면 막대 값이 고른 클립 모두에 같이 들어갑니다"}</span></label>` : "");
   for (const el of document.querySelectorAll("[data-ofbar]")) el.oninput = () => {
     const k = el.dataset.ofbar; el.parentNode.querySelector("output").textContent = outSay(k, +el.value, O.dst); outSet(k, outVal(k, +el.value), 160);
   };
   if ($("ofOwn")) $("ofOwn").onchange = async e => {
-    const on = e.target.checked, r = await api.outfit_vals(on ? outVals(id) : { keep: null, bright: null, mult: null, tone: null }, id);
+    const on = e.target.checked, r = await api.outfit_vals(on ? outVals(id) : { keep: null, bright: null, mult: null, tone: null, bag: null }, id);
     if (S.outfit !== O || !r.ok) return;
     O.vals = r.vals; O.own = r.own; outBars(); outThumb(id); if (!on) outNow();
   };
@@ -3604,7 +3608,8 @@ async function outStill(id, call) {
   v.busy = false;
   if (!r.ok) { if (!v.b) { v.state = "err"; v.why = r.error; } else toast(r.error, { err: true }); }
   else {
-    Object.assign(v, { a: r.a, b: r.b, state: r.state, why: r.why, fix: r.fix, say: r.say });
+    Object.assign(v, { a: r.a, b: r.b, state: r.state, why: r.why, fix: r.fix, say: r.say, bagsay: r.bagsay });
+    const had = v.bags; v.bags = r.bags; if (!had !== !v.bags && id === O.cur) outBars();       // 배낭 막대는 따로 맞춘 배낭이 있을 때만
     if (r.vals && !O.send && r.vals.mult !== O.vals.mult) { O.vals = { ...O.vals, mult: r.vals.mult }; if (id === O.cur) outBars(); }       // 첫 미리보기에서 재어 맞춘 진하기
   }
   if (id === O.cur) { outNew(); outAiShow(); }
@@ -3623,20 +3628,46 @@ async function outNow(only) {                 // 보고 있는 클립 → 네 �
   for (const c of O.clips) { if (!go()) return; if (c.id !== id) await outStill(c.id); }
 }
 const outAll = () => outNow();
+function outGo(id, pos) {                      // 다른 장면으로
+  Object.assign(outOf(id), { pos, a: "", b: "", four: null, pick: null, check: null, tune: null }); outShow(); return outStill(id).then(() => outTiles(id));
+}
 function outWhere(e) {
   const O = S.outfit, id = O.cur, v = outOf(id), p = e.target.closest("[data-ofp]"), t = e.target.closest("[data-oft]");
-  if (p) { Object.assign(v, { pos: +p.dataset.ofp, a: "", b: "", four: null, pick: null, check: null, tune: null }); outShow(); return outStill(id).then(() => outTiles(id)); }
+  if (p) return outGo(id, +p.dataset.ofp);
   if (e.target.closest("[data-ofpeek]")) { O.peek = !O.peek; O.tool = ""; return outNew(); }
   if (e.target.closest("[data-ofu]")) return outFix(id, "undo", 0, 0);
   if (t) {
     O.tool = O.tool === t.dataset.oft ? "" : t.dataset.oft; O.peek = false; outNew();
-    status(O.tool === "skip" ? "새 색 화면에서 잘못 칠해진 자리를 클릭하세요" : O.tool === "add" ? "새 색 화면에서 색이 안 바뀐 옷을 클릭하세요" : "");
+    status(O.tool === "skip" ? "새 색 화면에서 잘못 칠해진 자리를 클릭하세요" : O.tool === "add" ? "새 색 화면에서 색이 안 바뀐 옷을 클릭하세요" : O.tool === "bag" ? "새 색 화면에서 배낭을 네모로 끌어 감싸세요" : "");
   }
 }
 function outNewClick(e) {
   const O = S.outfit, v = outOf(O.cur), el = e.target.closest(".ofi"); if (!el || !v.b || v.busy || O.peek) return;
+  if (O.tool === "bag") return;                // 네모는 outBox가 받는다
   if (!O.tool) return status("잘못된 곳이 있으면 아래의 '여기는 빼기'나 '여기도 넣기'를 먼저 누르세요");
   const q = outXY(e, el); if (q) outFix(O.cur, O.tool, q[0], q[1]);
+}
+function outBox(e) {                           // 배낭을 네모로 끌어 감싸기
+  const O = S.outfit, v = outOf(O.cur), el = e.target.closest(".ofi"); if (O.tool !== "bag" || !el || !v.b || v.busy || O.peek || e.button) return;
+  const im = el.querySelector("img").getBoundingClientRect(), at = q => [Math.min(1, Math.max(0, (q.clientX - im.left) / im.width)), Math.min(1, Math.max(0, (q.clientY - im.top) / im.height))];
+  const a = at(e), box = document.createElement("b"), host = el.getBoundingClientRect(); let b = a;
+  e.preventDefault(); box.className = "ofbox"; el.appendChild(box);
+  const move = q => { b = at(q); const x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]);
+    Object.assign(box.style, { left: im.left - host.left + x * im.width + "px", top: im.top - host.top + y * im.height + "px", width: Math.abs(a[0] - b[0]) * im.width + "px", height: Math.abs(a[1] - b[1]) * im.height + "px" }); };
+  const up = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); box.remove(); if (S.outfit !== O) return;
+    if (Math.abs(a[0] - b[0]) < .02 || Math.abs(a[1] - b[1]) < .03) return status("배낭의 한쪽 모서리를 누른 채 반대쪽 모서리까지 끌어 주세요");
+    outBag(O.cur, a, b); };
+  addEventListener("pointermove", move); addEventListener("pointerup", up);
+}
+async function outBag(id, a, b) {             // 네모를 친 화면을 먼저 보여 주고, 이어서 영상 내내 따라간다
+  const O = S.outfit, v = outOf(id), n0 = v.fix; O.tool = "";
+  await outStill(id, () => api.outfit_fix(id, v.pos, "bag", a[0], a[1], b[0], b[1]));
+  if (S.outfit !== O || O.rows[id] !== v || v.fix <= n0) return;
+  v.busy = v.follow = true; if (id === O.cur) outNew();
+  const r = await api.outfit_follow(id);
+  v.busy = v.follow = false; if (S.outfit !== O || O.rows[id] !== v) return;
+  if (!r.ok) toast(r.error, { err: true });
+  await outStill(id); if (S.outfit === O) await outTiles(id);
 }
 async function outFix(id, tool, x, y, pos) {   // pos: 다른 장면에서 짚은 곳이면 그 장면을 보며 고친다
   if (pos !== undefined && Math.abs(pos - outOf(id).pos) > .01) Object.assign(outOf(id), { pos, a: "", b: "", four: null, pick: null, tune: null });
@@ -3723,10 +3754,11 @@ function outfitTick() {                       // 만드는 클립이 바뀌면 �
 function outfitHtml(c) {
   const x = outfitFx(c); if (!x) return "";
   const p = x.p, st = (S.v.outfits || {})[c.id];
-  const n = (p.adds || []).length + (p.skips || []).length;
+  const n = (p.adds || []).length + (p.skips || []).length, bg = (p.bags || []).length;
   return `<h4>옷 색만 맞추기</h4><div class="prop"><span class="k">기준</span><span class="v">${esc(p.ref || "")}</span>
     <span class="k">색</span><span class="v ofbar"><em style="background:${rgbCss(p.src)}"></em>→<em style="background:${rgbCss(p.dst)}"></em></span>
-    ${OUT_BARS.filter(b => p.v || b[0] === "mult").map(([k, name, , , max, tip, min]) => { const m = outNum(k, p[k] ?? (k === "tone" ? 0 : 1));
+    ${bg ? `<span class="k">배낭</span><span class="v ofbar">따로 맞춤 <em style="background:${rgbCss(p.bagdst)}"></em></span>` : ""}
+    ${OUT_BARS.filter(b => b[0] === "bag" ? bg : p.v || b[0] === "mult").map(([k, name, , , max, tip, min]) => { const m = outNum(k, p[k] ?? (k === "tone" ? 0 : 1));
       return `<span class="k" title="${tip}">${name}</span><span class="v"><input type="range" min="${min || 0}" max="${max}" step="1" value="${m}" data-ofset="${k}" data-cid="${c.id}" style="width:112px"> <output>${outSay(k, m, p.dst)}</output></span>`; }).join("")}
     ${n ? `<span class="k">고친 곳</span><span class="v">${n}군데</span>` : ""}</div>
     ${p.v ? "" : `<div class="note">예전 판에서 맞춘 클립입니다. 밝기와 원본 색 남기기는 '미리보기에서 다시 고치기'에서 새 방식으로 맞추면 나옵니다.</div>`}

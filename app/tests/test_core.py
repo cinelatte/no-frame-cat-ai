@@ -1985,7 +1985,7 @@ class OutfitTest(unittest.TestCase):
     def test_old_clip_values_stay(self):
         """중간본 43에서 적용한 클립: 값이 없는 막대는 '원래대로'라 화면과 이름표가 그대로다."""
         from nfcedit import outfitdesk
-        self.assertEqual(outfitdesk.vals_of({"mult": 1.2}), {"keep": 0.0, "bright": 0.0, "mult": 1.2, "tone": 0.0})
+        self.assertEqual(outfitdesk.vals_of({"mult": 1.2}), {"keep": 0.0, "bright": 0.0, "mult": 1.2, "tone": 0.0, "bag": 1.0})
         self.assertEqual(outfitdesk.vals_of({"v": 2, "keep": .35, "bright": .3, "mult": 9})["mult"], 1.5)
 
     def test_ai_answers(self):
@@ -2124,6 +2124,82 @@ class OutfitTest(unittest.TestCase):
         w = P.mask(im2, 0)
         self.assertLess(w[180:380, 400:560].max(), .3)
         self.assertGreater(w[180:380, 300:360].min(), .7)
+
+    def _bagged(self, n=8, step=6, cut=0):
+        """옆으로 움직이는 인물 (배낭 무늬까지 함께) → (화면들, Plan, 기준 옷 색, 기준 배낭 색, 네모)."""
+        import cv2
+        import numpy as np
+        from nfc import outfit
+        base = self._soldier(pack=(30, 62, 92)).astype(np.float32)
+        base[60:520, 280:680] *= np.float32([.72, .88, 1.12])                                # 바꿀 옷: 더 갈색
+        t = cv2.GaussianBlur(np.random.default_rng(4).normal(0, 1, (540, 960)).astype(np.float32), (0, 0), 6)
+        base = np.clip(base + (t / t.std() * 6)[..., None], 0, 255).astype(np.uint8)
+        ims = [np.roll(base, i * step, 1) for i in range(n)] + [255 - base for _ in range(cut)]
+        ref = self._soldier()
+        _, _, off, _ = self._garment(ref, .33, .5)
+        dst, bag = self._garment(ref, .33, .5)[0], outfit.bag_color(ref, off)
+        sc = outfit.scan(lambda i: ims[i], len(ims), self._No())
+        return ims, outfit.Plan(sc, outfit.pick(ims[0], .33, .5), dst), dst, bag, (.38, .27, .62, .76)
+
+    def test_bag_gets_its_own_color(self):
+        """중간본 52: 네모로 감싼 배낭은 기준 배낭 색으로, 옷은 기준 옷 색으로. 옷이 아닌 곳은 그대로."""
+        import numpy as np
+        from nfc import outfit
+        ims, P, dst, bag, box = self._bagged()
+        self.assertGreater(abs(outfit.hdiff(bag["hue"], dst["hue"])), 12)
+        self.assertIsNone(outfit.bag_color(ims[0], None))
+        b = outfit.Bag(P, ims[0], 0, box).track(lambda i: ims[i])
+        self.assertEqual(sorted(b.P), list(range(8)))
+        for i in range(8):                                                                  # 움직임을 따라가며, 배낭 네모와 거의 겹친다
+            z, t = b.region(i, (540, 960)) > .5, np.zeros((540, 960), bool)
+            t[160:400, 380 + 6 * i:580 + 6 * i] = True
+            self.assertGreater((z & t).sum() / (z | t).sum(), .9)
+        Q = outfit.Plan(P.sc, P.src, dst, (), (), [b])
+        Q.bags = [b.bind(Q, bag)]
+        o, o0 = Q.apply(ims[5], 5), P.apply(ims[5], 5)
+        x = (480 + 30) / 960
+        self.assertLess(abs(outfit.hdiff(outfit.pick(o, x, .5)["hue"], bag["hue"])), 4)
+        self.assertGreater(abs(outfit.hdiff(outfit.pick(o0, x, .5)["hue"], bag["hue"])), 6)    # 따로 맞추지 않으면 옷 색 쪽
+        self.assertLess(abs(outfit.hdiff(outfit.pick(o, .37, .5)["hue"], dst["hue"])), 4)
+        self.assertTrue(np.array_equal(o[:, :250], ims[5][:, :250]))
+        self.assertLess(Q.cloth(Q.mask(ims[5], 5), 5)[290, 510], .05)
+        pale = outfit.pick(Q.apply(ims[5], 5, bag=.4), x, .5)["ratio"]                       # 배낭 막대는 배낭만
+        self.assertLess(pale, .6 * outfit.pick(o, x, .5)["ratio"])
+        self.assertTrue(np.array_equal(Q.apply(ims[5], 5, bag=.4)[430:500, 350:650], o[430:500, 350:650]))
+        shift = lambda im, f: np.clip(im.astype(int) + (6, 0, -6), 0, 255).astype(np.uint8)      # noqa: E731  뒤에 걸리는 색감 맞춤까지 셈한다
+        s = shift(Q.apply(ims[5], 5, after=shift), 5)
+        self.assertLess(abs(outfit.hdiff(outfit.pick(s, x, .5)["hue"], bag["hue"])), 6)
+
+    def test_bag_stops_at_cut_and_saves(self):
+        """장면이 바뀌면 멈추고, 파일로 적었다 읽어도 같은 결과. 너무 작은 네모는 알려 준다."""
+        import pickle
+        import numpy as np
+        from nfc import outfit
+        ims, P, dst, bag, box = self._bagged(n=6, cut=3)
+        self.assertRaises(ValueError, outfit.Bag, P, ims[0], 0, (.5, .5, .505, .505))
+        order = []
+        b = outfit.Bag(P, ims[4], 4, tuple(v + d for v, d in zip(box, (.025, 0, .025, 0)))).track(lambda i: order.append(i) or ims[i])
+        self.assertEqual(sorted(b.P), list(range(6)))
+        self.assertEqual(order[1:5], [0, 1, 2, 3])                                          # 뒤로 갈 때도 영상은 앞에서부터 읽는다 (거꾸로 읽으면 몇 배 느리다)
+        self.assertIsNone(b.region(7, (540, 960)))
+        c = pickle.loads(pickle.dumps(b.bind(P, bag)))
+        self.assertFalse(hasattr(c, "sc"))
+        r = []
+        for x in (b, c):
+            Q = outfit.Plan(P.sc, P.src, dst, (), (), [x])
+            Q.bags = [x.bind(Q, bag)]
+            r.append(Q.apply(ims[2], 2))
+        self.assertTrue(np.array_equal(*r))
+        self.assertTrue(np.array_equal(Q.apply(ims[7], 7), outfit.Plan(P.sc, P.src, dst, (), (), [b]).apply(ims[7], 7)))
+
+    def test_bag_values_only_when_used(self):
+        """배낭을 따로 맞추지 않은 클립의 값·결과는 전과 같다 (이미 만들어 둔 화면을 그대로 쓴다)."""
+        from nfcedit import outfitdesk as od
+        self.assertEqual(od.vals_of({"mult": .8})["bag"], 1.0)
+        a = {"src": {"hue": 1}, "adds": []}
+        f = lambda **k: od.bag_file("r", "s", a, {"f": 3, "box": [0, 0, 1, 1], **k})             # noqa: E731
+        self.assertEqual(f(), f(m=1.3))                                                      # 진하기만 다르면 다시 따라가지 않는다
+        self.assertNotEqual(f(), od.bag_file("r", "s", a, {"f": 4, "box": [0, 0, 1, 1]}))
 
     def test_gauge_and_fit(self):
         """재기: 기준과 같은 색이면 거의 0, 진하게 만들면 그 배수. 진하기 맞추기는 1배로."""

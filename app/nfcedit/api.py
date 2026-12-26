@@ -2034,8 +2034,13 @@ class Api:
         return self._outfit.set_vals(vals, clip_id)
 
     @safe
-    def outfit_fix(self, clip_id, pos, tool, x=0, y=0):
-        return self._outfit.fix(clip_id, pos, tool, x, y)
+    def outfit_fix(self, clip_id, pos, tool, x=0, y=0, x1=0, y1=0):
+        return self._outfit.fix(clip_id, pos, tool, float(x or 0), float(y or 0), float(x1 or 0), float(y1 or 0))
+
+    @safe
+    def outfit_follow(self, clip_id):
+        """네모를 친 배낭을 영상 내내 따라간다."""
+        return self._outfit.follow(clip_id)
 
     @safe
     def outfit_ai_pick(self, clip_id, pos):
@@ -2143,6 +2148,8 @@ class Api:
         ok = LIMIT if x.p.get("v") else ("mult",)              # 중간본 43에서 적용한 것은 진하기만
         v = {k: round(float(min(LIMIT[k][1], max(LIMIT[k][0], n))), 3) for k, n in (vals or {}).items() if k in ok}
         q = dict(x.p, **v)
+        if not q.get("bags"):
+            q.pop("bag", None)
         if not q.get("tone"):
             q.pop("tone", None)                                # 안 쓴 값은 적지 않는다 (전에 만든 화면을 그대로 쓰게)
         self._outfit.set({clip_id: q}, label="옷 색 조절")

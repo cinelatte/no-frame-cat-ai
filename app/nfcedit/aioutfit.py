@@ -40,7 +40,7 @@ Report only clear mistakes a viewer would notice:
 - spill: something that is NOT the clothing changed color — skin, hair, leather, metal, a tree, the ground, the sky.
 - missed: a part of the SAME clothing kept its old color, so the garment looks patchy.
 Leather, gloves, buckles, scarves and other items that were left unchanged are correct.
-Areas tinted BLUE in the CHANGED picture were deliberately left unchanged by the user (for example a backpack): never report them as missed. Slight softness at edges is fine.
+Areas tinted BLUE in the CHANGED picture were deliberately handled separately by the user (for example a backpack left unchanged or given its own color): never report them. Slight softness at edges is fine.
 Give the frame number and the grid cell that contains the centre of each mistake. At most 3 per frame, most visible first. If there are none, return an empty list.
 "where" must be a short Korean noun phrase such as "왼쪽 뺨" or "오른쪽 소매 아래"."""
 CHECK_SCHEMA = _obj(mistakes={"type": "array", "items": _obj(
@@ -222,7 +222,7 @@ def check_parts(shots):
     """shots: [(원본, 결과, 바뀐 자리, 일부러 뺀 자리 또는 None), …]"""
     p = []
     for i, (img, out, w, kept) in enumerate(shots, 1):
-        blue = ", blue = deliberately left by the user" if kept is not None and kept.any() else ""
+        blue = ", blue = deliberately handled separately by the user" if kept is not None and kept.any() else ""
         for name, g in (("ORIGINAL", grid(img)), ("RESULT", grid(out)), (f"CHANGED (yellow = recolored{blue})", grid(img, w, kept))):
             p += [f"Frame {i} — {name}:", aiapi.make_image(g, 1152, 90)]
     return p + ["List the mistakes."]
