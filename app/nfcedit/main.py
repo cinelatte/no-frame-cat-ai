@@ -165,6 +165,13 @@ def main():
                                                file_types=("이미지 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)", "모든 파일 (*.*)"))
             return r[0] if r else None
 
+        def open_ref(self, start, kind):
+            """연결 컷의 첨부 (image | video | audio | any)."""
+            t = {"image": "이미지 (*.png;*.jpg;*.jpeg;*.webp)", "video": "영상 (*.mp4;*.mov)", "audio": "소리 (*.mp3;*.wav;*.m4a)",
+                 "any": "첨부 파일 (*.png;*.jpg;*.jpeg;*.webp;*.mp4;*.mov;*.mp3;*.wav;*.m4a)"}[kind]
+            r = holder["w"].create_file_dialog(webview.FileDialog.OPEN, directory=start or "", file_types=(t, "모든 파일 (*.*)"))
+            return r[0] if r else None
+
         def open_project(self, start):
             r = holder["w"].create_file_dialog(webview.FileDialog.OPEN, directory=start or "",
                                                file_types=("NO FRAME CAT 프로젝트 (*.nfcp)",))

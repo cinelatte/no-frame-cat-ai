@@ -638,6 +638,7 @@ class Api:
         label = self._ed.undo()
         self._seams.eye.changed(eye)
         self._seams.after_history(before, self._ed.project)      # 체크리스트로 한 작업을 되돌리면 그 자리는 다시 '확인 전'
+        self._order.after_undo(label)
         return self._changed({"did": f"되돌림: {label}" if label else ""})
 
     @safe
@@ -646,6 +647,7 @@ class Api:
         label = self._ed.redo()
         self._seams.eye.changed(eye)
         self._seams.after_history(before, self._ed.project)
+        self._order.after_undo(label, redo=True)
         return self._changed({"did": f"다시 함: {label}" if label else ""})
 
     @safe
@@ -677,22 +679,7 @@ class Api:
         if len(todo) > 1:
             self._notify({"type": "status", "text": f"영상 {len(todo)}개를 살펴보는 중…"})
 
-        def one(p):
-            m = mediamod.probe(p, fps)
-            if prep.needs_conform(m):
-                # 30fps 등: 24fps로 정리한 뒤의 길이는 영상 길이로 바로 안다 (cadence.target). 어느 장을 뺄지 고르는
-                # 검사는 영상 전체를 봐야 하므로 타임라인에 올린 뒤 뒤에서 한다 (중간본 45: 2분 영상에 40초씩 기다리던 것)
-                try:
-                    from nfc import cadence, io as nio
-                    from . import seamwork
-                    if fps == (24, 1):
-                        m = replace(m, dur=min(m.dur, cadence.target(nio.probe(m.path)) * frame))
-                    r = seamwork.cadence_ready(m.path)
-                    if r:
-                        m = self._with_conform(m, r)
-                except Exception:      # noqa: BLE001
-                    self._log.exception("프레임 정리 길이 계산 실패: %s", p)
-            return m
+        one = self._look
         t0 = time.time()
         if len(todo) > 1:                 # 여러 개는 나란히 검사 (순서는 그대로)
             from concurrent.futures import ThreadPoolExecutor
@@ -734,6 +721,25 @@ class Api:
             if ask:
                 self._notify({"type": "diag_ask", **ask})
         return self._changed({"added": len(new), "errors": errors})
+
+    def _look(self, p):
+        """파일 하나 검사 → Media."""
+        fps = self._ed.timeline.fps
+        m = mediamod.probe(p, fps)
+        if prep.needs_conform(m):
+            # 30fps 등: 24fps로 정리한 뒤의 길이는 영상 길이로 바로 안다 (cadence.target). 어느 장을 뺄지 고르는
+            # 검사는 영상 전체를 봐야 하므로 타임라인에 올린 뒤 뒤에서 한다 (중간본 45: 2분 영상에 40초씩 기다리던 것)
+            try:
+                from nfc import cadence, io as nio
+                from . import seamwork
+                if fps == (24, 1):
+                    m = replace(m, dur=min(m.dur, cadence.target(nio.probe(m.path)) * self._ed.timeline.frame))
+                r = seamwork.cadence_ready(m.path)
+                if r:
+                    m = self._with_conform(m, r)
+            except Exception:      # noqa: BLE001
+                self._log.exception("프레임 정리 길이 계산 실패: %s", p)
+        return m
 
     def _with_conform(self, m, plan):
         c = mediamod.conform_info(plan)
@@ -2086,7 +2092,7 @@ class Api:
     def gen_cover(self, rid):
         return self._changed({"z": self._gen.cover(rid)})
 
-    # ── 연결 컷 생성 (중간본 53) ──────────────────────────
+    # ── 연결 컷 생성 (중간본 53, 54) ──────────────────────────
     @safe
     def order_open(self, kind, ids):
         """kind: redo(컷 하나 다시 만들기) | link(맞닿은 두 컷 사이 연결 영상)."""
@@ -2106,13 +2112,17 @@ class Api:
         return {"src": self._order.picture(iid)}
 
     @safe
-    def order_sheet(self, path=None):
-        """캐릭터 시트 이미지 고르기."""
+    def order_attach(self, typ, path=None):
+        """첨부 더하기. typ: regen.ADD의 종류."""
+        from . import regen
         if path is None:
-            path = self._dialogs.open_image(self._settings.get("last_dir", "")) if self._dialogs else None
+            kind = regen.ADD[typ][1]
+            path = self._dialogs.open_ref(self._settings.get("ref_dir") or self._settings.get("last_dir", ""), kind) if self._dialogs else None
             if not path:
                 return {"cancel": True}
-        return {"order": self._order.sheet(path)}
+            self._settings["ref_dir"] = os.path.dirname(path)
+            self._save_settings()
+        return {"order": self._order.attach(typ, path)}
 
     @safe
     def order_base(self):
@@ -2122,6 +2132,16 @@ class Api:
     def order_ai(self):
         r = self._order.ai()
         return {"order": r, "usd": r.pop("usd", 0)}
+
+    @safe
+    def order_answer(self):
+        """질문에 적은 답을 넣어 지금 글을 고쳐 쓴다."""
+        r = self._order.answer()
+        return {"order": r, "usd": r.pop("usd", 0), "lines": r.pop("lines", 0)}
+
+    @safe
+    def order_back(self):
+        return {"order": self._order.back()}
 
     @safe
     def order_draft(self, i):
@@ -2150,8 +2170,28 @@ class Api:
         return {"order": self._order.check_new(path)}
 
     @safe
-    def order_verdict(self, say):
-        return {"order": self._order.verdict(say)}
+    def order_done(self):
+        """완료: 새 영상을 타임라인 제자리에 · 폴더는 휴지통 · 프롬프트는 내 PC에."""
+        r = self._order.done()
+        m = r.pop("fresh")
+        if m:
+            self.media_rev += 1
+            threading.Thread(target=self._make_thumbs, args=([m],), daemon=True).start()
+            self._tell_conform([m] if m.conform else [])
+        return self._changed(r)
+
+    @safe
+    def goods_export(self):
+        """성공한 프롬프트를 글 파일 하나로."""
+        text = self._order.goods_text()
+        path = self._save_dialog(self._settings.get("export_dir") or self._settings.get("last_dir", ""), "성공한 프롬프트", "txt")
+        if not path:
+            return {"cancel": True}
+        if not path.lower().endswith(".txt"):
+            path += ".txt"
+        with open(path, "w", encoding="utf-8-sig") as f:
+            f.write(text)
+        return {"path": path, "n": len(self._order.goods())}
 
     @safe
     def open_link(self, dest):

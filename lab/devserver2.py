@@ -35,6 +35,10 @@ class Dialogs:
     def open_image(self, start):
         return os.environ.get("NFC_DEV_IMAGE") or None
 
+    def open_ref(self, start, kind):                     # 시험: NFC_DEV_REF="image=길;video=길;audio=길"
+        d = dict(p.split("=", 1) for p in (os.environ.get("NFC_DEV_REF") or "").split(";") if "=" in p)
+        return d.get("image" if kind == "any" else kind) or None
+
     def open_project(self, start):
         return os.environ.get("NFC_DEV_OPEN") or None
 
@@ -91,7 +95,9 @@ if os.environ.get("NFC_DEV_FAKE_AI"):            # 시험: 진짜 API 대신 가
             elif "FAIL TEST" in s:                       # 연결 컷 생성: 처음 답에는 없는 첨부 번호가 있고, 지적받으면 고친다
                 _tn["o"] = _tn.get("o", 0) + 1
                 shot = "THE SHOT\\nHe lowers his right hand, on the left side of the frame, out of sight behind the lectern at 2 seconds." + (" He looks at @이미지 9." if _tn["o"] % 2 else "")
-                t = '{"prompt": "REFERENCES\\n@동영상 1 — x\\n\\n' + shot + '\\n\\nPURE VIDEO, NO SUBTITLES, NO BACKGROUND MUSIC", "about": "손을 내리는 동작을 앞 컷에서 그대로 잇습니다.", "ask": ["손을 내린 뒤의 시선"]}'
+                t = '{"prompt": "REFERENCES\\n@동영상 1 — x\\n\\n' + shot + '\\n\\nPURE VIDEO, NO SUBTITLES, NO BACKGROUND MUSIC", "about": "손을 내리는 동작을 앞 컷에서 그대로 잇습니다.", "ask": ["손을 내린 뒤 시선은 어디인가요?", "카메라는 가만히 있나요?"], "lines": [{"token": "@이미지 2", "line": "the meeting hall only: its walls, floor and light. Do not take any person from it."}]}'
+                if _json.dumps("지금 할 일은 새로 쓰는 것이 아니라")[1:-1] in s:      # 답을 넣어 고쳐 쓰기: 지금 글에서 한 줄만 더한다
+                    t = _json.dumps({"prompt": "REFERENCES\n@동영상 1 — x\n\nTHE SHOT\nHe lowers his right hand, on the left side of the frame, out of sight behind the lectern at 2 seconds.\nAfter that he looks straight at the audience.\n\nPURE VIDEO, NO SUBTITLES, NO BACKGROUND MUSIC", "about": "손을 내린 뒤 청중을 보도록 한 문장을 넣었습니다.", "ask": [], "lines": []}, ensure_ascii=False)
             elif "defects" in s:
                 _tn["g"] = _tn.get("g", 0) + 1
                 g = [p for p in (os.environ.get("NFC_DEV_GEN") or "").split(",") if p]

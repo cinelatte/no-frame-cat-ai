@@ -1717,22 +1717,28 @@ class AISeamTest(unittest.TestCase):
 
 
 class OrderSheet(unittest.TestCase):
-    """연결 컷 생성 (중간본 53)."""
+    """연결 컷 생성 (중간본 53, 54)."""
 
     def o(self, **kw):
-        return {**dict(kind="redo", model="seedance", before="cont", after="shot", sec=4, res="480p", sound=True, ratio="16:9", cuts=0, sheets=[], defects=[], prompt="", action="", need=4.0), **kw}
+        return {**dict(kind="redo", model="seedance", before="cont", after="shot", sec=4, res="480p", sound=True, ratio="16:9", cuts=0, adds=[], defects=[], prompt="", action="", need=4.0), **kw}
+
+    @staticmethod
+    def add(typ="sheet", **kw):
+        from nfcedit import regen as r
+        n, kind, take, leave, _e, _x = r.ADD[typ]
+        return {"type": typ, "kind": "image" if kind == "any" else kind, "name": n + ".png", "path": "/tmp/" + n + ".png", "who": "", "take": take, "leave": leave, **kw}
 
     def test_items(self):
         from nfcedit import regen as r
         ids = lambda **kw: [(x["id"], x["token"]) for x in r.items(self.o(**kw))]                     # noqa: E731
-        sh = [{"name": "a", "who": ""}, {"name": "b", "who": "나"}]
+        sh = [self.add(), self.add(who="나")]
         self.assertEqual(ids(), [("prev", "@동영상 1")])
         self.assertEqual(ids(before="shot"), [("first", "@이미지 1")])
-        self.assertEqual(ids(after="cont", sheets=sh), [("prev", "@동영상 1"), ("nextfirst", "@이미지 1"), ("sheet0", "@이미지 2"), ("sheet1", "@이미지 3")])
-        self.assertEqual(ids(model="kling", after="cont", sheets=sh), [("prevlast", "@이미지 1"), ("nextfirst", "@이미지 2")])      # Kling: 더 넣은 이미지는 중간 장면이 된다
+        self.assertEqual(ids(after="cont", adds=sh), [("prev", "@동영상 1"), ("nextfirst", "@이미지 1"), ("add0", "@이미지 2"), ("add1", "@이미지 3")])
+        self.assertEqual(ids(model="kling", after="cont", adds=sh), [("prevlast", "@이미지 1"), ("nextfirst", "@이미지 2")])      # Kling: 더 넣은 이미지는 중간 장면이 된다
         self.assertEqual(ids(kind="link"), [("prev", "@동영상 1"), ("nextfirst", "@이미지 1")])
         self.assertEqual(ids(kind="link", model="kling"), [("prevlast", "@이미지 1"), ("nextfirst", "@이미지 2")])
-        self.assertTrue(any("Element" in n for n in r.notes(self.o(model="kling", sheets=sh))))
+        self.assertTrue(any("Element" in n for n in r.notes(self.o(model="kling", adds=sh))))
         self.assertEqual([r.ask_sec("seedance", x) for x in (1, 4.04, 4.2, 40)], [4, 4, 5, 30])
         self.assertEqual(r.ask_sec("kling", 1), 3)
 
@@ -1745,12 +1751,40 @@ class OrderSheet(unittest.TestCase):
                 for be in ("cont", "shot", "none"):
                     for af in ("cont", "shot"):
                         for cuts in (0, 2):
-                            o = self.o(model=model, kind=kind, before=be, after=af, cuts=cuts, res=r.MODELS[model]["res0"], sheets=[{"name": "a", "who": ""}], defects=d, action="He walks on.")
+                            o = self.o(model=model, kind=kind, before=be, after=af, cuts=cuts, res=r.MODELS[model]["res0"], adds=[self.add(k) for k in r.ADD], defects=d, action="He walks on.")
                             t = r.base(o)
                             self.assertEqual([c for c in r.check(t, o) if c["lv"] == "bad"], [], (model, kind, be, af))
                             self.assertEqual(r.refit(t, o), t)                                    # 이미 맞으면 바뀌지 않는다
                             self.assertEqual("no cuts" in t, not cuts)
                             self.assertEqual(r.web(r.mcp(t)), t)
+
+    def test_adds(self):
+        """더 넣은 첨부: 번호는 종류마다, 고쳐 쓴 글이 들어가고, AI가 옮긴 줄은 글을 다시 고치면 버린다."""
+        from nfcedit import regen as r
+        a = [self.add("place", who="회의장"), self.add("motion"), self.add("voice"), self.add("free", take="창밖의 노을빛", leave="사람"), self.add()]
+        o = self.o(after="cont", adds=a)
+        self.assertEqual([x["token"] for x in r.items(o)], ["@동영상 1", "@이미지 1", "@이미지 2", "@동영상 2", "@오디오 1", "@이미지 3", "@이미지 4"])
+        en = {x["token"]: x["en"] for x in r.items(o)}
+        self.assertIn("the place only", en["@이미지 2"])
+        self.assertIn("창밖의 노을빛", en["@이미지 3"])
+        self.assertEqual([x["token"] for x in r.to_line(o)], ["@이미지 2", "@이미지 3"])                     # 이름이나 글을 적은 것만 (시트 한 장은 정해진 줄로)
+        t = r.base(o)
+        for w in ("THE PLACE", "MOVEMENT", "SOUND", "FACES"):
+            self.assertIn(w, t)
+        a[3].update(line="the sunset light only.", line_of=r.mark(a[3]))
+        self.assertIn("— the sunset light only.", r.refs(o))
+        self.assertTrue(any("①" in c["t"] and c.get("refit") for c in r.check(t, o)))                        # 글에 옛 설명이 남아 있으면 알린다
+        self.assertFalse(any("①" in c["t"] for c in r.check(r.refit(t, o), o)))
+        a[3]["take"] = "창밖의 눈"
+        self.assertNotIn("sunset", r.refs(o))
+        self.assertEqual(len(r.items(dict(o, model="kling"))), 2)
+        self.assertTrue(any("Element" in n for n in r.notes(dict(o, model="kling"))))
+        self.assertEqual(r.web(r.mcp(t)), t)
+
+    def test_changed(self):
+        from nfcedit import regen as r
+        self.assertEqual(r.changed("a\nb\n\nc", "a\nb\nc"), 0)
+        self.assertEqual(r.changed("a\nb\nc", "a\nB\nx\nc"), 2)
 
     def test_carry_and_swap(self):
         from nfcedit import regen as r
@@ -1786,13 +1820,14 @@ class OrderSheet(unittest.TestCase):
 
     def test_brief_has_no_paths(self):
         from nfcedit import regen as r
-        o = self.o(sheets=[{"name": "장군.png", "path": "/tmp/장군.png", "who": "장군"}], now={"path": "/tmp/x.mp4", "name": "x"}, prompt="p", need=4.0)
+        o = self.o(adds=[self.add(who="장군"), self.add("prop", who="총")], qa=[{"q": "어디를 보나요?", "a": "앞을 봅니다"}], now={"path": "/tmp/x.mp4", "name": "x"}, prompt="p", need=4.0)
         for t in (r.brief(o, 4.0), r.handoff(o, 4.0)):
             self.assertFalse(".png" in t or "/tmp" in t or ".mp4" in t)
 
     def test_read(self):
         from nfcedit import aiapi, regen as r
-        g = r.read('{"prompt": "' + "A long prompt with <<<video_1>>> and more words to pass the limit." * 2 + '", "about": "a", "ask": ["b", "", "c", "d", "e"]}')
+        g = r.read('{"prompt": "' + "A long prompt with <<<video_1>>> and more words to pass the limit." * 2 + '", "about": "a", "ask": ["b", "", "c", "d", "e"], "lines": [{"token": "<<<image_2>>>", "line": "x y"}, "z"]}')
+        self.assertEqual(g["lines"], {"@이미지 2": "x y"})
         self.assertIn("@동영상 1", g["prompt"])
         self.assertEqual(g["ask"], ["b", "c", "d"])
         self.assertRaises(aiapi.AIError, r.read, '{"prompt": "short", "about": "", "ask": []}')
@@ -1840,8 +1875,8 @@ class OrderSheet(unittest.TestCase):
         from nfcedit.regendesk import OrderDesk
         good, bad = ("THE SHOT\nHe sits on the chair and looks ahead, calm and quiet, until the end of the clip." + x for x in ("", " @이미지 9"))
         ans = lambda p: js.dumps({"prompt": p, "about": "", "ask": []})                                       # noqa: E731
-        dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x")))
-        dk.o = self.o(text="", how="", about="", ask=[], drafts=[], key="k")
+        dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x"), ai_use=lambda: "claude"))
+        dk.o = self.o(text="", how="", about="", ask=[], answers=[], qa=[], back="", drafts=[], key="k")
         with mock.patch.object(dk, "ai_info", return_value={"on": True}), mock.patch.object(dk, "parts", return_value=["x"]), mock.patch.object(dk, "_store"), mock.patch.object(dk, "view", return_value={}):
             for first, again, n in ((good, None, 1), (bad, good, 2), (bad, bad, 2)):
                 rs = [[{"who": "claude", "text": ans(first), "usd": .01}]] + ([[{"who": "claude", "text": ans(again), "usd": .01}]] if again else [])
@@ -1852,6 +1887,54 @@ class OrderSheet(unittest.TestCase):
             with mock.patch.object(dk, "_ask", return_value=[{"who": w, "text": ans(good), "usd": .01} for w in ("claude", "openai")]):
                 dk.ai()
             self.assertEqual([x["who"] for x in dk.o["drafts"]], ["claude", "openai"])
+            # 답을 넣어 고쳐 쓰기: 지금 글을 함께 보내고, 답한 것만 남기고, 이전 글로 돌아갈 수 있다
+            dk.o.update(text=dk.o["text"], how="claude", ask=["시선은?", "카메라는?"], answers=["청중을 본다", ""])
+            was = dk.o["text"]
+            self.assertRaises(ValueError, OrderDesk.answer, self._no_answer(dk))
+            with mock.patch.object(dk, "_ask", return_value=[{"who": "claude", "text": ans(good + "\\nHe looks at the audience."), "usd": .01}]) as q:
+                got = dk.answer()
+            sent = "\n".join(x for x in q.call_args[0][0] if isinstance(x, str))
+            self.assertTrue("시선은? → 청중을 본다" in sent and "카메라는? → (답 없음)" in sent and was in sent)
+            self.assertEqual((got["lines"], dk.o["qa"], dk.o["ask"]), (1, [{"q": "시선은?", "a": "청중을 본다"}], []))
+            dk.back()
+            self.assertEqual((dk.o["text"], dk.o["ask"], dk.o["qa"]), (was, ["시선은?", "카메라는?"], []))
+            dk.back()
+            self.assertIn("audience", dk.o["text"])
+
+    @staticmethod
+    def _no_answer(dk):
+        from types import SimpleNamespace
+        return SimpleNamespace(_need=lambda: dict(dk.o, answers=["", " "]), ai_info=lambda: {"on": True}, api=dk.api)
+
+    def test_recycle_and_ours(self):
+        """NFC가 만든 파일만 고르고, 휴지통에 넣지 못하면 지우지 않는다."""
+        import ctypes
+        import os
+        import tempfile
+        from nfcedit import recycle, regendesk as d
+        self.assertTrue(ctypes.create_unicode_buffer(recycle.joined(["/a/가", "/b"]))[:].endswith("b\0\0"))
+        t = tempfile.mkdtemp()
+        for f in ("이미지 1.png", "이미지 3.png", "새 영상.mp4", "프롬프트.txt"):
+            open(os.path.join(t, f), "w").close()
+        self.assertEqual(d.ours(t), [])
+        with open(os.path.join(t, "첨부 목록.txt"), "w", encoding="utf-8-sig") as h:
+            h.write("첨부 목록\n\n@이미지 1  ←  이미지 1.png\n  무엇: 장소\n@동영상 1  ←  동영상 1.mp4\n@이미지 2  ←  ../x.png\n")
+        self.assertEqual(d.ours(t), ["이미지 1.png", "프롬프트.txt", "첨부 목록.txt"])
+        if os.name != "nt":
+            self.assertFalse(recycle.trash([os.path.join(t, "이미지 1.png")]))
+            self.assertTrue(os.path.exists(os.path.join(t, "이미지 1.png")))
+            self.assertTrue(recycle.trash([os.path.join(t, "이미지 1.png")], os.path.join(t, "bin")))
+
+    def test_slide(self):
+        """당길 때: 영상과 묶인 소리는 넘어온 앞 소리를 줄이고 함께, 음악은 닿는 데까지만."""
+        from nfcedit.regendesk import OrderDesk
+        F = 40
+        c = lambda i, s, d, **k: Clip(i, s * F, d * F, media=i, **k)                                          # noqa: E731
+        from nfcore.model import Timeline, Track
+        tl = Timeline(tracks=(Track("v", "video", clips=(c("a", 0, 10), c("b", 20, 10, link="l"))), Track("s", "audio", clips=(c("x", 0, 18), c("y", 20, 10, link="l"))),
+                              Track("m", "audio", clips=(c("p", 0, 19), c("q", 21, 5)))))
+        got = {x.id: (x.start // F, x.dur // F) for _t, x in OrderDesk._slide(tl, 20 * F, -4 * F).clips()}
+        self.assertEqual(got, {"a": (0, 10), "b": (16, 10), "x": (0, 16), "y": (16, 10), "p": (0, 19), "q": (19, 5)})
 
 
 class GenDefects(unittest.TestCase):
