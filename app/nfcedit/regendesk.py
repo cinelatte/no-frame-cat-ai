@@ -1,6 +1,6 @@
-"""연결 컷 생성 일감 (중간본 53, 54): 다시 만들 컷(또는 두 컷 사이)의 첨부 파일을 꺼내 폴더에 모으고, 프롬프트를 쓰고, 새로 만든 영상이 앞 컷과 맞는지 재고, 타임라인에 넣는다.
+"""연결 컷 생성 일감 (중간본 53~55): 다시 만들 컷(또는 두 컷 사이)의 첨부 파일을 꺼내 폴더에 모으고, 프롬프트를 쓰고, 새로 만든 영상이 앞 컷과 맞는지 재고, 타임라인에 넣는다.
 
-- 생성은 사용자가 Higgsfield에서 직접 한다. '완료'를 누를 때만 타임라인을 바꾼다 (되돌리기 한 번).
+- 생성은 takedesk.py가 Higgsfield CLI로 맡기거나(55), 사용자가 웹에서 직접 한다. '완료'를 누를 때만 타임라인을 바꾼다 (되돌리기 한 번).
 - 첨부는 색을 맞추기 전 원본 화면이다 (생성 모델이 본 그 화면이어야 이어진다). 색은 새 영상을 넣은 뒤 컷 연결이 맞춘다.
 - 컷마다 자료 폴더 orders/<열쇠>.json 에 기억하고, '완료'한 프롬프트는 orders/good.jsonl 한 줄씩 (내 PC에만. 파일 이름은 적지 않는다). 53의 log.jsonl은 더 쓰지 않는다.
 - 넣은 영상의 Media.origin에 {"order": 열쇠, "kind", "root"}를 남겨, 다시 만들 때 쓰던 내용을 이어받고 같은 자리에서 갈아 끼운다.
@@ -31,6 +31,7 @@ LABEL = "연결 컷 프롬프트"
 FPS = 24
 PREV_MAX = 10.0          # 이어 만들 원본으로 넣는 앞 컷의 길이 (초). 넘으면 끝에서 이만큼
 SEND_MAX = 9             # 더 넣은 첨부에서 AI에 보내는 화면 수
+SHOW = 2.0               # 이어 볼 때 앞뒤 컷에서 보여 주는 길이 (초)
 KEEP_MIN = 1.0           # 연결 컷 자리를 내느라 자를 때 컷마다 남길 길이 (초)
 SAVE = ("model", "sec", "res", "sound", "before", "after", "prompt", "action", "adds", "off", "room", "text", "how", "about", "ask", "answers", "qa", "back", "drafts", "folder")
 FIT_W = 640
@@ -255,7 +256,7 @@ class OrderDesk:
         need = now["b"] - now["a"] if now else None
         o = {"kind": kind, "key": key, "ratio": ratio, "need": need, "now": now, "prev": P, "next": N, "auto": [before, after], "before": before, "after": after,
              "model": "seedance", "res": "480p", "sound": True, "prompt": (now or P)["prompt"] or "", "action": "", "adds": [], "off": [], "room": "keep", "mid": mid, "root": origin.get("root") or key,
-             "text": "", "how": "", "about": "", "ask": [], "answers": [], "qa": [], "back": "", "drafts": [], "cuts": 0, "new": None, "folder": ""}
+             "text": "", "how": "", "about": "", "ask": [], "answers": [], "qa": [], "back": "", "drafts": [], "cuts": 0, "new": None, "pick": "", "looks": {}, "folder": ""}
         o["sec"] = regen.ask_sec("seedance", need or 4)
         o["defects"] = self._defects(ids[0]) if now else []
         d = self._load(key)
@@ -409,7 +410,7 @@ class OrderDesk:
                 "method": regen.METHODS[m][0], "method_why": regen.METHODS[m][1] if m != "frames" or regen.cont(o, "before") else "이 컷의 첫 화면에서 시작합니다.",
                 "items": its, "add_ok": m != "frames", "add_types": [[k, v[0], v[2] or "무엇을 가져올지 직접 씁니다"] for k, v in regen.ADD.items()], "notes": notes, "mid": bool(o["mid"]),
                 "defects": o["defects"], "prompt": o["prompt"], "action": o["action"], "text": o["text"], "how": o["how"], "about": o["about"], "ask": o["ask"], "answers": o["answers"], "qa": o["qa"], "back": bool(o["back"]),
-                "drafts": [d["who"] for d in o["drafts"]], "check": regen.check(o["text"], o), "left": regen.leftovers(o["text"]), "ai": self.ai_info(), "new": o["new"], "folder": o["folder"], "saved": bool(self.api._ed.path)}
+                "drafts": [d["who"] for d in o["drafts"]], "check": regen.check(o["text"], o), "left": regen.leftovers(o["text"]), "ai": self.ai_info(), "new": o["new"], "pick": o["pick"], "takes": self._takes(), "folder": o["folder"], "saved": bool(self.api._ed.path)}
 
     def picture(self, iid):
         """첨부의 작은 그림. 앞 컷 영상은 마지막 화면."""
@@ -425,10 +426,95 @@ class OrderDesk:
         s, t = self._shot(o, iid)
         return _jpg(still(s["path"], s["size"], t, min(480, s["size"][0]) // 2 * 2), 480)
 
+    # ── 만든 영상들 (takedesk) ──
+    def _takes(self):
+        o, desk = self.o, getattr(self.api, "_takes", None)
+        out = desk.view(o["root"]) if desk else []
+        for x in out:
+            k = o["looks"].get(x["id"])
+            x["look"] = {"lv": k["lv"], "say": k["say"]} if k else None
+        return out
+
+    def stamp(self, x):
+        """첨부 하나의 내용 표시 (같으면 다시 올리지 않는다)."""
+        o = self._need()
+        if "add" in x:
+            p = o["adds"][x["add"]]["path"]
+            st = os.stat(p)
+            return ("add", p, st.st_size, int(st.st_mtime))
+        side, t = self._shot(o, x["id"])
+        if x["kind"] == "video":
+            return ("clip", side["sig"], *(round(v, 4) for v in self._span(o)), bool(o["sound"]))
+        return ("still", side["sig"], round(t, 4))
+
+    def short(self):
+        o = self._need()
+        return o["now"]["name"] if o["now"] else f"{o['prev']['name']} - {o['next']['name']} 사이"
+
+    def reopen(self):
+        """이 창을 다시 여는 값 [종류, [클립]]."""
+        o = self._need()
+        return ["redo", [o["mid"] or o["now"]["id"]]] if o["mid"] or o["now"] else ["link", [o["prev"]["id"], o["next"]["id"]]]
+
+    def look(self, tid):
+        """만든 영상 하나가 앞뒤 컷과 맞는지 잰다 (한 번 재면 기억한다)."""
+        o = self._need()
+        if tid not in o["looks"]:
+            t = self.api._takes.row(tid)
+            if t["st"] != "done" or not os.path.exists(t["path"]):
+                raise ValueError("아직 볼 수 없는 영상입니다")
+            n = self._measure(t["path"])
+            if self.o is not o:
+                raise ValueError("창이 닫혔습니다")
+            j, e = (n[k]["st"] if n[k] else "" for k in ("join", "end"))
+            lv, say = ("bad", "앞 컷과 튐") if j in ("jump", "unknown") and not (n["join"] or {}).get("cut") else ("warn", "앞을 자르면 맞음") if j == "jump" else ("bad", "뒤 컷과 튐") if e in ("jump", "unknown") else \
+                ("warn", "맞출 수 있음") if "fix" in (j, e) else ("ok", "맞음") if j or e else ("ok", "이어짐 없음")
+            if any("길이가 모자랍니다" in x["t"] for x in n["rows"]):
+                lv, say = "bad", "길이 모자람"
+            o["looks"][tid] = dict(n, lv=lv, say=say, take=tid)
+        return self.view()
+
+    def pick(self, tid):
+        """이 영상을 고른다."""
+        o, t = self._need(), self.api._takes.row(tid)
+        if t.get("sec") and t["sec"] != o["sec"]:                   # 다른 길이로 만든 영상이면 자리도 그 길이로
+            o["sec"], o["looks"] = regen.limit(o["model"], t["sec"]), {}
+            self._store()
+        self.look(tid)
+        o["pick"], o["new"] = tid, o["looks"][tid]
+        o["new"]["plan"] = self._plan_text()
+        return self.view()
+
+    def unpick(self, tid):
+        o = self._need()
+        o["looks"].pop(tid, None)
+        if o["pick"] == tid:
+            o["pick"], o["new"] = "", None
+
+    def play(self, tid):
+        """앞 컷 끝 → 이 영상 → 뒤 컷 시작을 이어서."""
+        o, t = self._need(), self.api._takes.row(tid)
+        self.look(tid)
+        n, (ca, cb) = o["looks"][tid], self._cuts(o)
+        sides = [None, None, None]
+        if o["prev"]:
+            p = o["prev"]
+            sides[0] = (p["path"], max(p["a"], p["b"] - ca - SHOW), p["b"] - ca, p["sound"])
+        m = media.probe(t["path"], self.api._ed.timeline.fps)
+        cut = ((n["join"] or {}).get("cut") or 0) / FPS
+        end = n["dur"] if not o["now"] or regen.cont(o, "after") else min(n["dur"], cut + o["need"])
+        sides[1] = (t["path"], cut, end, bool(m.audio))
+        if o["next"]:
+            q = o["next"]
+            sides[2] = (q["path"], q["a"] + cb, min(q["b"], q["a"] + cb + SHOW), q["sound"])
+        return self.api._takes.play(tid, sides)
+
     # ── 고치기 ──
     def set(self, vals):
         o = self._need()
         with self._lock:
+            if {"model", "sec", "before", "after", "room"} & set(vals):          # 자리가 달라지면 잰 것을 버린다
+                o["looks"], o["pick"], o["new"] = {}, "", None
             if "model" in vals and vals["model"] in regen.MODELS and vals["model"] != o["model"]:
                 o["model"] = vals["model"]
                 md = regen.MODELS[o["model"]]
@@ -749,7 +835,15 @@ class OrderDesk:
         return out, f"{s['size'][0]}×{s['size'][1]} · {end - a:.1f}초 · 마지막 화면이 {'타임라인과 같음' if ok else '타임라인과 다릅니다'}", ok
 
     # ── 새 영상 확인 ──
+    def add_new(self, paths):
+        """웹에서 만들어 내려받은 영상들 → 목록에 넣고 첫째를 고른다."""
+        got = self.api._takes.add(paths)
+        return self.pick(got[0]["id"])
+
     def check_new(self, path):
+        return self.add_new([path])
+
+    def _measure(self, path):
         """새로 만든 영상이 앞 컷·뒤 컷과 맞는지 잰다."""
         o = self._need()
         m = media.probe(path, self.api._ed.timeline.fps)
@@ -787,10 +881,8 @@ class OrderDesk:
             left = dur - ((out["join"] or {}).get("cut") or 0) / FPS
             rows.append(("ok", f"길이 {dur:.1f}초 — 필요한 {o['need']:.1f}초를 채웁니다") if left >= o["need"] - regen.SLACK else ("bad", f"길이가 모자랍니다: 쓸 수 있는 {left:.1f}초, 필요한 {o['need']:.1f}초"))
         out["rows"] = [{"lv": a, "t": b} for a, b in rows]
-        o["new"] = out
-        out["plan"] = self._plan_text()
         self.api._log.info("새 영상 확인: %s", {k: (out[k] or {}).get("st") for k in ("join", "end")})
-        return self.view()
+        return out
 
     # ── 완료: 타임라인에 넣기 · 폴더 정리 · 성공한 프롬프트 남기기 ──
     def _plan(self):
@@ -927,6 +1019,10 @@ class OrderDesk:
             ed.history.commit(replace(proj, media=media_, timeline=tl), DONE)
             api._seams.watch_import(ed.project, old_ids)             # 새로 생긴 이음매는 컷 체크리스트에 (영상을 불러올 때와 같게)
         self._keep(n)
+        if n.get("take"):
+            for x in api._takes.of(o["root"]):
+                x["placed"] = x["id"] == n["take"]
+            api._takes._save()
         t = self.tidy()
         api._log.info("연결 컷 넣기: %s · %.2f초 · 앞뒤에서 %.2f/%.2f초 덜어 냄 · 길이 변화 %.2f초 · 폴더 %s", o["kind"], g["dur"] / TPS, g["ca"] / TPS, g["cb"] / TPS, d / TPS, t)
         say = ["타임라인에 넣었습니다 (되돌리기: Ctrl+Z)"]

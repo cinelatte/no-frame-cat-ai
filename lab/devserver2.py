@@ -16,6 +16,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent / "app"
 sys.path.insert(0, str(ROOT))
 from nfcedit.api import Api  # noqa: E402
+from nfcedit import takedesk as _td  # noqa: E402
+if os.environ.get("NFC_DEV_PLAY") == "webm":             # 시험용 크로뮴은 H.264를 틀지 못한다 (진짜 창인 Edge는 튼다)
+    _td.PLAY, _td.PLAY_EXT, _td.PLAY_TYPE = ["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "1M", "-c:a", "libopus"], ".webm", "video/webm"
 
 listeners = []
 
@@ -29,6 +32,9 @@ class Dialogs:
     def open_files(self, start, multiple=True):
         if not multiple:                                 # 시험: 연결 컷 생성의 '새 영상 고르기'
             return [os.environ["NFC_DEV_NEW"]] if os.environ.get("NFC_DEV_NEW") else None
+        if os.environ.get("NFC_DEV_NEW") and getattr(self, "loaded", False):      # 처음은 컷 불러오기, 그 뒤는 내려받은 영상 고르기
+            return os.environ["NFC_DEV_NEW"].split("|")
+        self.loaded = True
         v = os.environ.get("NFC_DEV_FILES", "")
         return [p for p in v.split("|") if p] or None
 

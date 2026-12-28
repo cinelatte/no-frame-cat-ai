@@ -1047,6 +1047,9 @@ function renderInspector0() {
     <div class="prop"><span class="k">위치</span><span class="v">${esc(S.settings.cache_root || "")}</span></div>
     <div class="row" style="display:flex;gap:6px"><button class="small" data-act="cache">위치 바꾸기</button>
     <button class="small" data-act="logo">로고 선: ${(S.settings.logo || "red") === "red" ? "빨강" : "하양"}</button></div>
+    <h4 class="aiH">영상 생성 (Higgsfield)</h4>
+    <div class="prop"><span class="k">연결</span><span class="v">${S.hf ? S.hf.st === "ok" ? `연결됨${S.hf.credits != null ? ` · ${Math.round(S.hf.credits).toLocaleString("ko-KR")}크레딧` : ""}` : esc(S.hf.why || "연결되지 않음") : "아직 확인하지 않음"}</span></div>
+    <button class="small" data-hf="set">연결 설정</button>
     <h4 class="aiH">AI API</h4>
     <div class="prop aiP"><span class="k">Claude</span><span class="v">${aiStatHtml("claude")}</span>
     <span class="k">ChatGPT</span><span class="v">${aiStatHtml("openai")}</span>
@@ -1484,6 +1487,7 @@ window.nfc = {
     else if (e.type === "sound") onSound(e.sound);
     else if (e.type === "parts") onParts(e.parts);
     else if (e.type === "tasks") onTasks(e.tasks);
+    else if (e.type === "takes") onTakes(e);
     else if (e.type === "diag") onDiag(e);
     else if (e.type === "gen") onGen(e);
     else if (e.type === "diag_ask") diagAsk(e);
@@ -4260,26 +4264,30 @@ document.addEventListener("click", e => {
 });
 document.addEventListener("change", e => { const b = e.target.closest("[data-gdagain]"); if (b && S.gd) { S.gd.again = b.checked; renderInspector(); } });
 
-// ── 연결 컷 생성 (중간본 53, 54) ───────────────────────────────
+// ── 연결 컷 생성 (중간본 53~55) ───────────────────────────────
 // 창 하나에 세 걸음: ① 첨부·설정 → ② 프롬프트 → ③ 새 영상 확인. '완료'를 누를 때만 타임라인이 바뀐다.
 const odNext = c => { const [tr] = findClip(c.id); const n = tr && tr.clips.find(x => Math.abs(x.start - c.start - c.dur) < F()); return n && n.media && (mediaOf(n.media) || {}).kind === "video" ? n : null; };
 function odMenu(c) {
   const n = odNext(c);
-  return [...(n ? [["연결 컷 생성… (다음 컷과의 사이)", () => openOrder("link", [c.id, n.id])]] : []), ["이 컷 다시 만들기…", () => openOrder("redo", [c.id])]];
+  return [...(n ? [["연결 컷 생성… (다음 컷과의 사이)", () => openOrder("link", [c.id, n.id])]] : []), ["이 컷 다시 만들기…", () => openOrder("redo", [c.id])],
+    ...((mediaOf(c.media) || {}).draft ? [["초안을 고화질로 완성…", () => openOrder("redo", [c.id], { step: 3, final: true })]] : [])];
 }
-async function openOrder(kind, ids) {
+async function openOrder(kind, ids, opt = {}) {
   if (S.modal) return;
   status("화면을 준비하는 중…");
   const r = await api.order_open(kind, ids);
   if (!r.ok) return toast(r.error, { err: true });
-  S.order = { v: r.order, step: r.order.text ? 2 : 1, pics: {}, busy: "", made: null };
+  const v = r.order;
+  S.order = { v, step: opt.step || (v.takes.some(t => t.st === "run") || v.takes.length && !v.takes.some(t => t.placed) ? 3 : v.text ? 2 : 1), pics: {}, busy: "", made: null, view: "", say: "", plays: {}, count: 1 };
   S.modal = true; sendLayout();
   $("modal").classList.add("wide", "outfit", "order"); $("modal").hidden = false;
-  odRender();
+  odRender(); odLooks();
+  const d = opt.final && v.takes.find(t => t.placed && t.draft && !t.hd); if (d) odFinal(d.id, "1080p");
 }
 async function closeOrder() {
   if (!S.order) return;
-  await odFlush();
+  await odFlush(); if (!S.order) return;
+  for (const p of Object.values(S.order.plays)) if (p.url) URL.revokeObjectURL(p.url);
   S.order = null; S.modal = false;
   $("modal").hidden = true; $("modal").classList.remove("wide", "outfit", "order"); $("mBody").innerHTML = "";
   sendLayout(); api.order_close(); renderTasks();
@@ -4309,15 +4317,18 @@ const odSeg = (k, opts, val, dis = "") => `<span class="odSeg">${opts.map(([v, t
 function odRender() {
   const O = S.order; if (!O) return;
   const v = O.v, step = O.step, tab = (n, t) => `<button data-odstep="${n}" class="${step === n ? "on" : ""}">${"①②③"[n - 1]} ${t}</button>`;
+  if (O.view) return O.view === "hf" ? odHfDraw() : odGenDraw();
   const y = document.querySelector("#mBody .odScroll"), top = y && O.drawn === step ? y.scrollTop : 0;
+  const vd = $("tkV"), going = vd && !vd.paused && !vd.ended;
   $("mBody").innerHTML = `<h3>${v.kind === "link" ? "연결 컷 생성" : "연결 컷 생성 · 이 컷 다시 만들기"} <span class="dim">${esc(v.name)}</span></h3>
     <div class="odTabs">${tab(1, "첨부와 설정")}${tab(2, "프롬프트")}${tab(3, "새 영상 확인")}</div>
     <div class="odScroll">${step === 1 ? odStep1(v) : step === 2 ? odStep2(v) : odStep3(v)}</div>`;
   O.drawn = step; const el = document.querySelector("#mBody .odScroll"); if (el) el.scrollTop = top;
   if (step === 1) for (const x of v.items) odPic(x);
   if (step === 2) odCheck();
+  if (step === 3) odPlayer(vd, going);
   outBtns([["닫기", closeOrder], ...(step === 2 ? [["‹ 이전", () => odGo(1)]] : step === 3 ? [["‹ 프롬프트 고치기", () => odGo(2)]] : []),
-    ...(step === 1 ? [["다음: 프롬프트 ›", () => odGo(2), "primary"]] : step === 2 ? [["다음: 새 영상 확인 ›", () => odGo(3)]] : [[O.busy === "done" ? "넣는 중…" : "완료 · 타임라인에 넣기", odDone, "primary", !v.new || !!O.busy]])]);
+    ...(step === 1 ? [["다음: 프롬프트 ›", () => odGo(2), "primary"]] : step === 2 ? [["새 영상 확인 ›", () => odGo(3)], ["영상 생성…", odGen, "primary", !v.text.trim() || !!O.busy]] : [[O.busy === "done" ? "넣는 중…" : v.new ? `완료 · ${(v.takes.find(t => t.id === v.pick) || {}).n}번을 타임라인에 넣기` : "완료 · 타임라인에 넣기", odDone, "primary", !v.new || !!O.busy]])]);
 }
 async function odDone() {
   const O = S.order; if (!O || O.busy || !O.v.new) return;
@@ -4328,7 +4339,122 @@ async function odDone() {
   await closeOrder(); apply(r); S.sel = new Set([r.clip]); renderTimeline(); renderInspector(); seek(r.at, true); follow();
   toast(r.say.join(". ") + ".", { long: true });
 }
-async function odGo(n) { const O = S.order; if (!O || O.busy) return; await odFlush(); O.step = n; odRender(); }
+// ── 영상 생성: 비용 확인 → 만들기 (중간본 55) ──
+const cr = n => (Math.round(n * 100) / 100).toLocaleString("ko-KR") + "크레딧";
+async function odAskCost(call, retry) {
+  const O = S.order; if (!O || O.busy) return;
+  await odFlush(); if (S.order !== O) return;
+  O.view = "gen"; O.q = null; O.busy = "quote"; O.say = "Higgsfield 연결 확인하는 중"; O.retry = retry; odRender();
+  const r = await call(); if (S.order !== O) return;
+  O.busy = "";
+  if (r.ok) { O.q = r.quote; O.count = Math.min(O.count, O.q.max); return odRender(); }
+  if (["none", "login", "workspace"].includes(r.code)) { O.view = "hf"; O.hf = null; odRender(); return odHfLoad(); }
+  O.view = ""; toast(r.error, { err: true, long: true }); odRender();
+}
+const odGen = () => { S.order.fin = null; return odAskCost(() => api.hf_quote(), odGen); };
+const odFinal = (id, res) => { S.order.fin = { id, res }; return odAskCost(() => api.hf_quote_final(id, res), () => odFinal(id, res)); };
+function odGenDraw() {
+  const O = S.order, q = O.q, n = O.count, sum = q ? q.each * n : 0, poor = q && q.balance != null && q.balance < sum, back = () => { O.view = ""; O.fin = null; odRender(); };
+  $("mBody").innerHTML = `<h3>${O.fin ? "초안을 고화질로 완성" : "영상 생성"} <span class="dim">${esc(O.v.name)}</span></h3>` + (!q ? `<div class="hfWait"><i class="spin"></i><b id="odSay">${esc(O.say)}</b><span class="dim">아직 크레딧은 들지 않습니다</span></div>`
+    : `<div class="hfQ">
+      <div class="odR"><span>내용</span><b>${esc(q.model)} · ${q.sec}초 · ${esc(q.res === "480p" ? "480p 초안" : q.res)}</b></div>
+      ${O.fin ? `<div class="odR"><span>화질</span>${odSeg("fin", [["1080p", "1080p"], ["4k", "4K"]], O.fin.res, O.busy ? "disabled" : "")}</div><div class="odP dim">${q.n ? `${q.n}번 초안과 ` : "초안과 "}움직임까지 같은 영상으로 완성합니다. 새로 만드는 것이 아닙니다.</div>`
+        : `<div class="odR"><span>개수</span>${odSeg("count", [1, 2, 3, 4].map(k => [k, k + "개"]), n, O.busy ? "disabled" : "")}</div>`}
+      <div class="hfC"><div><span>비용</span><b>${n > 1 ? `${cr(q.each)} × ${n} = ` : ""}<em>${cr(sum)}</em></b></div>
+      ${q.balance != null ? `<div><span>남은 크레딧</span><b>${cr(Math.floor(q.balance))} → <em class="${poor ? "bad" : ""}">${poor ? "모자람" : cr(Math.floor(q.balance - sum))}</em></b></div>` : ""}</div>
+      ${q.bad ? `<div class="note warnNote">내기 전 검사에 고쳐야 할 것이 ${q.bad}가지 남아 있습니다. 이대로 만들면 크레딧만 쓰고 원하는 영상이 나오지 않을 수 있습니다.</div>` : ""}
+      <div class="note">요금제의 크레딧이 나갑니다. Higgsfield 웹사이트의 무제한 혜택은 여기에 적용되지 않습니다. 만드는 동안 창을 닫고 편집하셔도 됩니다.</div>
+      ${O.busy ? `<div class="hfWait sm"><i class="spin"></i><b id="odSay">${esc(O.say)}</b></div>` : ""}</div>`);
+  outBtns([["취소", back, "", O.busy === "start"], ...(q ? [[O.busy === "start" ? "요청하는 중…" : O.fin ? `${cr(sum)}으로 완성하기` : `${cr(sum)}으로 ${n}개 만들기`, () => odStart(n, sum), "primary", poor || !!O.busy]] : [])]);
+}
+async function odStart(n, sum) {
+  const O = S.order; if (!O || O.busy) return;
+  O.busy = "start"; O.say = "요청 보내는 중"; odRender();
+  const r = await api.hf_start(n, sum); if (S.order !== O) return;
+  O.busy = "";
+  if (!r.ok) { toast(r.error, { err: true, long: true }); if (["none", "login", "workspace"].includes(r.code)) { O.view = "hf"; odHfLoad(); } else O.view = r.code === "bad" ? "gen" : ""; return odRender(); }
+  O.view = ""; O.fin = null; O.v = r.order; O.step = 3; odRender();
+  if (r.made) toast(`새 영상 ${r.made}개를 만들고 있습니다. 창을 닫고 편집하셔도 됩니다`); if (r.made < r.want) toast(`${r.want}개 가운데 ${r.made}개만 요청했습니다. ${r.why}`, { err: true, long: true });
+}
+// 연결 안내: 설치 → 로그인 → (작업 공간) — 창 안에서도, 프로젝트 칸의 '연결 설정'에서도 같은 그림
+const HF_CMD = "npm install -g @higgsfield/cli";
+function hfHtml(h) {
+  if (!h) return `<div class="hfWait"><i class="spin"></i><b>연결 상태를 확인하는 중</b></div>`;
+  const cli = h.st !== "none", inn = !["none", "login"].includes(h.st), done = h.st === "ok";
+  const step = (n, ok, now, t, body) => `<div class="hfS ${ok ? "ok" : now ? "now" : ""}"><i>${ok ? "✓" : n}</i><div><b>${t}</b>${ok || !now ? "" : body}</div></div>`;
+  return `<div class="hfL">
+    ${step(1, cli || h.node, !cli && !h.node, "Node.js 설치", `<p>아래 단추로 열리는 곳에서 <b>Windows 설치 프로그램</b>을 받아, 모두 '다음'으로 설치합니다.</p><button data-hf="node">Node.js 받는 곳 열기</button>`)}
+    ${step(2, cli, !cli && h.node, "Higgsfield CLI 설치", `<p>① 키보드의 <kbd>Windows</kbd> 키를 누르고 <b>cmd</b>를 친 뒤 <kbd>Enter</kbd>를 누르면 검은 창(명령 프롬프트)이 열립니다.<br>② 아래 줄을 복사해 붙여 넣고 <kbd>Enter</kbd>를 누릅니다.</p><div class="hfCmd"><code>${HF_CMD}</code><button class="small" data-hf="copy">복사</button></div><p>③ 글자가 멈추면 이 창에서 '다시 확인'을 누릅니다.</p>`)}
+    ${step(3, inn, h.st === "login", "로그인", h.logging ? `<p>열린 브라우저에서 Higgsfield에 로그인하고 허용을 눌러 주세요. 끝나면 이 창이 저절로 바뀝니다.</p>` : `<p>브라우저가 열리면 평소처럼 로그인합니다. NFC는 비밀번호를 받지도 보지도 않습니다.</p><button class="primary" data-hf="login">브라우저에서 로그인</button>`)}
+    ${h.st === "workspace" ? step(4, false, true, "쓸 작업 공간 고르기", `<p>크레딧을 쓸 곳을 고릅니다.</p>${h.spaces.map(w => `<button data-hfspace="${esc(w.id)}">${esc(w.name)}</button>`).join(" ") || "<p>작업 공간을 읽지 못했습니다. '다시 확인'을 눌러 주세요.</p>"}`) : ""}
+    ${done ? `<div class="hfOk">연결되었습니다${h.credits != null ? ` · 남은 크레딧 ${Math.round(h.credits).toLocaleString("ko-KR")}` : ""}</div>` : ["net", "busy", "bad"].includes(h.st) ? `<div class="note warnNote">${esc(h.why)}</div>` : ""}</div>`;
+}
+function odHfDraw() {
+  const O = S.order;
+  $("mBody").innerHTML = `<h3>Higgsfield 연결 <span class="dim">NFC에서 바로 영상을 만들려면 처음 한 번만 하시면 됩니다</span></h3>${hfHtml(O.hf)}<div class="note">연결하지 않아도 '폴더에 모으기'로 웹사이트에서 만드실 수 있습니다.</div>`;
+  const ok = O.hf && O.hf.st === "ok";
+  outBtns([["돌아가기", () => { O.view = ""; odRender(); }], ["다시 확인", odHfLoad, "", !O.hf], ...(ok ? [["영상 생성 계속 ›", () => (O.retry || odGen)(), "primary"]] : [])]);
+}
+async function hfLoad() { const r = await api.hf_state(); if (r.ok) S.hf = r.hf; return r.ok ? r.hf : { st: "bad", why: r.error, spaces: [], node: true }; }
+async function odHfLoad() { const O = S.order; if (!O) return; O.hf = null; if (O.view === "hf") odRender(); const h = await hfLoad(); if (S.order === O) { O.hf = h; if (O.view === "hf") odRender(); } }
+async function hfDialog() {
+  const box = h => `<h3>Higgsfield 연결</h3><div id="hfBox">${hfHtml(h)}</div>`, paint = h => { const b = $("hfBox"); if (b) b.innerHTML = hfHtml(h); };
+  const load = async () => { paint(null); paint(await hfLoad()); };
+  const pr = ask(box(null), [["닫기", (b, done) => done(null)], ["다시 확인", () => load()]]);
+  S.hfDlg = load; load(); await pr; S.hfDlg = null; renderInspector();
+}
+document.addEventListener("click", async e => {
+  const b = e.target.closest("[data-hf],[data-hfspace]"); if (!b) return;
+  const show = h => { S.hf = h; if (S.order && S.order.view === "hf") { S.order.hf = h; odRender(); } else if ($("hfBox")) $("hfBox").innerHTML = hfHtml(h); };
+  if (b.dataset.hfspace) { b.disabled = true; const r = await api.hf_space(b.dataset.hfspace); return r.ok ? show(r.hf) : toast(r.error, { err: true }); }
+  const k = b.dataset.hf;
+  if (k === "set") hfDialog(); else if (k === "node") api.open_link("node"); else if (k === "copy") toast(await copyText(HF_CMD) ? "복사했습니다. 명령 프롬프트에 붙여 넣으세요" : "복사하지 못했습니다. 글을 직접 골라 복사해 주세요");
+  else if (k === "login") { const r = await api.hf_login(); r.ok ? show({ ...(S.hf || { spaces: [], node: true }), ...r.hf, st: "login", logging: true }) : toast(r.error, { err: true }); }
+});
+function onTakes(e) {                          // 만드는 일의 알림
+  const O = S.order;
+  if (e.busy) { if (O) O.say = e.busy; const t = $("odSay"); if (t) t.textContent = e.busy; return; }
+  if (e.login) { if (O && O.view === "hf") odHfLoad(); else if (S.hfDlg) S.hfDlg(); if (e.text) toast(e.text, { err: true, long: true, buttons: [{ label: "다시 로그인", fn: () => S.modal ? null : hfDialog() }] }); return; }
+  if (O && !O.busy) odReload();
+  if (e.text) { if (O) toast(e.text, { err: e.err }); else toast(e.text, { err: e.err, buttons: e.open ? [{ label: "보기", fn: () => openOrder(e.open[0], e.open[1], { step: 3 }) }] : [] }); }
+}
+async function odReload() { const O = S.order, r = await api.order_view(); if (!r.ok || S.order !== O || O.busy) return; O.v = r.order; if (!O.view && O.step === 3) odRender(); odLooks(); }
+async function odLooks() {                     // 완성된 영상마다 앞뒤 컷과 맞는지 하나씩 잰다
+  const O = S.order; if (!O || O.looking) return; O.looking = true;
+  O.noLook = O.noLook || new Set();
+  for (;;) {
+    if (S.order !== O) return;
+    const t = O.v.takes.find(x => x.st === "done" && !x.look && !O.noLook.has(x.id)); if (!t || O.step !== 3) break;
+    const r = await api.take_look(t.id); if (S.order !== O) return;
+    if (!r.ok) { O.noLook.add(t.id); continue; }
+    O.v = r.order; if (!O.view && !O.busy) odRender();
+  }
+  O.looking = false;
+  const ok = O.v.takes.filter(x => x.st === "done"); if (O.step === 3 && !O.v.pick && ok.length === 1 && O.v.takes.length === 1 && !O.view && !O.busy) odPick(ok[0].id);
+}
+async function odPick(id) {
+  const O = S.order; if (!O || O.busy || O.v.pick === id) return;
+  const r = await odDo(() => api.take_pick(id), "pick"); if (!r || S.order !== O) return;
+  odPlayLoad(id);
+}
+async function odPlayLoad(id) {
+  const O = S.order; if (O.plays[id]) return odRender();
+  O.plays[id] = { wait: true }; odRender();
+  const r = await api.take_play(id); if (S.order !== O) return;
+  if (r.ok) { const [h, d] = r.src.split(","), bin = atob(d), a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); O.plays[id] = { url: URL.createObjectURL(new Blob([a], { type: h.slice(5).split(";")[0] })), at: r.at, dur: r.dur, first: r.first }; }
+  else O.plays[id] = { err: r.error };
+  if (O.v.pick === id) odRender();
+}
+function odPlayer(old, going) {                // 다른 영상이 완성돼 창을 새로 그려도 보던 영상은 그대로 둔다
+  const O = S.order, p = O.plays[O.v.pick], box = $("tkBox"); if (!box) return;
+  if (!p) { if (O.v.pick) odPlayLoad(O.v.pick); return; }
+  if (!p.url) return;
+  let vd = old && old.dataset.id === O.v.pick ? old : null;
+  if (!vd) { vd = document.createElement("video"); vd.id = "tkV"; vd.dataset.id = O.v.pick; vd.controls = true; vd.src = p.url; vd.disablePictureInPicture = true; vd.setAttribute("controlslist", "nodownload noplaybackrate"); going = true;
+    vd.onerror = () => { const m = $("tkMsg"); if (m) m.hidden = false; }; vd.ontimeupdate = () => { const k = $("tkNow"); if (k && vd.duration) k.style.left = Math.min(100, vd.currentTime / vd.duration * 100) + "%"; }; }
+  box.prepend(vd); if (vd !== old && O.v.takes.length > 4) box.scrollIntoView({ block: "nearest" }); if (going) vd.play().catch(() => {});
+}
+async function odGo(n) { const O = S.order; if (!O || O.busy) return; await odFlush(); O.step = n; odRender(); if (n === 3) odLooks(); }
 // 이미지 번호가 아니라 '무엇인지'로 그림을 기억한다 (설정에 따라 번호가 바뀌므로)
 function odPic(x) {
   const O = S.order, k = `${x.id}|${x.note || ""}|${O.v.cut}`, el = document.querySelector(`[data-odpic="${x.id}"]`); if (!el) return;
@@ -4370,7 +4496,7 @@ function odStep2(v) {
       ${v.back ? '<div class="odB bk"><button class="small" id="odBack" title="AI나 기본 틀로 바꾸기 전에 있던 글로 돌아갑니다. 한 번 더 누르면 다시 지금 글로 옵니다">이전 글로 바꾸기</button></div>' : ""}
       <textarea id="odText" spellcheck="false" placeholder="위에서 하나를 누르거나 직접 쓰세요">${esc(v.text)}</textarea>
       <div class="odB end">${how ? `<span class="dim">${how}</span>` : ""}<span class="g"></span><button id="odCopy" ${v.text ? "" : "disabled"} title="Higgsfield 웹에 붙여 넣을 때 (@이미지 1)">복사</button><button id="odMcp" ${v.text ? "" : "disabled"} title="Claude에서 Higgsfield를 바로 부를 때 쓰는 표기 (<<<image_1>>>)">MCP 표기로 복사</button>
-        <button class="primary" id="odMake" ${v.text && !b ? "" : "disabled"}>${b === "make" ? "만드는 중…" : "폴더에 모으기"}</button></div>
+        <button id="odMake" title="웹사이트에서 직접 만들 때: 첨부 파일과 프롬프트를 폴더 하나에 모읍니다" ${v.text && !b ? "" : "disabled"}>${b === "make" ? "만드는 중…" : "폴더에 모으기"}</button></div>
       ${O.made ? odMade(O.made) : ""}</div>
     <div><div class="ofh"><b>첨부</b></div>${v.items.map(x => `<div class="odS"><b>${esc(x.token)}</b> ${esc(x.title)}</div>`).join("")}
       ${v.about ? `<div class="ofh sp"><b>설명</b></div><div class="note">${esc(v.about)}</div>` : ""}
@@ -4393,12 +4519,24 @@ function odCheck() {
   for (const id of ["odCopy", "odMcp", "odMake"]) if ($(id)) $(id).disabled = !v.text.trim() || !!S.order.busy;
 }
 function odStep3(v) {
-  const n = v.new, mark = { ok: "✓", warn: "?", bad: "!", fix: "✂" }, two = (j, a, b) => j && j.img ? `<div class="odV">${j.img.map((s, i) => `<div class="ofi"><img src="${s}"><s>${[a, b, "자르면 여기서 시작"][i]}</s></div>`).join("")}</div>` : "";
-  return `<div class="note">Higgsfield에서 만든 영상을 고르면 첫 화면이 앞 컷과, 마지막 화면이 뒤 컷과 맞는지 잽니다.</div>
-    <div class="odB"><button class="primary" id="odNew" ${S.order.busy ? "disabled" : ""}>${S.order.busy === "new" ? "재는 중…" : n ? "다른 영상 고르기…" : "새 영상 고르기…"}</button>${n ? `<b class="odName">${esc(n.name)}</b><span class="dim">${n.size[0]}×${n.size[1]} · ${n.dur.toFixed(1)}초</span>` : ""}</div>
-    ${n ? `${n.rows.map(r => `<div class="odK big ${r.lv === "fix" ? "warn" : r.lv}"><i>${mark[r.lv]}</i><span>${esc(r.t)}</span></div>`).join("") || '<div class="note">앞뒤가 모두 다른 장면이라 이어짐은 재지 않았습니다.</div>'}
-      ${two(n.join, "앞 컷 마지막", "새 영상 처음")}${two(n.end, "새 영상 마지막", "뒤 컷 처음")}
-      <div class="odGo"><b>'완료'를 누르면</b> ${esc(n.plan)}</div>` : ""}`;
+  const O = S.order, n = v.new, mark = { ok: "✓", warn: "?", bad: "!", fix: "✂" }, busy = !!O.busy;
+  const two = (j, a, b) => j && j.img ? j.img.map((s, i) => `<div class="ofi"><img src="${s}"><s>${[a, b, "자르면 여기서 시작"][i]}</s></div>`).join("") : "";
+  const tile = t => {
+    const good = t.st === "done", chip = good ? t.look ? `<em class="${t.look.lv}">${{ ok: "✓", warn: "?", bad: "!" }[t.look.lv]} ${esc(t.look.say)}</em>` : "<em>재는 중…</em>" : "";
+    const body = good ? (t.img ? `<img src="${t.img}">` : "") : t.st === "run" ? `<div class="tkW"><i class="spin"></i>${t.final ? "고화질로 완성하는 중" : "만드는 중"}<span>${t.min ? t.min + "분 지남" : "방금 시작"}</span></div>` : `<div class="tkW err"><b>!</b><span>${esc(t.st === "gone" ? "영상 파일을 찾을 수 없습니다" : t.why)}</span></div>`;
+    return `<div class="tk ${good ? "can" : ""} ${t.id === v.pick ? "on" : ""}" ${good ? `data-tk="${t.id}" title="눌러서 앞뒤 컷과 이어서 봅니다"` : ""}><div class="tkI">${body}<b class="no">${t.n}</b>${t.placed ? '<b class="in">타임라인에 있음</b>' : ""}${t.st !== "run" && !t.placed ? `<button class="x" data-tkdrop="${t.id}" title="이 목록에서만 뺍니다. 영상 파일은 지우지 않습니다">✕</button>` : ""}</div>
+      <div class="tkT">${chip}<span class="dim">${good ? `${esc(t.res)}${t.final ? " 완성" : t.draft || t.hd ? " 초안" : ""} · ${t.dur.toFixed(1)}초` : ""}</span><span class="g"></span>${t.draft && !t.hd ? `<button class="mini" data-tkfin="${t.id}" title="같은 영상 그대로 1080p나 4K로 완성합니다 (${t.left}일 안에)">고화질로</button>` : ""}${t.st === "wait" ? `<button class="mini" data-tkagain="${t.id}">다시 확인</button>` : ""}</div></div>`;
+  };
+  const p = O.plays[v.pick], num = (v.takes.find(t => t.id === v.pick) || {}).n, seg = () => {
+    const at = [0, ...p.at, p.dur], names = [...(p.first ? ["앞 컷"] : []), num + "번", "뒤 컷"];
+    return `<div class="tkS">${at.slice(1).map((t, i) => `<span class="${names[i] === num + "번" ? "me" : ""}" style="flex:${(t - at[i]).toFixed(3)}" data-tkseek="${at[i]}">${esc(names[i] || "")}</span>`).join("")}<i id="tkNow"></i></div>`;
+  };
+  return `<div class="odB"><button id="odNew" ${busy ? "disabled" : ""}>${O.busy === "new" ? "재는 중…" : "내려받은 영상 고르기…"}</button><span class="dim">웹에서 만든 영상은 여러 개를 한꺼번에 고르실 수 있습니다</span></div>
+    ${v.takes.length ? `<div class="tkG">${v.takes.map(tile).join("")}</div>` : `<div class="tkE">아직 만든 영상이 없습니다.<br><span>② 프롬프트에서 '영상 생성…'을 누르시면 여기에 나타납니다.</span></div>`}
+    ${n ? `<div class="odG tkD"><div><div class="tkB" id="tkBox">${!p || p.wait ? '<div class="tkW"><i class="spin"></i>앞뒤 컷과 이어 붙이는 중</div>' : p.err ? `<div class="tkW err">${esc(p.err)}</div>` : `<div class="tkW err" id="tkMsg" hidden>이 창에서 재생하지 못했습니다. 아래 화면으로 견주시거나 타임라인에 넣어 확인하실 수 있습니다.</div>`}</div>${p && p.url ? seg() : ""}</div>
+      <div>${n.rows.map(r => `<div class="odK ${r.lv === "fix" ? "warn" : r.lv}"><i>${mark[r.lv]}</i><span>${esc(r.t)}</span></div>`).join("") || '<div class="note">앞뒤가 모두 다른 장면이라 이어짐은 재지 않았습니다.</div>'}
+      <div class="odV">${two(n.join, "앞 컷 마지막", num + "번 처음")}${two(n.end, num + "번 마지막", "뒤 컷 처음")}</div>
+      <div class="odGo"><b>'완료'를 누르면</b> ${esc(n.plan)}</div></div></div>` : v.takes.some(t => t.st === "done") ? '<div class="note">영상을 누르면 앞 컷 끝 → 새 영상 → 뒤 컷 시작을 이어서 보여 드립니다.</div>' : ""}`;
 }
 async function copyText(t) {
   try { await navigator.clipboard.writeText(t); return true; } catch (_) { /* 창 프로그램에서는 막힐 수 있다 → 옛 방법으로 */ }
@@ -4414,6 +4552,11 @@ $("modal").addEventListener("click", async e => {
   const b = e.target.closest("button"); if (!b || b.disabled) return;
   const d = b.dataset;
   if (d.odstep) return odGo(+d.odstep);
+  if (d.od === "count") { O.count = +d.v; return odRender(); }
+  if (d.od === "fin") return d.v === O.fin.res ? null : odFinal(O.fin.id, d.v);
+  if (d.tkfin) return odFinal(d.tkfin, "1080p");
+  if (d.tkagain) return odDo(() => api.take_again(d.tkagain));
+  if (d.tkdrop) return odDo(() => api.take_drop(d.tkdrop));
   if (d.od) { const k = d.od, raw = d.v; if (k === "draft") return odDo(() => api.order_draft(+raw)); return odSet({ [k]: k === "sound" ? raw === "true" : raw }); }
   if (d.odsec) return odSet({ sec: O.v.sec + +d.odsec });
   if (d.oddrop !== undefined) { O.pics = {}; return odSet({ drop: +d.oddrop }); }
@@ -4430,7 +4573,12 @@ $("modal").addEventListener("click", async e => {
   if (b.id === "odAsk" || b.id === "odAskG") { if (await odCopy("ask", "만들 내용을 복사했습니다. 열리는 대화에 붙여 넣고 첨부 파일을 함께 올려 주세요")) api.open_link(b.id === "odAsk" ? "claude" : "chatgpt"); return; }
   if (b.id === "odMake") { const r = await odDo(() => api.order_make(), "make"); if (r && S.order === O) { O.made = r; odRender(); } return; }
   if (b.id === "odOpen") return api.reveal_path(O.made.folder + "/프롬프트.txt");
-  if (b.id === "odNew") return odDo(() => api.order_new(), "new");
+  if (b.id === "odNew") { const r = await odDo(() => api.order_new(), "new"); if (r && S.order === O) { odPlayLoad(O.v.pick); odLooks(); } return; }
+});
+$("modal").addEventListener("click", e => {
+  if (!S.order || e.target.closest("button")) return;
+  const k = e.target.closest("[data-tkseek]"), t = e.target.closest("[data-tk]"), vd = $("tkV");
+  if (k && vd) { vd.currentTime = Math.max(0, +k.dataset.tkseek - (+k.dataset.tkseek ? .6 : 0)); vd.play().catch(() => {}); } else if (t) odPick(t.dataset.tk);
 });
 $("modal").addEventListener("input", e => {
   const O = S.order; if (!O) return; const t = e.target;

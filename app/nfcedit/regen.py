@@ -165,6 +165,28 @@ def mcp(text):
     return TOKEN.sub(lambda m: f"<<<{_KO[m[1]]}_{m[2]}>>>", web(text))
 
 
+CLI_MODEL = {"seedance": "seedance_2_5", "kling": "kling4_0"}
+_FRAME = {"prevlast": "the start frame", "first": "the start frame", "nextfirst": "the end frame"}
+
+
+def cli_args(o, up):
+    """Higgsfield CLI에 줄 것 [모델, --이름, 값, …]. up: 첨부 번호 → 올린 번호. 프롬프트의 첨부는 <<<image_1>>>로 부른다."""
+    m, its = method(o), items(o)
+    out = [CLI_MODEL[o["model"]]]
+    text = web(o["text"])
+    if m == "frames":                                       # Kling의 시작·끝 화면은 번호가 아니라 칸으로 들어가므로 말로 부른다
+        out += ["--mode", "image-to-video"]
+        for x in its:
+            text = re.sub(re.escape(x["token"]) + r"(?!\d)", _FRAME[x["id"]], text)
+            out += ["--end-image" if x["id"] == "nextfirst" else "--start-image", up[x["token"]]]
+    else:
+        out += ["--mode", "video_extension", "--extension_mode", "forward"] if m == "extend" else ["--mode", "omni_reference", "--aspect_ratio", o["ratio"]]
+        out += ["--generate_audio", "true" if o["sound"] else "false"]
+        for x in its:
+            out += [f"--{x['kind']}-references", up[x["token"]]]
+    return out + ["--duration", str(o["sec"]), "--resolution", o["res"], "--prompt", mcp(text)]
+
+
 # ── 기본 틀 ───────────────────────────────────────────────
 OLD = "[원래 첨부 {}]"
 _DROP = re.compile(r"^(references?|inputs?|attachments?)\b.{0,24}$", re.I)

@@ -1,4 +1,4 @@
-"""연결 컷 생성 화면 시험 (중간본 53, 54, 가짜 AI). 서버는 스스로 띄운다.
+"""연결 컷 생성 화면 시험 (중간본 53~55, 가짜 AI). 서버는 스스로 띄운다.
     python3 lab/104_order_ui.py "앞 컷.mp4|다시 만들 컷.mp4|뒤 컷.mp4" 맞는새영상.mp4 [pcenv 파이썬] 시트.png [소리.wav]
     앞 컷과 다시 만들 컷은 이어지는 컷, 뒤 컷은 다른 장면이어야 한다. 파일 이름 순서대로 놓인다."""
 import json, os, subprocess, sys, tempfile, time, urllib.request
@@ -114,8 +114,8 @@ try:
     check("첨부 파일이 타임라인 화면과 같음", all(f["ok"] for f in m["files"]), [f["info"] for f in m["files"]]); page.screenshot(path=OUT + "/7_folder.png")
     check("프롬프트 파일 = 화면의 글", open(os.path.join(d, "프롬프트.txt"), encoding="utf-8-sig").read().strip() == v["text"].strip())
     # ③ 새 영상
-    page.get_by_text("다음: 새 영상 확인").click(); wait(300); page.click("#odNew"); idle(); wait(); v = od()
-    check("맞는 새 영상: 첫 화면이 맞음", v["new"]["join"]["st"] == "same" and ck(".odV img").count() >= 2, v["new"]["rows"]); page.screenshot(path=OUT + "/8_new.png")
+    page.get_by_text("새 영상 확인 ›").click(); wait(300); page.click("#odNew"); idle(); wait(); v = od()
+    check("맞는 새 영상: 첫 화면이 맞음", v["new"]["join"]["st"] == "same" and ck(".odV img").count() >= 2 and v["pick"] == v["takes"][0]["id"], v["new"]["rows"]); page.screenshot(path=OUT + "/8_new.png")
     check("누르면 바뀔 것을 미리 말함", "갈아 끼웁니다" in v["new"]["plan"] and "휴지통" in v["new"]["plan"], v["new"]["plan"]); check("헷갈리는 기록 버튼이 없음", "쓸 만함" not in ck("#mBody").inner_text() and "기록" not in ck("#mBody").inner_text())
     r = ev(f"__nfcTest.api.order_new({json.dumps(FILES.split('|')[2])})")["order"]["new"]; check("상관없는 영상은 맞지 않는다고 알림", r["join"]["st"] in ("unknown", "jump") and any(x["lv"] == "bad" for x in r["rows"]), r["rows"][0])
     page.keyboard.press("Escape"); wait(600); check("Esc로 닫힘", od() is None and ck("#modal").is_hidden())
@@ -134,7 +134,7 @@ try:
     page.click('[data-ptab="diag"]'); wait(); page.click("[data-gdopen]"); wait(1200); check("결함 카드에 버튼", ck("[data-gdorder]").count() == 1); ck("[data-gdorder]").click(); page.wait_for_function("!!__nfcState.order", timeout=30000); check("결함 카드에서 열림", od()["kind"] == "redo")
     page.keyboard.press("Escape"); wait(600)
     # 완료 → 타임라인에
-    menu(0, "연결 컷 생성… (다음 컷과의 사이)"); page.click('[data-odstep="3"]'); wait(300); done = page.get_by_text("완료 · 타임라인에 넣기"); check("새 영상을 고르기 전에는 누를 수 없음", done.is_disabled())
+    menu(0, "연결 컷 생성… (다음 컷과의 사이)"); page.click('[data-odstep="3"]'); wait(300); done = page.locator("#mBtns button.primary"); check("새 영상을 고르기 전에는 누를 수 없음", done.is_disabled())
     page.click("#odNew"); idle(); wait(); page.screenshot(path=OUT + "/11_done.png"); done.click(); page.wait_for_function("!__nfcState.order", timeout=30000); wait(1500)
     now = ev("__nfcState.v.tracks.find(t => t.kind === 'video').clips"); page.screenshot(path=OUT + "/12_timeline.png")
     check("창이 닫히고 두 컷 사이에 들어감", ck("#modal").is_hidden() and len(now) == n + 1 and now[1]["dur"] < clips[0]["dur"] and now[-1]["start"] == clips[-1]["start"], [(c["start"], c["dur"]) for c in now])

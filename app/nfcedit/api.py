@@ -27,6 +27,7 @@ from .player import NullViewer
 from .outfitdesk import OutfitDesk
 from .gendesk import GenDesk
 from .regendesk import OrderDesk
+from .takedesk import TakeDesk
 from .punchdesk import PunchDesk
 from .trimdesk import TrimDesk
 from .leveldesk import LevelDesk
@@ -110,6 +111,7 @@ class Api:
         self._punch = PunchDesk(self)
         self._gen = GenDesk(self)
         self._order = OrderDesk(self)
+        self._takes = None                   # 만든 영상들 (아래에서 — 껐다 켜도 이어서 받으므로 잠금이 준비된 뒤에)
         self._sound = SoundDesk(self)
         self._tasks = Tasks(self)
         self._export = Export(self)
@@ -125,6 +127,7 @@ class Api:
         self._cmp_last = None
         self._cmp_map = []                   # 고친 타임라인 시간으로 바꾸기: [(t0, t1), …] 당겨 붙인 구간
         self._cmp_ear = "main"               # 어느 쪽 소리를 들을지
+        self._takes = TakeDesk(self)
         threading.Thread(target=self._autosave_loop, daemon=True).start()
         threading.Thread(target=self._prepare_black, daemon=True).start()
         threading.Thread(target=self._setup_cache, daemon=True).start()
@@ -522,6 +525,7 @@ class Api:
         ed, p = self._ed, self._ed.project
         tl = p.timeline
         names = {m.id: os.path.basename(m.path) for m in p.media}
+        drafts = self._takes.drafts() if self._takes else ()
         tracks = []
         for t in tl.tracks:
             d = to_dict(t)
@@ -536,7 +540,7 @@ class Api:
             "media_rev": self.media_rev,
             "media": [{"id": m.id, "name": names[m.id], "path": m.path, "kind": m.kind, "dur": m.dur,
                        "fps": list(m.fps) if m.fps else None, "size": list(m.size) if m.size else None,
-                       "audio": m.audio, "missing": not os.path.exists(m.path),
+                       "audio": m.audio, "missing": not os.path.exists(m.path), "draft": m.path in drafts,
                        "conform": mediamod.conform_text(m.conform) if m.kind == "video" else "",
                        "conform_short": mediamod.conform_text(m.conform, short=True) if m.kind == "video" else ""}
                       for m in p.media],
@@ -2161,13 +2165,75 @@ class Api:
 
     @safe
     def order_new(self, path=None):
-        """새로 만든 영상 고르기 → 앞뒤 컷과 맞는지."""
+        """웹에서 만들어 내려받은 영상 고르기 (여러 개 가능) → 목록에 넣고 앞뒤 컷과 맞는지."""
         if path is None:
-            got = self._dialogs.open_files(self._settings.get("last_dir", ""), False) if self._dialogs else None
+            got = self._dialogs.open_files(self._settings.get("last_dir", ""), True) if self._dialogs else None
             if not got:
                 return {"cancel": True}
-            path = got[0]
-        return {"order": self._order.check_new(path)}
+            path = got
+        return {"order": self._order.add_new([path] if isinstance(path, str) else sorted(path, key=_natural))}
+
+    @safe
+    def order_view(self):
+        return {"order": self._order.view()}
+
+    # ── 만든 영상들 (중간본 55) ──
+    @safe
+    def take_look(self, tid):
+        return {"order": self._order.look(tid)}
+
+    @safe
+    def take_pick(self, tid):
+        return {"order": self._order.pick(tid)}
+
+    @safe
+    def take_play(self, tid):
+        return self._order.play(tid)
+
+    @safe
+    def take_drop(self, tid):
+        self._takes.drop(tid)
+        self._order.unpick(tid)
+        return {"order": self._order.view()}
+
+    @safe
+    def take_again(self, tid):
+        self._takes.again(tid)
+        return {"order": self._order.view()}
+
+    @safe
+    def hf_state(self, fresh=True):
+        return {"hf": self._takes.state(bool(fresh))}
+
+    @safe
+    def hf_login(self):
+        self._takes.login()
+        return {"hf": dict(self._takes.conn or {}, logging=True)}
+
+    @safe
+    def hf_space(self, wid):
+        return {"hf": self._takes.space(wid)}
+
+    def _hf(self, fn):
+        from . import hfcli
+        try:
+            return dict(fn(), ok=True)
+        except hfcli.HfError as e:
+            return {"ok": False, "error": str(e), "code": e.code}
+
+    @safe
+    def hf_quote(self):
+        """생성 비용 알아보기 (첨부를 올리지만 크레딧은 들지 않는다)."""
+        return self._hf(lambda: {"quote": self._takes.ask()})
+
+    @safe
+    def hf_quote_final(self, tid, res="1080p"):
+        return self._hf(lambda: {"quote": self._takes.ask_final(tid, res)})
+
+    @safe
+    def hf_start(self, count, total):
+        """확인 버튼: 여기서부터 크레딧이 든다."""
+        return self._hf(lambda: self._takes.start(count, total) | {"order": self._order.view()})
 
     @safe
     def order_done(self):
@@ -2197,7 +2263,7 @@ class Api:
     def open_link(self, dest):
         """정해 둔 주소만 브라우저로 연다."""
         from nfcore import bridge
-        url = (bridge.DESTS.get(dest) or {}).get("url")
+        url = {"node": "https://nodejs.org/ko/download", "higgsfield": "https://higgsfield.ai/"}.get(dest) or (bridge.DESTS.get(dest) or {}).get("url")
         if url:
             import webbrowser
             webbrowser.open(url)

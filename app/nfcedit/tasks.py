@@ -91,6 +91,10 @@ class Tasks:
             word = "Saving" if ex.state.get("kind") == "clip" else "Exporting"
             out.append({"id": "export", "big": True, "bubble": f"{word} {int(f * 100)}%", "title": ex.state.get("title", "내보내는 중"),
                         "detail": ex.state.get("msg", ""), "f": f, "stop": "export"})
+        tk = getattr(self.api, "_takes", None)
+        c = tk.card() if tk else None
+        if c:
+            out.append(c)
         sd = self.api._sound
         pt = sd.parts
         if pt.get("state") == "busy":

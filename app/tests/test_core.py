@@ -1937,6 +1937,59 @@ class OrderSheet(unittest.TestCase):
         self.assertEqual(got, {"a": (0, 10), "b": (16, 10), "x": (0, 16), "y": (16, 10), "p": (0, 19), "q": (19, 5)})
 
 
+class HiggsfieldCli(unittest.TestCase):
+    """영상 생성 연결 (중간본 55). 답의 모양이 조금 달라도 읽고, 비용표 없이는 보내지 않는다."""
+
+    def test_read(self):
+        import os
+        import tempfile
+        from unittest import mock
+        from nfcedit import hfcli as h
+        u = "251557f4-1111-4111-8111-000000000001"
+        said = lambda t: mock.patch.object(h, "run", return_value=t)                                       # noqa: E731
+        for t in (f'["{u}"]', f'[{{"id": "{u}", "status": "queued"}}]', f'{{"job": {{"id": "{u}"}}}}', f"Created job {u}"):
+            with said(t):
+                self.assertEqual(h.create(["m"]), u)
+        for t, c in (('{"credits": 12, "credits_exact": 11.5}', 11.5), ('{"data": {"credits": "48"}}', 48), ("12.5 credits", 12.5), (f"job {u}: 1,200 credits", 1200)):
+            with said(t):
+                self.assertEqual(h.cost(["m"]), c)
+        for t, c in (('{"email": "a@b.c", "credits": 4331.09}', 4331.09), ("a1@b.c — Ultra plan, 4,331 credits", 4331)):
+            with said(t):
+                got = h.account()
+            self.assertEqual(got["credits"], c)
+            self.assertNotIn("@", str(got))
+        for t, st in (('{"status": "in_progress"}', "run"), ('[{"status": "completed", "result_url": "https://x/a.mp4"}]', "done"), ('{"status": "completed"}', "other"), ('{"status": "nsfw"}', "stop"),
+                      ('{"status": "failed", "fail_reason": "bad"}', "stop"), ('{"status": "completed", "result_url": "file:///etc/passwd"}', "other"), ('{"status": "새 말"}', "other")):
+            with said(t):
+                self.assertEqual(h.get(u)["st"], st, t)
+        for rc, t, code in ((2, "Error: Not authenticated.", "login"), (4, "Error: No workspace selected.", "workspace"), (1, "HTTP 402: insufficient credits", "credits"), (1, "request failed (no response received)", "net"),
+                            (1, "HTTP 429", "busy"), (1, "Unknown model 'x'", "missing"), (1, "Error: Invalid values: duration=3", "bad")):
+            self.assertEqual(h.explain(rc, t).code, code, t)
+        d = tempfile.mkdtemp()                                                                            # npm이 만든 폴더에서 진짜 실행 파일을 찾는다
+        v = os.path.join(d, "node_modules", "@higgsfield", "cli", "vendor")
+        os.makedirs(v)
+        open(os.path.join(v, "hf.exe" if os.name == "nt" else "hf"), "w").close()
+        self.assertTrue(h._npm_exe(d).startswith(v))
+
+    def test_fit(self):
+        from nfcedit import hfcli as h
+        sc = {"params": {"mode": ["video_extension"], "resolution": ["480p", "720p"], "duration": None}}
+        a = ["m", "--mode", "video_extension", "--resolution", "480p", "--duration", "4", "--generate_audio", "true", "--video-references", "u", "--prompt", "--- x"]
+        self.assertEqual(h.fit(a, sc), a[:7] + a[9:])                                                      # 받지 않는 항목은 빼고 첨부와 글은 그대로
+        self.assertEqual(h.fit(a, {"params": {}}), a)
+        self.assertRaises(h.HfError, h.fit, ["m", "--resolution", "4k"], sc)
+        self.assertRaises(h.HfError, h.fit, ["m", "--draft_job_id", "x"], sc)
+
+    def test_args(self):
+        from nfcedit import regen as r
+        o = OrderSheet().o(kind="link", adds=[OrderSheet.add(), OrderSheet.add("voice")])
+        o["text"] = r.base(o)
+        a = r.cli_args(o, {x["token"]: x["id"] for x in r.items(o)})
+        self.assertEqual([a[i + 1] for i, k in enumerate(a) if k.endswith("-references")], ["prev", "nextfirst", "add0", "add1"])
+        self.assertTrue("<<<audio_1>>>" in a[-1] and "@" not in a[-1] and a[-2] == "--prompt")
+        self.assertIn("omni_reference", r.cli_args(dict(o, kind="redo", before="shot"), {x["token"]: "u" for x in r.items(dict(o, kind="redo", before="shot"))}))
+
+
 class GenDefects(unittest.TestCase):
     """생성 결함 찾기 (중간본 50)."""
 
