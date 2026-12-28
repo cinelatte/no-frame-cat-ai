@@ -1716,6 +1716,144 @@ class AISeamTest(unittest.TestCase):
             self.assertIn(f["claude"], aiapi.PROVIDERS["claude"]["models"])
 
 
+class OrderSheet(unittest.TestCase):
+    """연결 컷 생성 (중간본 53)."""
+
+    def o(self, **kw):
+        return {**dict(kind="redo", model="seedance", before="cont", after="shot", sec=4, res="480p", sound=True, ratio="16:9", cuts=0, sheets=[], defects=[], prompt="", action="", need=4.0), **kw}
+
+    def test_items(self):
+        from nfcedit import regen as r
+        ids = lambda **kw: [(x["id"], x["token"]) for x in r.items(self.o(**kw))]                     # noqa: E731
+        sh = [{"name": "a", "who": ""}, {"name": "b", "who": "나"}]
+        self.assertEqual(ids(), [("prev", "@동영상 1")])
+        self.assertEqual(ids(before="shot"), [("first", "@이미지 1")])
+        self.assertEqual(ids(after="cont", sheets=sh), [("prev", "@동영상 1"), ("nextfirst", "@이미지 1"), ("sheet0", "@이미지 2"), ("sheet1", "@이미지 3")])
+        self.assertEqual(ids(model="kling", after="cont", sheets=sh), [("prevlast", "@이미지 1"), ("nextfirst", "@이미지 2")])      # Kling: 더 넣은 이미지는 중간 장면이 된다
+        self.assertEqual(ids(kind="link"), [("prev", "@동영상 1"), ("nextfirst", "@이미지 1")])
+        self.assertEqual(ids(kind="link", model="kling"), [("prevlast", "@이미지 1"), ("nextfirst", "@이미지 2")])
+        self.assertTrue(any("Element" in n for n in r.notes(self.o(model="kling", sheets=sh))))
+        self.assertEqual([r.ask_sec("seedance", x) for x in (1, 4.04, 4.2, 40)], [4, 4, 5, 30])
+        self.assertEqual(r.ask_sec("kling", 1), 3)
+
+    def test_base_passes_its_own_check(self):
+        """기본 틀은 어떤 설정에서도 '고쳐야 할 것'이 없다."""
+        from nfcedit import regen as r
+        d = [{"code": c, "box": b, "what": "x", "on": True} for c, b in zip(r.FIX, ([0, 0, .1, .1], None, [.4, .4, .6, .6], [.9, .8, 1, 1], [.1, .5, .3, .6], [.5, .9, .6, 1], [.7, .1, .9, .2]))]
+        for model in r.MODELS:
+            for kind in ("redo", "link"):
+                for be in ("cont", "shot", "none"):
+                    for af in ("cont", "shot"):
+                        for cuts in (0, 2):
+                            o = self.o(model=model, kind=kind, before=be, after=af, cuts=cuts, res=r.MODELS[model]["res0"], sheets=[{"name": "a", "who": ""}], defects=d, action="He walks on.")
+                            t = r.base(o)
+                            self.assertEqual([c for c in r.check(t, o) if c["lv"] == "bad"], [], (model, kind, be, af))
+                            self.assertEqual(r.refit(t, o), t)                                    # 이미 맞으면 바뀌지 않는다
+                            self.assertEqual("no cuts" in t, not cuts)
+                            self.assertEqual(r.web(r.mcp(t)), t)
+
+    def test_carry_and_swap(self):
+        from nfcedit import regen as r
+        old = "SEEDANCE 2.5 · 720p · 8 seconds · 24 fps\n\nREFERENCES\n<<<image_1>>> — first frame\n@Video 2 — motion\n\nTHE SHOT\nHe turns to <<<image_1>>>.\n\nPURE VIDEO, NO SUBTITLES"
+        t = r.carry(old)
+        self.assertEqual(t, "THE SHOT\nHe turns to [원래 첨부 이미지 1].")
+        self.assertEqual(r.leftovers(t), ["이미지 1"])
+        o = self.o(prompt=old)
+        b = r.base(o)
+        self.assertEqual(b.count("THE SHOT"), 1)
+        self.assertTrue([c for c in r.check(b, o) if c["lv"] == "bad" and "원래 프롬프트" in c["t"]])
+        self.assertFalse([c for c in r.check(r.swap(b, "이미지 1", "@동영상 1"), o) if c["lv"] == "bad"])
+        o2 = dict(o, sec=6, res="720p", before="shot")                                           # 설정을 바꾸면 알리고, 다시 맞추면 풀린다
+        self.assertTrue([c for c in r.check(b, o2) if "머리줄" in c["t"] and c["lv"] == "bad"])
+        n = r.refit(b, o2)
+        self.assertTrue(n.startswith(r.head(o2)) and "He turns to" in n and "the shot to extend" not in n)
+
+    def test_check(self):
+        from nfcedit import regen as r
+        o = self.o()
+        b = r.base(self.o(action="He sits."))
+        lv = lambda add, **kw: {(c["lv"], c["hit"]) for c in r.check(b + "\n" + add, dict(o, **kw)) if c["lv"] != "ok"}      # noqa: E731
+        self.assertIn(("bad", "@이미지 7"), lv("See @이미지 7."))
+        self.assertIn(("bad", "7"), lv("He stands at 7 seconds."))
+        self.assertIn(("bad", "0:09"), lv("0:09 he stands."))
+        self.assertIn(("bad", "blood"), lv("with blood on it"))
+        self.assertIn(("warn", "slowly"), lv("He slowly rises."))
+        self.assertTrue(any(k == "warn" and "left hand" in h for k, h in lv("He lifts his left hand.")))
+        self.assertFalse(any("left hand" in h for _k, h in lv("He lifts his left hand, on the right side of the frame.")))
+        self.assertTrue(any("ARCS" in h for _k, h in lv("The camera ARCS LEFT. Then it arcs right.")))
+        self.assertIn(("bad", "extend"), {(c["lv"], c["hit"]) for c in r.check("extend it", dict(o, model="kling", res="1080p"))})
+        self.assertEqual(r.check("  ", o), [])
+
+    def test_brief_has_no_paths(self):
+        from nfcedit import regen as r
+        o = self.o(sheets=[{"name": "장군.png", "path": "/tmp/장군.png", "who": "장군"}], now={"path": "/tmp/x.mp4", "name": "x"}, prompt="p", need=4.0)
+        for t in (r.brief(o, 4.0), r.handoff(o, 4.0)):
+            self.assertFalse(".png" in t or "/tmp" in t or ".mp4" in t)
+
+    def test_read(self):
+        from nfcedit import aiapi, regen as r
+        g = r.read('{"prompt": "' + "A long prompt with <<<video_1>>> and more words to pass the limit." * 2 + '", "about": "a", "ask": ["b", "", "c", "d", "e"]}')
+        self.assertIn("@동영상 1", g["prompt"])
+        self.assertEqual(g["ask"], ["b", "c", "d"])
+        self.assertRaises(aiapi.AIError, r.read, '{"prompt": "short", "about": "", "ask": []}')
+
+    def test_fit(self):
+        """첫 화면이 맞음 · 컷 연결로 맞출 수 있음 · 튐(뒤의 맞는 자리) · 다른 영상."""
+        import cv2
+        import numpy as np
+        from nfcedit import regendesk as d
+        rng = np.random.default_rng(3)
+        big = cv2.GaussianBlur(cv2.resize(rng.integers(0, 255, (90, 160, 3), np.uint8), (1280, 720), interpolation=cv2.INTER_NEAREST), (0, 0), 2)
+
+        def cam(z, dx=0):
+            M = np.float32([[z, 0, 320 - 640 * z + dx], [0, z, 180 - 360 * z]])
+            return cv2.warpAffine(big, M, (640, 360), flags=cv2.INTER_AREA)
+        a = cam(.6)
+        self.assertEqual(d.fit(a, [cam(.6), cam(.61)])["st"], "same")
+        f = d.fit(a, [cam(.588, -6)])
+        self.assertEqual((f["st"], "작게" in f["say"], "왼쪽" in f["say"]), ("fix", True, True))
+        j = d.fit(a, [cam(.6 * (.88 + .01 * i)) for i in range(20)])
+        self.assertEqual(j["st"], "jump")
+        self.assertTrue(abs(j["cut"] - 12) <= 1)
+        other = cv2.GaussianBlur(rng.integers(0, 255, (360, 640, 3), np.uint8), (0, 0), 3)
+        self.assertEqual(d.fit(a, [other])["st"], "unknown")
+
+    def test_link_room(self):
+        """연결 컷 자리: 앞뒤에서 덜어 낸 합이 새 영상 길이와 같고, 컷마다 1초는 남긴다. 자리가 없으면 끼워 넣기."""
+        from types import SimpleNamespace
+        from nfcedit.regendesk import KEEP_MIN, OrderDesk
+        dk = OrderDesk(SimpleNamespace())
+        for la, lb, sec, want in ((10, 10, 4, (2, 2)), (2, 10, 4, (1, 3)), (10, 2.5, 5, (3.5, 1.5)), (2, 2, 4, (0, 0))):
+            o = {"kind": "link", "room": "keep", "sec": sec, "prev": {"a": 0, "b": la}, "next": {"a": 0, "b": lb}}
+            a, b = dk._cuts(o)
+            self.assertEqual((a, b), want)
+            if a + b:
+                self.assertTrue(abs(a + b - sec) < .07 and la - a >= KEEP_MIN - .01 and lb - b >= KEEP_MIN - .01)
+        self.assertEqual(dk._cuts({**o, "prev": {"a": 0, "b": 9}, "next": {"a": 0, "b": 9}, "room": "add"}), (0, 0))
+
+    def test_ai_retry_and_two(self):
+        """검사에 걸리면 한 번만 다시 묻고, 두 AI면 둘 다 남긴다."""
+        import json as js
+        import logging
+        from types import SimpleNamespace
+        from unittest import mock
+        from nfcedit.regendesk import OrderDesk
+        good, bad = ("THE SHOT\nHe sits on the chair and looks ahead, calm and quiet, until the end of the clip." + x for x in ("", " @이미지 9"))
+        ans = lambda p: js.dumps({"prompt": p, "about": "", "ask": []})                                       # noqa: E731
+        dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x")))
+        dk.o = self.o(text="", how="", about="", ask=[], drafts=[], key="k")
+        with mock.patch.object(dk, "ai_info", return_value={"on": True}), mock.patch.object(dk, "parts", return_value=["x"]), mock.patch.object(dk, "_store"), mock.patch.object(dk, "view", return_value={}):
+            for first, again, n in ((good, None, 1), (bad, good, 2), (bad, bad, 2)):
+                rs = [[{"who": "claude", "text": ans(first), "usd": .01}]] + ([[{"who": "claude", "text": ans(again), "usd": .01}]] if again else [])
+                with mock.patch.object(dk, "_ask", side_effect=rs) as q:
+                    dk.ai()
+                self.assertEqual(q.call_count, n)
+                self.assertEqual("@이미지 9" in dk.o["text"], again == bad)
+            with mock.patch.object(dk, "_ask", return_value=[{"who": w, "text": ans(good), "usd": .01} for w in ("claude", "openai")]):
+                dk.ai()
+            self.assertEqual([x["who"] for x in dk.o["drafts"]], ["claude", "openai"])
+
+
 class GenDefects(unittest.TestCase):
     """생성 결함 찾기 (중간본 50)."""
 

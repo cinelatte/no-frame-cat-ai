@@ -26,6 +26,7 @@ from . import prep
 from .player import NullViewer
 from .outfitdesk import OutfitDesk
 from .gendesk import GenDesk
+from .regendesk import OrderDesk
 from .punchdesk import PunchDesk
 from .trimdesk import TrimDesk
 from .leveldesk import LevelDesk
@@ -108,6 +109,7 @@ class Api:
         self._levels = LevelDesk(self)
         self._punch = PunchDesk(self)
         self._gen = GenDesk(self)
+        self._order = OrderDesk(self)
         self._sound = SoundDesk(self)
         self._tasks = Tasks(self)
         self._export = Export(self)
@@ -314,10 +316,10 @@ class Api:
         why = [self.ai(pv).ready() for pv in (["claude", "openai"] if self.ai_use() == "both" else [self.ai_use()])]
         return None if None in why else why[0]
 
-    def ai_ask(self, task, text, images=(), max_tokens=800, system=None, ctx=None, parts=None, schema=None, feature=None):
-        """기능들이 부르는 한 곳 (net 작업 안에서). → 받은 답 목록. 못 보내면 aiapi.AIError. feature: 기능별 모델로."""
+    def ai_ask(self, task, text, images=(), max_tokens=800, system=None, ctx=None, parts=None, schema=None, feature=None, only=None):
+        """기능들이 부르는 한 곳 (net 작업 안에서). → 받은 답 목록. 못 보내면 aiapi.AIError. feature: 기능별 모델로. only: 둘 다 쓰기여도 이 AI에게만."""
         from . import aiapi
-        use = self.ai_use()
+        use = only or self.ai_use()
         ais = {pv: self.ai(pv) for pv in (["claude", "openai"] if use == "both" else [use])}
         models = {pv: self._feat_model(feature, pv) for pv in ais} if feature else None
         return aiapi.ask(ais, use, task, text, images, max_tokens, system, ctx, parts=parts, schema=schema, models=models)
@@ -2083,6 +2085,83 @@ class Api:
     @safe
     def gen_cover(self, rid):
         return self._changed({"z": self._gen.cover(rid)})
+
+    # ── 연결 컷 생성 (중간본 53) ──────────────────────────
+    @safe
+    def order_open(self, kind, ids):
+        """kind: redo(컷 하나 다시 만들기) | link(맞닿은 두 컷 사이 연결 영상)."""
+        return {"order": self._order.open(kind, ids)}
+
+    @safe
+    def order_close(self):
+        self._order.close()
+        return {}
+
+    @safe
+    def order_set(self, vals):
+        return {"order": self._order.set(vals)}
+
+    @safe
+    def order_picture(self, iid):
+        return {"src": self._order.picture(iid)}
+
+    @safe
+    def order_sheet(self, path=None):
+        """캐릭터 시트 이미지 고르기."""
+        if path is None:
+            path = self._dialogs.open_image(self._settings.get("last_dir", "")) if self._dialogs else None
+            if not path:
+                return {"cancel": True}
+        return {"order": self._order.sheet(path)}
+
+    @safe
+    def order_base(self):
+        return {"order": self._order.base()}
+
+    @safe
+    def order_ai(self):
+        r = self._order.ai()
+        return {"order": r, "usd": r.pop("usd", 0)}
+
+    @safe
+    def order_draft(self, i):
+        return {"order": self._order.draft(i)}
+
+    @safe
+    def order_refit(self):
+        return {"order": self._order.refit()}
+
+    @safe
+    def order_copy(self, form="web"):
+        return {"text": self._order.copy(form)}
+
+    @safe
+    def order_make(self):
+        return self._order.make() | {"order": self._order.view()}
+
+    @safe
+    def order_new(self, path=None):
+        """새로 만든 영상 고르기 → 앞뒤 컷과 맞는지."""
+        if path is None:
+            got = self._dialogs.open_files(self._settings.get("last_dir", ""), False) if self._dialogs else None
+            if not got:
+                return {"cancel": True}
+            path = got[0]
+        return {"order": self._order.check_new(path)}
+
+    @safe
+    def order_verdict(self, say):
+        return {"order": self._order.verdict(say)}
+
+    @safe
+    def open_link(self, dest):
+        """정해 둔 주소만 브라우저로 연다."""
+        from nfcore import bridge
+        url = (bridge.DESTS.get(dest) or {}).get("url")
+        if url:
+            import webbrowser
+            webbrowser.open(url)
+        return {}
 
     # ── 펀치 인 (중간본 48) ───────────────────────────────
     @safe

@@ -1,0 +1,415 @@
+"""연결 컷 생성 (중간본 53): 첨부 구성 · 기본 프롬프트 · AI에게 묻는 글 · 내기 전 검사. 파일이나 화면을 다루지 않는다 (regendesk.py가 한다).
+
+만들 내용 o (dict):
+  kind    redo(컷 다시 만들기) | link(두 컷 사이 연결 컷)
+  model   seedance | kling        sec 생성 길이(초, 정수)      res 해상도      sound 소리 켬
+  before  앞 컷과 cont(이어짐) | shot(다른 장면) | none(앞 컷 없음)      after 뒤 컷과 (같음)
+  ratio   16:9 등     cuts 컷 안에서 장면이 바뀌는 횟수
+  sheets  [{"name", "who"}]       defects [{"code", "box", "what", "on"}]
+  prompt  원래(또는 앞 컷) 프롬프트     action 이 컷에서 일어날 일
+
+모델마다 첨부가 다르다 (2026-12-28 Higgsfield 모델 정보로 확인):
+- Seedance 2.5: 4~30초, 480p는 초안. 이어 만들기(Extend)는 영상을 원본으로 받고 새로 만든 부분만 돌려준다. 이미지는 참고로만.
+- Kling 4.0: 3~30초, 이어 만들기 없음. 시작·끝 화면으로 만들며, 그 방식에서 더 넣은 이미지는 시트가 아니라 '중간 장면'이 된다 → 인물은 Element로.
+"""
+from __future__ import annotations
+
+import math
+import re
+
+MODELS = {
+    "seedance": {"name": "Seedance 2.5", "head": "SEEDANCE 2.5", "min": 4, "max": 30, "res": ["480p", "720p", "1080p", "4k"], "res0": "480p", "sound": True},
+    "kling": {"name": "Kling 4.0", "head": "KLING 4.0", "min": 3, "max": 30, "res": ["720p", "1080p", "4k"], "res0": "1080p", "sound": False},
+}
+METHODS = {
+    "extend": ("영상 이어 만들기 (Extend) · 앞으로", "앞 컷 영상의 마지막 화면에서 그대로 이어 만듭니다. 결과에는 새로 만든 부분만 들어옵니다."),
+    "ref": ("참고(레퍼런스)로 만들기", "이 컷의 첫 화면에서 시작하도록 이미지로 알려 줍니다."),
+    "frames": ("시작·끝 화면으로 만들기", "Kling 4.0에는 이어 만들기가 없어, 앞 컷의 마지막 화면을 시작 화면으로 넣습니다."),
+}
+SHEET_MAX = 6
+TAIL = ["PURE VIDEO, NO SUBTITLES, NO BACKGROUND MUSIC", "NO NEW PATTERNS OR MARKINGS. NO TEXT, LOGOS, WATERMARKS OR CAPTIONS."]
+
+# 결함마다 '되어야 할 상태'로 쓰는 문장과 FAIL TEST (하지 말라는 말만 쓰면 그 모양을 오히려 부를 수 있다)
+FIX = {
+    "hand": ("Every hand keeps the shape of one natural human hand with five fingers, in every frame.", "a hand has a wrong number of fingers or fingers that merge"),
+    "face": ("Every face keeps the same natural features and proportions in every frame; the eyes and the mouth stay in their places.", "a face changes its shape or its features move out of place"),
+    "body": ("Every person has one head, two arms and two legs, joined naturally, in every frame.", "a person has an extra, missing or impossibly bent limb"),
+    "text": ("Signs, papers and uniforms carry only the marks they already have.", "new or unreadable lettering appears"),
+    "pop": ("Everyone and everything in the shot is there from the first frame; people leave only by walking out past the edge of the frame.", "a person or an object appears or disappears in place"),
+    "ghost": ("Every person and every object is solid in every frame.", "a person or an object is see-through"),
+    "collapse": ("Every object keeps its own shape and size in every frame.", "an object melts, bends or changes its shape"),
+}
+
+
+SLACK = .1               # 4초로 만든 영상은 실제로 4.04초일 때가 있다 — 한두 장 차이로 한 단계 길게 만들지 않는다
+
+
+def ask_sec(model, need):
+    """필요한 길이(초) → 생성 길이."""
+    return limit(model, math.ceil(need - SLACK))
+
+
+def limit(model, sec):
+    m = MODELS[model]
+    return int(min(m["max"], max(m["min"], sec)))
+
+
+def method(o):
+    if o["model"] == "kling":
+        return "frames"
+    return "extend" if o["kind"] == "link" or o["before"] == "cont" else "ref"
+
+
+def cont(o, side):
+    return o["kind"] == "link" or o[side] == "cont"
+
+
+def items(o):
+    """첨부 목록 [{id, kind, token, title, take, leave, en}] — 넣는 순서대로, 번호는 종류마다 1부터."""
+    m, out = method(o), []
+
+    def add(iid, kind, title, take, leave, en, **kw):
+        n = 1 + sum(x["kind"] == kind for x in out)
+        out.append({"id": iid, "kind": kind, "token": f"@{'동영상' if kind == 'video' else '이미지'} {n}", "title": title, "take": take, "leave": leave, "en": en, **kw})
+    if m == "extend":
+        add("prev", "video", "앞 컷 영상", "마지막 화면, 인물과 자세, 장소, 렌즈, 빛과 색", "앞부분의 동작과 대사",
+            "the shot to extend. This take extends {t} forward from its last frame and does not repeat it. It sets the people, their poses, the place, the lens, the light and the colour. "
+            "Do not repeat its dialogue or its earlier action.")
+    elif m == "frames" and cont(o, "before"):
+        add("prevlast", "image", "시작 화면 (앞 컷의 마지막 화면)", "첫 화면 그대로: 구도, 인물, 장소, 빛과 색", "—",
+            "the first frame. The shot begins exactly on this picture: the same framing, the same people and poses, the same place, light and colour.")
+    else:
+        add("first", "image", "시작 화면 (지금 컷의 첫 화면)", "첫 화면 그대로: 구도, 인물, 장소, 빛과 색", "—",
+            "the first frame. The shot begins exactly on this picture: the same framing, the same people and poses, the same place, light and colour.")
+    if cont(o, "after"):
+        add("nextfirst", "image", "끝 화면 (뒤 컷의 첫 화면)", "마지막 순간의 구도와 자세", "처음과 중간 장면에는 쓰지 않음",
+            "the last frame. At {sec} seconds the picture arrives at this framing, with everyone in the same place, pose and size. It is not used before the end.")
+    if m != "frames":
+        many = len(o["sheets"]) > 1
+        for i, s in enumerate(o["sheets"]):
+            who = f"person {i + 1}'s" if many else "the main person's"
+            add(f"sheet{i}", "image", f"캐릭터 시트{' · ' + s['who'] if s.get('who') else ''}", "얼굴과 고유한 특징, 머리, 옷, 장비의 모양", "배경, 밝기, 선 자세, 여러 모습을 늘어놓은 배치",
+                f"{who} face, hair, clothing and equipment only. Do not take its background, its brightness, its standing poses or its layout of several views.", sheet=i)
+    for x in out:
+        x["en"] = f"{x['token']} — " + x["en"].replace("{t}", x["token"]).replace("{sec}", str(o["sec"]))
+    return out
+
+
+def head(o):
+    m = MODELS[o["model"]]
+    one = "" if o.get("cuts") else " · ONE CONTINUOUS SHOT, no cuts."
+    return f"{m['head']} · {o['res']}{' (Draft)' if o['model'] == 'seedance' and o['res'] == '480p' else ''} · {o['sec']} seconds · {o['ratio']} · 24 fps{one}"
+
+
+def refs(o):
+    return "REFERENCES\n" + "\n".join(x["en"] for x in items(o))
+
+
+# ── 이름표: 웹은 @이미지 1, Higgsfield MCP는 <<<image_1>>> ───────────
+_MCP = {"image": "이미지", "video": "동영상", "audio": "오디오"}
+_KO = {v: k for k, v in _MCP.items()}
+TOKEN = re.compile(r"@(이미지|동영상|오디오)\s*(\d+)")
+
+
+def web(text):
+    """어떤 표기로 붙여 넣어도 @이미지 1 꼴로."""
+    text = re.sub(r"<<<(image|video|audio)_(\d+)>>>", lambda m: f"@{_MCP[m[1]]} {m[2]}", text or "")
+    text = re.sub(r"@(?:비디오|video)\s*(\d+)", r"@동영상 \1", text, flags=re.I)
+    text = re.sub(r"@image\s*(\d+)", r"@이미지 \1", text, flags=re.I)
+    return TOKEN.sub(lambda m: f"@{m[1]} {m[2]}", text)
+
+
+def mcp(text):
+    return TOKEN.sub(lambda m: f"<<<{_KO[m[1]]}_{m[2]}>>>", web(text))
+
+
+# ── 기본 틀 ───────────────────────────────────────────────
+OLD = "[원래 첨부 {}]"
+_DROP = re.compile(r"^(references?|inputs?|attachments?)\b.{0,24}$", re.I)
+_TITLE = re.compile(r"[A-Z][A-Z '/&-]{2,40}\s*(\n|:|$)")
+_TAILS = re.compile(r"^(pure video\b|no new patterns|no music, no text)", re.I)
+_HEAD = re.compile(r"(seedance|kling|\bfps\b|\d+\s*seconds?\b.*·|·.*\d+\s*seconds?\b)", re.I)
+
+
+def carry(prompt):
+    """원래 프롬프트에서 이번 프롬프트에 옮길 본문: 머리줄·첨부 설명·맨 끝 줄은 새로 쓰므로 뺀다.
+    남은 @이미지 번호는 이번 첨부 번호와 다르므로 [원래 첨부 …]로 바꿔 두고 검사에서 알린다."""
+    out, block = [], False
+    for i, ln in enumerate(web(prompt).strip().splitlines()):
+        s = ln.strip()
+        if i == 0 and _HEAD.search(s) and len(s) < 220:
+            continue
+        if _DROP.match(s):
+            block = True
+            continue
+        if block and (not s or re.match(r"^[@\-•*]*\s*@(이미지|동영상|오디오)\s*\d+", s)):
+            if not s and out:
+                block = False
+            continue
+        block = False
+        if _TAILS.match(s):
+            continue
+        out.append(ln.rstrip())
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+    return TOKEN.sub(lambda m: OLD.format(f"{m[1]} {m[2]}"), text)
+
+
+def leftovers(text):
+    """아직 이번 번호로 바꾸지 않은 원래 첨부들."""
+    return list(dict.fromkeys(re.findall(r"\[원래 첨부 ([^\]]+)\]", text or "")))
+
+
+def swap(text, old, new):
+    text, q = (text or "").replace(OLD.format(old), new), re.escape(new)
+    return re.sub(rf"({q})(?:\s*(?:,|and|or)\s+{q}(?!\d))+", r"\1", text)                # "@이미지 1 and @이미지 1"은 하나로
+
+
+def place(box):
+    """결함 자리(0~1) → 화면에서의 자리 말."""
+    if not box:
+        return ""
+    x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    h = "left" if x < .36 else "right" if x > .64 else ""
+    v = "upper" if y < .34 else "lower" if y > .66 else ""
+    if not h and not v:
+        return "in the middle of the frame"
+    return f"in the {v + ' ' if v else ''}{h + ' part' if h else 'middle part'} of the frame"
+
+
+def fixes(o):
+    """고칠 결함 → (문장들, FAIL TEST들). 같은 종류는 한 번만."""
+    say, fail, seen = [], [], {}
+    for d in o["defects"]:
+        if d.get("on", True) and d["code"] in FIX:
+            seen.setdefault(d["code"], []).append(place(d.get("box")))
+    for code, where in seen.items():
+        a, b = FIX[code]
+        w = next((x for x in where if x), "") if len(where) == 1 else ""
+        say.append(a + (f" This matters most {w}." if w else ""))
+        fail.append(f"FAIL TEST: if {b} at any moment, it is wrong.")
+    return say, fail
+
+
+def base(o):
+    """AI 없이 만드는 기본 프롬프트: 정해진 것(머리줄·첨부·이음·결함·끝 줄)은 모두 채우고, 내용은 사용자가 붙여 넣은 글에서."""
+    it = {x["id"]: x["token"] for x in items(o)}
+    m, end = method(o), it.get("nextfirst")
+    start = it.get("prev") or it.get("prevlast") or it["first"]
+    shot = []
+    if o.get("action", "").strip():
+        shot.append(o["action"].strip())
+    old = carry(o.get("prompt", ""))
+    if o["kind"] == "link":
+        shot.insert(0, f"The same moment goes on without a break from the {'last frame of ' if m == 'extend' else 'framing of '}{start} to the framing of {end}. "
+                       "Everyone keeps the movement they already have, at the same pace. The camera goes on in one single move from the first framing to the last.")
+    elif not shot and not old:
+        shot.append(f"The action of this shot, starting from {'the last frame of ' if m == 'extend' else ''}{start}, happens once, naturally, in one unbroken movement.")
+    p = [head(o), "", refs(o), ""]
+    if o["kind"] == "link":
+        old = ""
+    if shot or not _TITLE.match(old):                         # 옮긴 글이 제목으로 시작하면 제목을 겹쳐 붙이지 않는다
+        p += ["THE SHOT", *shot] + ([""] if shot and old else [])
+    if old:
+        p.append(old)
+    say, fail = fixes(o)
+    if say:
+        p += ["", "WHAT MUST HOLD", *say]
+    look = "the last frame of " + start if m == "extend" else start
+    if not re.search(r"^LIGHT\b", old, re.M):
+        p += ["", "LIGHT AND COLOUR", f"The brightness and the colour stay exactly as in {look} for the whole clip."]
+    sh = [x for x in items(o) if x["id"].startswith("sheet")]
+    if sh:
+        p += ["", "FACES", "Use the face, with every mark on it, exactly as it is in " + " and ".join(x["token"] for x in sh) + ", without any change or alteration."]
+        fail.append("FAIL TEST: if a face differs from " + " or ".join(x["token"] for x in sh) + " at any moment, it is wrong.")
+    if m == "extend":
+        fail.insert(0, f"FAIL TEST: if the first frame jumps in size or position from the last frame of {start}, it is wrong.")
+    if end:
+        fail.append(f"FAIL TEST: if the last frame does not arrive at the framing of {end}, it is wrong.")
+    if fail:
+        p += ["", *fail]
+    return "\n".join(p + ["", *TAIL])
+
+
+def refit(text, o):
+    """설정이나 첨부를 바꾼 뒤: 머리줄과 REFERENCES 묶음만 지금 것으로 갈아 끼운다. 나머지 글은 그대로."""
+    ls = web(text).strip().splitlines()
+    if ls and _HEAD.search(ls[0]):
+        ls = ls[1:]
+    while ls and not ls[0].strip():
+        ls.pop(0)
+    if ls and _DROP.match(ls[0].strip()):
+        ls.pop(0)
+        while ls and ls[0].strip():
+            ls.pop(0)
+    while ls and not ls[0].strip():
+        ls.pop(0)
+    return "\n".join([head(o), "", refs(o), "", *ls])
+
+
+# ── 알릴 것 (창 위쪽) ──────────────────────────────────
+def notes(o, need=None, bad_start=False):
+    """need: 지금 컷의 길이(초). → [글]"""
+    out, m = [], MODELS[o["model"]]
+    if o["model"] == "kling" and o["sheets"]:
+        out.append("Kling 4.0의 시작·끝 화면 방식에서는 더 넣은 이미지가 '중간 장면'으로 쓰입니다. 그래서 캐릭터 시트는 첨부에서 뺐습니다. 인물은 Higgsfield의 Element로 넣으시면 됩니다.")
+    if method(o) == "extend" and cont(o, "after"):
+        out.append("Seedance 2.5의 이어 만들기에는 끝 화면을 넣는 칸이 없어, 뒤 컷의 첫 화면은 참고 이미지로만 들어갑니다. 끝을 정확히 맞춰야 하면 Kling 4.0(시작·끝 화면)도 있습니다.")
+    if o["kind"] == "redo" and need:
+        if need > o["sec"] + SLACK:
+            out.append(f"지금 컷은 {need:.1f}초인데 생성 길이가 {o['sec']}초라 모자랍니다.")
+        elif cont(o, "after") and o["sec"] - need > SLACK:
+            out.append(f"뒤 컷과 이어지려면 새 영상을 끝까지 써야 합니다. 지금 컷({need:.1f}초)보다 {o['sec'] - need:.1f}초 길어집니다.")
+        elif need < m["min"] - .01:
+            out.append(f"{m['name']}은 {m['min']}초부터 만들 수 있습니다. {o['sec']}초로 만들고 필요한 {need:.1f}초만 쓰시면 됩니다.")
+    if bad_start:
+        out.append("고칠 결함이 컷의 첫 화면부터 보입니다. 이 화면을 시작 화면으로 넣으면 결함이 따라올 수 있어, 앞 컷과 '이어짐'으로 만들거나 고친 이미지로 바꾸시는 편이 낫습니다.")
+    if o.get("cuts"):
+        out.append(f"이 컷 안에서 장면이 {o['cuts']}번 바뀝니다. 한 번에 만들기 어려우면 장면마다 나눠 만드는 방법이 있습니다.")
+    return out
+
+
+# ── 내기 전 검사 ───────────────────────────────────────────
+WORDS = [   # (찾을 말, 부를 수 있는 결과, 바꾸는 방법) — 사용자가 모은 교훈 가운데 어느 영화에나 통하는 것만
+    (r"\btowards?\b", "목적지로 읽혀 인물이 그쪽으로 끌려갈 수 있습니다", "무엇이 화면 어디까지 오는지로 쓰기"),
+    (r"\b(slowly|gently|gradually)\b", "일어나야 할 변화가 약해질 수 있습니다", "몇 초에 어떤 상태인지로 쓰기"),
+    (r"\b(almost imperceptible|extremely subtl[ey])\b", "움직임이 보이지 않을 수 있습니다", "처음과 끝의 차이로 쓰기"),
+    (r"\b(when|if)\s+(visible|close|seen)\b", "조건이 붙으면 일부 인물에게만 적용될 수 있습니다", "조건 없이 보여야 할 상태로 쓰기"),
+    (r"\b(urgent(ly)?|hurried(ly)?|in a hurry|rushing)\b", "걷기가 뛰기로 바뀔 수 있습니다", "보폭과 걸음 같은 동작 자체로 쓰기"),
+    (r"\b(perfectly still|completely frozen|does not react at all)\b", "인물이 마네킹처럼 굳을 수 있습니다", "고정할 것만 쓰고 숨과 깜빡임은 남기기"),
+    (r"\bper second\b", "모두가 같은 박자로 움직일 수 있습니다", "박자는 숫자로 쓰지 않기"),
+    (r"\bas (wide|large|big|tight) as (in )?the (opening|first) frame\b", "이어 만들 때 첫 화면부터 튈 수 있습니다", "끝 크기는 화면 안에 무엇이 들어오는지로 쓰기"),
+    (r"\bover (his|her|their) shoulders?\b", "어깨 너머 숏으로 읽혀 카메라가 뒤로 갈 수 있습니다", "in the background, beyond him 처럼 쓰기"),
+    (r"\breference images?\b", "어느 첨부인지 알 수 없습니다", "@이미지 1처럼 번호로 부르기"),
+    (r"\bunretouched photograph\b", "이미지 생성용 문구입니다", "영상 프롬프트에서는 빼기"),
+]
+BLOCK = [   # 거부될 수 있는 말 → 중립 표현
+    (r"\b(kill(s|ed|ing)?|murder(s|ed|ing)?|slaughter(ed)?|massacred?|execut(e|ed|ion))\b", "쓰러짐, 제압함 같은 결과로 쓰기 (falls, is overpowered)"),
+    (r"\b(blood(y|ied|stained)?|gore|gory|bleed(s|ing)?)\b", "어두운 얼룩, 젖은 자국으로 쓰기 (a dark stain)"),
+    (r"\b(corpses?|dead bod(y|ies))\b", "움직이지 않는 사람으로 쓰기 (a motionless figure)"),
+    (r"\b(stab(s|bed|bing)?|behead(s|ed|ing)?|decapitat\w*|dismember\w*|tortur\w*)\b", "닿는 순간은 화면 밖으로, 앞뒤 동작만 쓰기"),
+    (r"\b(suicide|nude|naked)\b", "이 말은 빼기"),
+    (r"(살해|살인|시체|시신|피투성이|유혈|참수|고문)", "중립적인 말로 바꾸기"),
+]
+_SIDE = re.compile(r"\b(?:his|her|their|the)\s+(?:[\w-]+\s+){0,2}?(left|right)\s+(?:[\w-]+\s+)?(hand|arm|eye|shoulder|leg|foot|hip|cheek|eyebrow|fist|ear|knee)s?\b", re.I)
+_TURN = re.compile(r"\b(arcs?|orbits?|circles?|pans?|trucks?|tracks?)\s+(?:to\s+(?:the|its)\s+)?(left|right)\b", re.I)
+_SCAR = re.compile(r"\b(red|pink|white|pale|dark|brown|purple)\s+(?:[\w-]+\s+)?scars?\b", re.I)
+
+
+def _cut(s, n=46):
+    s = " ".join(s.split())
+    return s if len(s) <= n else s[:n - 1] + "…"
+
+
+def check(text, o):
+    """프롬프트 검사 → [{"lv": bad(고쳐야 함) | warn(한 번 보기) | ok, "t": 글, "hit": 걸린 말}]. 맞은 것도 ok로 돌려준다."""
+    t, m, out = web(text), MODELS[o["model"]], []
+    if not t.strip():
+        return []
+    row = lambda lv, s, hit="", **kw: out.append({"lv": lv, "t": s, "hit": hit, **kw})            # noqa: E731
+    top = next(ln for ln in t.splitlines() if ln.strip())
+    miss = [n for n, ok in ((m["name"], m["head"].lower() in top.lower()), (o["res"], o["res"].lower() in top.lower()),
+                            (f"{o['sec']}초", re.search(rf"\b{o['sec']}\s*(seconds?|s|초)\b", top, re.I)), (o["ratio"], o["ratio"] in top)) if not ok]
+    row("bad" if miss else "ok", f"머리줄에 {', '.join(miss)}가 없거나 지금 설정과 다릅니다" if miss else "머리줄이 설정과 맞습니다", _cut(top) if miss else "", **({"refit": True} if miss else {}))
+    have = {x["token"] for x in items(o)}
+    used = {f"@{a} {b}" for a, b in TOKEN.findall(t)}
+    if used - have:
+        row("bad", "첨부 목록에 없는 번호가 있습니다", ", ".join(sorted(used - have)), refit=True)
+    if have - used:
+        row("bad", "첨부했지만 프롬프트에 나오지 않습니다", ", ".join(sorted(have - used)), refit=True)
+    if used == have:
+        row("ok", f"첨부 번호가 목록과 맞습니다 ({len(have)}개)")
+    old = re.findall(r"\[원래 첨부 [^\]]+\]", t)
+    if old:
+        row("bad", "원래 프롬프트의 첨부를 가리키는 말이 남아 있습니다. 이번 첨부 번호로 바꾸거나 빼야 합니다", ", ".join(sorted(set(old))))
+    late = [x for x in ([f"{a}:{b}" for a, b in re.findall(r"\b(\d):(\d\d(?:\.\d+)?)\b", re.sub(re.escape(o["ratio"]), "", t))] +
+                        re.findall(r"\b(?:at|by|until|to)\s+(?:about\s+)?(\d+(?:\.\d+)?)\s*(?:seconds?|s)\b", t, re.I))
+            if (int(x.split(":")[0]) * 60 + float(x.split(":")[1]) if ":" in x else float(x)) > o["sec"] + .05]
+    row("bad" if late else "ok", f"{o['sec']}초보다 뒤의 시간이 적혀 있습니다" if late else "시간이 생성 길이 안에 있습니다", ", ".join(dict.fromkeys(late)))
+    if o["model"] == "kling" and re.search(r"\bextend(s|ed|ing)?\b", t, re.I):
+        row("bad", "Kling 4.0에는 이어 만들기(extend)가 없습니다", "extend")
+    if not (o.get("action", "").strip() or o.get("prompt", "").strip()) and o["kind"] == "redo":
+        row("warn", "이 컷에서 무슨 일이 일어나는지 적혀 있지 않습니다. '이 컷에서 일어날 일'이나 원래 프롬프트를 넣으면 나아집니다")
+    hit = [w for p, w in BLOCK if re.search(p, t, re.I)]
+    for p, w in BLOCK:
+        g = re.search(p, t, re.I)
+        if g:
+            row("bad", f"거부될 수 있는 표현입니다 → {w}", g[0])
+    if not hit:
+        row("ok", "거부될 만한 표현이 없습니다")
+    n = len(out)
+    for s in re.split(r"(?<=[.!?;])\s+|\n", t):
+        g = _SIDE.search(s)
+        if g and not re.search(r"\b(frame|screen|picture)\b", s, re.I):
+            row("warn", "좌우가 몸 기준뿐입니다. 화면의 어느 쪽인지도 함께 쓰면 뒤바뀌는 일이 줄어듭니다", _cut(g[0]))
+            break
+    if len({b.lower() for _a, b in _TURN.findall(t)}) > 1:
+        row("warn", "카메라가 도는 방향이 왼쪽과 오른쪽 둘 다 적혀 있습니다", ", ".join(dict.fromkeys(f"{a} {b}" for a, b in _TURN.findall(t))))
+    g = _SCAR.search(t)
+    if g:
+        row("warn", "흉터의 색을 묘사했습니다. 첨부한 얼굴을 그대로 쓰라고만 하는 편이 낫습니다", g[0])
+    for p, why, how in WORDS:
+        g = re.search(p, t, re.I)
+        if g:
+            row("warn", f"{why} → {how}", g[0])
+    if len(out) == n:
+        row("ok", "주의할 말이 없습니다")
+    return sorted(out, key=lambda r: ("bad", "warn", "ok").index(r["lv"]))
+
+
+# ── AI에게 쓰게 하기 / 넘기기 (같은 규칙) ──────────────────────────
+RULES = """1. 맨 위의 머리줄과 REFERENCES 묶음은 아래에 준 그대로, 글자 하나 바꾸지 말고 옮긴다. 첨부는 그 번호(@이미지 1, @동영상 1)로만 부르고 'reference image'라고 쓰지 않는다. 원래 프롬프트에 있던 첨부 번호는 이번 번호와 다르니 그대로 옮기지 말고, 가리키는 것이 이번 첨부에 있으면 이번 번호로 바꾸고 없으면 뺀다.
+2. 원래 프롬프트에서 잘 된 문장(인물, 동작, 카메라, 소리)은 살리고, 이번 컷에 맞지 않는 것만 바꾼다. 원래 프롬프트·'일어날 일'·화면에 없는 인물, 물건, 사건을 지어내지 않는다. 꼭 필요한데 모르는 것은 ask에 적는다.
+3. 먼저 화면에서 무엇이 달라지는지를 쓴다. 길이에 비해 핵심 동작이 많지 않게 하고, 작은 연기(숨, 깜빡임, 걸음의 세부)는 한 번 짧게 쓰고 모델에 맡긴다.
+4. 하지 말라는 말만 쓰지 말고 되어야 할 상태로 쓴다. 'when visible'처럼 조건이 붙은 문장을 쓰지 않는다.
+5. 몸의 좌우는 화면의 좌우와 함께 쓴다 (his right hand, on the left side of the frame). 카메라 방향은 한 가지 표현으로 통일한다.
+6. 카메라가 움직이면 끝 화면을 '몇 초에 화면 안에 무엇이 어디까지 들어오는지'로 쓴다. 'as wide as the opening frame'처럼 다른 화면의 크기에 견주지 않는다.
+7. 빠르기는 분위기 단어(urgent, hurried)가 아니라 동작으로 쓴다 (short quick steps). 모두에게 같은 박자를 숫자로 주지 않는다.
+8. 얼굴과 흉터 같은 고유한 특징은 색이나 모양을 다시 묘사하지 말고, 첨부한 것을 아무 변화 없이 그대로 쓰라고 한다. 자리는 몸 기준과 화면 기준으로 쓴다.
+9. 빛과 색은 시작 화면(이어 만들기면 @동영상 1의 마지막 화면)과 같게 유지한다고만 쓴다.
+10. 이어 만들기면 첫 화면이 @동영상 1의 마지막 화면과 크기와 위치까지 같아야 한다고 쓴다. 끝 화면이 있으면 마지막 초에 거기에 닿게 한다.
+11. 고칠 결함은 결함이 없는 상태로 한 줄씩 쓰고, 꼭 지켜야 할 것만 'FAIL TEST: if …, it is wrong.'으로 1~5줄 둔다.
+12. 생성이 거부될 수 있는 과격한 말은 처음부터 중립적인 표현으로 쓴다. 사진용 문구(unretouched photograph 등)는 넣지 않는다.
+13. 프롬프트는 영어로, 제목이 있는 짧은 묶음(THE SHOT, CAMERA, LIGHT AND COLOUR, FACES, SOUND …)으로 쓴다. 맨 끝의 두 줄은 아래에 준 그대로 둔다."""
+SYS = ("당신은 AI 영화의 영상 생성 프롬프트를 쓰는 전문가입니다. 편집 프로그램이 준 재료로, 한 컷을 다시 만들거나 두 컷 사이를 잇는 영상의 프롬프트를 씁니다.\n반드시 지킬 규칙:\n" + RULES +
+       "\n답은 JSON 하나로만 합니다: {\"prompt\": 완성된 프롬프트 전문, \"about\": 프롬프트의 설명과 지향하는 방향(한국어 존댓말 2~3문장), \"ask\": 사용자가 정해 주면 좋은 것(한국어, 없으면 빈 목록, 최대 3개)}")
+SCHEMA = {"type": "object", "properties": {"prompt": {"type": "string"}, "about": {"type": "string"}, "ask": {"type": "array", "items": {"type": "string"}}},
+          "required": ["prompt", "about", "ask"], "additionalProperties": False}
+SIZE = (8000, 1700)
+
+
+def brief(o, need=None):
+    """AI에게 줄 만들 내용 (파일 이름·경로 없음)."""
+    m, ls = method(o), []
+    ls.append("할 일: " + ("앞 컷과 뒤 컷 사이를 잇는 연결 컷" if o["kind"] == "link" else "지금 컷을 다시 만들기"))
+    ls.append(f"만드는 방법: {MODELS[o['model']]['name']} · {METHODS[m][0]} · {o['sec']}초" + (f" (지금 컷은 {need:.1f}초)" if need else ""))
+    if o["kind"] == "redo":
+        say = {"cont": "이어지는 화면", "shot": "다른 장면", "none": "없음"}
+        ls.append(f"앞 컷: {say[o['before']]} · 뒤 컷: {say[o['after']]}")
+    if o.get("cuts"):
+        ls.append(f"컷 안에서 장면이 {o['cuts']}번 바뀜")
+    if MODELS[o["model"]]["sound"]:
+        ls.append("소리: " + ("영상과 함께 생성 (배경음악 없이, 화면에서 나는 소리만 SOUND 묶음에)" if o.get("sound") else "생성하지 않음 (소리 지시는 쓰지 않음)"))
+    ls += ["", "첨부 목록"] + [f"- {x['token']}: {x['title']} / 가져올 것: {x['take']} / 가져오지 않을 것: {x['leave']}" for x in items(o)]
+    d = [f"- {x.get('what') or x['code']} ({place(x.get('box')) or '자리 모름'})" for x in o["defects"] if x.get("on", True)]
+    if d:
+        ls += ["", "지금 컷에서 고칠 결함", *d]
+    ls += ["", "이 컷에서 일어날 일 (사용자가 적음)", o.get("action", "").strip() or "(비어 있음 — 원래 프롬프트와 화면을 따를 것)"]
+    ls += ["", "원래 프롬프트 (사용자가 붙여 넣음)", web(o.get("prompt", "")).strip() or "(비어 있음)"]
+    ls += ["", "그대로 옮길 머리줄과 REFERENCES", head(o), "", refs(o), "", "그대로 둘 맨 끝 두 줄", *TAIL]
+    return "\n".join(ls)
+
+
+def handoff(o, need=None):
+    """Claude·ChatGPT 대화에 붙여 넣을 글. 화면은 폴더의 첨부 파일을 함께 올리면 된다."""
+    return ("영상 생성 프롬프트를 써 주세요. 첨부한 파일은 아래 '첨부 목록'의 순서대로입니다.\n\n" + brief(o, need) + "\n\n프로그램이 만든 기본 프롬프트 (고쳐 쓸 바탕)\n" + base(o) +
+            "\n\n지켜야 할 규칙\n" + RULES + "\n14. 프롬프트 전문을 먼저 쓰고, 그 아래에 설명을 한국어로 2~3문장만 붙인다.")
+
+
+def read(text):
+    """AI의 답 → {prompt, about, ask}."""
+    from .aiapi import AIError, parse_json
+    d = parse_json(text)
+    p = web(str(d.get("prompt") or "")).strip()
+    if len(p) < 60:
+        raise AIError("AI의 답에 프롬프트가 없습니다")
+    return {"prompt": p, "about": str(d.get("about") or "").strip()[:600], "ask": [str(x).strip()[:200] for x in (d.get("ask") or []) if str(x).strip()][:3]}
