@@ -98,6 +98,10 @@ if os.environ.get("NFC_DEV_FAKE_AI"):            # 시험: 진짜 API 대신 가
                 t = '{"what": "걸어 들어옴", "real": false, "severity": 1, "sure": 0.8, "from": 0, "to": 1}'
                 if "가짜결함" in s or "\\uac00\\uc9dc\\uacb0\\ud568" in s:
                     t = '{"what": "오른쪽 끝에 손이 갑자기 나타났다 사라집니다.", "real": true, "severity": 3, "sure": 0.9, "from": 1.0, "to": 1.6}'
+            elif _json.dumps("두 화면을 견주어, 그대로 만들면")[1:-1] in s:          # 만들기 전 확인 (56)
+                t = os.environ.get("NFC_DEV_SCAN") or '{"start": [], "end": [], "issues": []}'
+            elif _json.dumps("마지막으로 읽는 검사원입니다")[1:-1] in s:
+                t = os.environ.get("NFC_DEV_READ") or '{"problems": []}'
             elif "FAIL TEST" in s:                       # 연결 컷 생성: 처음 답에는 없는 첨부 번호가 있고, 지적받으면 고친다
                 _tn["o"] = _tn.get("o", 0) + 1
                 shot = "THE SHOT\\nHe lowers his right hand, on the left side of the frame, out of sight behind the lectern at 2 seconds." + (" He looks at @이미지 9." if _tn["o"] % 2 else "")

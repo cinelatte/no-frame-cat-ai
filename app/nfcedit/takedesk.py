@@ -225,7 +225,7 @@ class TakeDesk:
         finally:
             self.busy = ""
         self.quote = Quote(args, each, bal, {"root": o["root"], "sec": o["sec"], "res": o["res"], "model": o["model"], "draft": o["model"] == "seedance" and o["res"] == "480p", "from": None})
-        return {"each": each, "balance": bal, "bad": sum(c["lv"] == "bad" for c in regen.check(o["text"], o)), "model": regen.MODELS[o["model"]]["name"], "sec": o["sec"], "res": o["res"], "max": MAX, "final": False}
+        return {"each": each, "balance": bal, "bad": desk.unsure(), "model": regen.MODELS[o["model"]]["name"], "sec": o["sec"], "res": o["res"], "max": MAX, "final": False}
 
     def ask_final(self, tid, res):
         """초안을 같은 영상 그대로 고화질로 완성하는 비용표."""
@@ -260,7 +260,7 @@ class TakeDesk:
         finally:
             self.busy = ""
         self.quote = Quote(args, each, bal, {"root": r["root"], "sec": r["sec"], "res": res, "model": "seedance", "draft": False, "from": tid})
-        return {"each": each, "balance": bal, "bad": 0, "model": "Seedance 2.5", "sec": r["sec"], "res": "4K" if res == "4k" else res, "max": 1, "final": True, "n": r.get("n")}
+        return {"each": each, "balance": bal, "bad": [], "model": "Seedance 2.5", "sec": r["sec"], "res": "4K" if res == "4k" else res, "max": 1, "final": True, "n": r.get("n")}
 
     def start(self, count, total):
         """비용표대로 생성. count: 몇 개, total: 화면에 보여 드린 합계(다르면 보내지 않는다)."""

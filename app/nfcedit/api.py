@@ -2133,6 +2133,17 @@ class Api:
         return {"order": self._order.base()}
 
     @safe
+    def order_look(self):
+        """창이 열린 뒤 따로 재는 것: 두 컷이 이미 이어져 있는지."""
+        return {"order": self._order.look_joined()}
+
+    @safe
+    def order_scan(self):
+        """만들기 전에 AI가 시작 화면과 끝 화면을 견준다."""
+        r = self._order.scan()
+        return {"order": r, "usd": r.pop("usd", 0)}
+
+    @safe
     def order_ai(self):
         r = self._order.ai()
         return {"order": r, "usd": r.pop("usd", 0)}

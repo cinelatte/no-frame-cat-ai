@@ -122,7 +122,7 @@ try:
     # 다시 열면 그대로
     menu(1, "이 컷 다시 만들기…"); v = od(); check("다시 열면 쓰던 글과 설정이 그대로", "lowers his right hand" in v["text"] and v["action"] == "장군이 주먹을 내린다"); page.keyboard.press("Escape"); wait(600)
     # 연결 컷
-    menu(0, "연결 컷 생성… (다음 컷과의 사이)"); v = od(); check("연결 컷: 앞 영상 + 끝 화면, 전체 길이 유지", [x["id"] for x in v["items"]][:2] == ["prev", "nextfirst"] and sum(v["cut"]) == v["sec"] == 4, (v["place"], v["cut"]))
+    menu(0, "연결 컷 생성… (다음 컷과의 사이)"); check("소리가 있는 자리는 끼우기부터", od()["room"] == "add" and od()["room_by"] == "auto"); page.click('[data-od="room"][data-v="keep"]'); idle(); wait(); v = od(); check("연결 컷: 앞 영상 + 끝 화면, 전체 길이 유지", [x["id"] for x in v["items"]][:2] == ["prev", "nextfirst"] and sum(v["cut"]) == v["sec"] == 4, (v["place"], v["cut"]))
     page.screenshot(path=OUT + "/9_link.png"); page.click('[data-od="room"][data-v="add"]'); idle(); wait(); check("사이에 끼우기", od()["cut"] == [0, 0] and "늘어납니다" in od()["place"], od()["place"])
     page.click('[data-od="room"][data-v="keep"]'); idle(); page.click('[data-od="model"][data-v="kling"]'); idle(); wait(300); page.click('[data-odstep="2"]'); wait(300); page.click("#odBase"); idle(); wait(300)
     check("연결 컷 기본 틀에 고칠 것이 없음", not [c for c in od()["check"] if c["lv"] == "bad"], [c for c in od()["check"] if c["lv"] == "bad"]); page.click("#odMake"); idle(); wait(300); m = ev("__nfcState.order.made")

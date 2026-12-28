@@ -1818,6 +1818,44 @@ class OrderSheet(unittest.TestCase):
         self.assertIn(("bad", "extend"), {(c["lv"], c["hit"]) for c in r.check("extend it", dict(o, model="kling", res="1080p"))})
         self.assertEqual(r.check("  ", o), [])
 
+    def test_pasted_marks(self):
+        """Higgsfield에서 복사한 @[이미지 1](image_1)도 첨부 번호로 읽고, 옛 번호는 이번 번호와 헷갈리지 않게 바꾼다."""
+        from nfcedit import regen as r
+        self.assertEqual(r.web("@[이미지 1](image_1), @[비디오 2](video_2), @[image_3](x) @[동영상 1]"), "@이미지 1, @동영상 2, @이미지 3 @동영상 1")
+        o = self.o(prompt="START FRAME: @[이미지 1](image_1) is the first frame.")
+        self.assertIn("[원래 첨부 이미지 1] is the first frame", r.brief(o, 4.0))
+        self.assertTrue([c for c in r.check(r.base(self.o()) + "\nSee @[철수](element_9).", self.o()) if c["lv"] == "bad" and c["hit"] == "@[철수]"])
+
+    def test_blank_means_standard(self):
+        """가져올 것을 비우면 정해진 글을 쓴다 (한 칸만 고쳐도 다른 칸은 그대로)."""
+        from nfcedit import regen as r
+        self.assertEqual(r.refs(self.o(adds=[self.add(take="", leave="")])), r.refs(self.o(adds=[self.add()])))
+        x = r.items(self.o(adds=[self.add(take="얼굴만", leave="")]))[-1]
+        self.assertEqual((x["take"], x["leave"]), ("얼굴만", r.ADD["sheet"][3]))
+
+    def test_scan(self):
+        """만들기 전에 정한 것: 답 읽기 → 고른 것 → 쓰는 AI와 기본 틀에."""
+        from nfcedit import regen as r, regenscan as z
+        rows = z.read('{"start": [], "end": [], "issues": [{"kind": "prop", "say": "마이크가 다릅니다.", "bad": "변합니다.", "fixes": [{"label": "내보내기", "do": "나간다.", "en": "It leaves."}, {"label": "", "do": "x", "en": ""}]}, {"kind": "?", "say": "해결 없음", "bad": "", "fixes": []}, 3]}')
+        self.assertEqual([(x["kind"], x["pick"], len(x["fixes"])) for x in rows], [("prop", 0, 1)])
+        o = self.o(kind="link", fixes=rows)
+        self.assertIn("It leaves.", r.base(o))
+        self.assertIn("나간다. / 영어: It leaves.", r.brief(o))
+        rows[0]["pick"] = -1
+        self.assertNotIn("It leaves.", r.base(o))
+        self.assertIn("그대로 두기로 함", r.brief(o))
+        rows[0].update(pick="own", own="치운다")
+        self.assertEqual(z.lines(rows), ["치운다"])
+        self.assertEqual(z.problems('{"problems": [{"hit": "a", "why": "", "fix": ""}, {"hit": "b", "why": "w", "fix": ""}]}'), [{"hit": "b", "why": "w", "fix": ""}])
+
+    def test_mute_talk(self):
+        """대사가 없다고 쓰고 말하는 동작을 쓴 글 (장군 컷에서 실제로 나온 글)."""
+        from nfcedit import regenscan as z
+        self.assertTrue(z.mute_talk("He finishes his phrase, closes his mouth. SOUND No spoken words in this shot."))
+        self.assertTrue(z.mute_talk("His lips open into the mouth shape of @이미지 1. No dialogue."))
+        self.assertFalse(z.mute_talk("He finishes his phrase and bows."))
+        self.assertFalse(z.mute_talk("His lips stay closed for the whole shot. No spoken words. He is not speaking."))
+
     def test_brief_has_no_paths(self):
         from nfcedit import regen as r
         o = self.o(adds=[self.add(who="장군"), self.add("prop", who="총")], qa=[{"q": "어디를 보나요?", "a": "앞을 봅니다"}], now={"path": "/tmp/x.mp4", "name": "x"}, prompt="p", need=4.0)
@@ -1876,14 +1914,20 @@ class OrderSheet(unittest.TestCase):
         good, bad = ("THE SHOT\nHe sits on the chair and looks ahead, calm and quiet, until the end of the clip." + x for x in ("", " @이미지 9"))
         ans = lambda p: js.dumps({"prompt": p, "about": "", "ask": []})                                       # noqa: E731
         dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x"), ai_use=lambda: "claude"))
-        dk.o = self.o(text="", how="", about="", ask=[], answers=[], qa=[], back="", drafts=[], key="k")
-        with mock.patch.object(dk, "ai_info", return_value={"on": True}), mock.patch.object(dk, "parts", return_value=["x"]), mock.patch.object(dk, "_store"), mock.patch.object(dk, "view", return_value={}):
+        dk.o = self.o(text="", how="", about="", ask=[], answers=[], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None)
+        with mock.patch.object(dk, "_say"), mock.patch.object(dk, "_reread", return_value=([], 0)) as rd, mock.patch.object(dk, "ai_info", return_value={"on": True}), mock.patch.object(dk, "parts", return_value=["x"]), mock.patch.object(dk, "_store"), mock.patch.object(dk, "view", return_value={}):
             for first, again, n in ((good, None, 1), (bad, good, 2), (bad, bad, 2)):
                 rs = [[{"who": "claude", "text": ans(first), "usd": .01}]] + ([[{"who": "claude", "text": ans(again), "usd": .01}]] if again else [])
                 with mock.patch.object(dk, "_ask", side_effect=rs) as q:
                     dk.ai()
                 self.assertEqual(q.call_count, n)
                 self.assertEqual("@이미지 9" in dk.o["text"], again == bad)
+            # 다시 읽어 찾은 것이 있으면 그것을 알려 한 번 고치고, 결과를 검사에 남긴다
+            rd.return_value = ([{"hit": "He sits", "why": "앉지 않습니다.", "fix": "서 있다고 쓴다"}], .01)
+            with mock.patch.object(dk, "_ask", side_effect=[[{"who": "claude", "text": ans(good), "usd": .01}], [{"who": "claude", "text": ans(good + " He stands."), "usd": .01}]]) as q:
+                self.assertEqual(dk.ai()["usd"], .03)
+            self.assertTrue("앉지 않습니다." in "\n".join(q.call_args[0][0]) and "He stands." in dk.o["text"] and len(dk.o["review"]["fixed"]) == 1)
+            rd.return_value = ([], 0)
             with mock.patch.object(dk, "_ask", return_value=[{"who": w, "text": ans(good), "usd": .01} for w in ("claude", "openai")]):
                 dk.ai()
             self.assertEqual([x["who"] for x in dk.o["drafts"]], ["claude", "openai"])

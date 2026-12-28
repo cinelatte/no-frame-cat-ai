@@ -8,6 +8,7 @@
   adds    더 넣은 첨부 [{"type"(ADD), "name", "who", "take", "leave", "line"}]       defects [{"code", "box", "what", "on"}]
   qa      AI의 질문과 사용자의 답 [{"q", "a"}]
   prompt  원래(또는 앞 컷) 프롬프트     action 이 컷에서 일어날 일
+  fixes   만들기 전에 확인한 것과 고른 해결 방법 (regenscan.read의 줄들)
 
 모델마다 첨부가 다르다 (2026-12-28 Higgsfield 모델 정보로 확인):
 - Seedance 2.5: 4~30초, 480p는 초안. 이어 만들기(Extend)는 영상을 원본으로 받고 새로 만든 부분만 돌려준다. 이미지는 참고로만.
@@ -17,6 +18,8 @@ from __future__ import annotations
 
 import math
 import re
+
+from . import regenscan
 
 MODELS = {
     "seedance": {"name": "Seedance 2.5", "head": "SEEDANCE 2.5", "min": 4, "max": 30, "res": ["480p", "720p", "1080p", "4k"], "res0": "480p", "sound": True},
@@ -109,8 +112,8 @@ def items(o):
             name, _kind, take, leave, en, _ex = ADD[a["type"]]
             k += a["type"] == "sheet"
             en = en.replace("{who}", f"person {k}'s" if many else "the main person's")
-            if own(a):                                              # 사용자가 고쳐 쓴 글
-                take, leave = a.get("take", ""), a.get("leave", "")
+            if own(a):                                              # 사용자가 고쳐 쓴 글 (비운 칸은 정해진 글)
+                take, leave = a.get("take") or take, a.get("leave") or leave
                 en = f"only this: {take or a.get('who') or 'what it shows'}." + (f" Do not take: {leave}." if leave else "")
             if a.get("line") and a.get("line_of") == mark(a):       # AI가 그 글을 영어로 옮긴 줄 (글을 고치면 버린다)
                 en = a["line"]
@@ -122,9 +125,9 @@ def items(o):
 
 
 def own(a):
-    """가져올 것·가져오지 않을 것을 사용자가 고쳐 썼는지."""
+    """가져올 것·가져오지 않을 것을 사용자가 고쳐 썼는지. 빈칸은 고친 것이 아니라 정해진 글을 쓴다는 뜻이다."""
     d = ADD[a["type"]]
-    return a["type"] == "free" or (a.get("take", d[2]), a.get("leave", d[3])) != (d[2], d[3])
+    return a["type"] == "free" or (a.get("take") or d[2], a.get("leave") or d[3]) != (d[2], d[3])
 
 
 def mark(a):
@@ -151,11 +154,13 @@ def refs(o):
 _MCP = {"image": "이미지", "video": "동영상", "audio": "오디오"}
 _KO = {v: k for k, v in _MCP.items()}
 TOKEN = re.compile(r"@(이미지|동영상|오디오)\s*(\d+)")
+_LINK = re.compile(r"@\[\s*(이미지|동영상|비디오|오디오|image|video|audio)[\s_]*(\d+)\s*\](?:\([^)\n]{0,80}\))?", re.I)
 
 
 def web(text):
     """어떤 표기로 붙여 넣어도 @이미지 1 꼴로."""
-    text = re.sub(r"<<<(image|video|audio)_(\d+)>>>", lambda m: f"@{_MCP[m[1]]} {m[2]}", text or "")
+    text = _LINK.sub(lambda m: f"@{_MCP.get(m[1].lower()) or m[1].replace('비디오', '동영상')} {m[2]}", text or "")      # Higgsfield에서 복사한 @[이미지 1](image_1)
+    text = re.sub(r"<<<(image|video|audio)_(\d+)>>>", lambda m: f"@{_MCP[m[1]]} {m[2]}", text)
     text = re.sub(r"@(?:비디오|video)\s*(\d+)", r"@동영상 \1", text, flags=re.I)
     text = re.sub(r"@image\s*(\d+)", r"@이미지 \1", text, flags=re.I)
     return TOKEN.sub(lambda m: f"@{m[1]} {m[2]}", text)
@@ -268,6 +273,7 @@ def base(o):
                        "Everyone keeps the movement they already have, at the same pace. The camera goes on in one single move from the first framing to the last.")
     elif not shot and not old:
         shot.append(f"The action of this shot, starting from {'the last frame of ' if m == 'extend' else ''}{start}, happens once, naturally, in one unbroken movement.")
+    shot += regenscan.lines(o.get("fixes"))
     p = [head(o), "", refs(o), ""]
     if o["kind"] == "link":
         old = ""
@@ -401,6 +407,11 @@ def check(text, o):
         row("warn", "첨부 설명이 ①에 적으신 내용과 다릅니다", ", ".join(stale), refit=True)
     if used == have:
         row("ok", f"첨부 번호가 목록과 맞습니다 ({len(have)}개)")
+    for x in dict.fromkeys(re.findall(r"@\[[^\]\n]{1,60}\]", t)):
+        row("bad", "알아볼 수 없는 첨부 표기가 있습니다. 첨부 목록의 번호로 바꾸거나 빼야 합니다", x)
+    say = regenscan.mute_talk(t)
+    if say:
+        row("bad", "대사가 없다고 쓰고 말하는 동작도 썼습니다. 소리 없이 입만 움직일 수 있습니다 → 입을 다물고 있다고 쓰기", say)
     old = re.findall(r"\[원래 첨부 [^\]]+\]", t)
     if old:
         row("bad", "원래 프롬프트의 첨부를 가리키는 말이 남아 있습니다. 이번 첨부 번호로 바꾸거나 빼야 합니다", ", ".join(sorted(set(old))))
@@ -453,7 +464,9 @@ RULES = """1. 맨 위의 머리줄과 REFERENCES 묶음은 아래에 준 그대�
 11. 고칠 결함은 결함이 없는 상태로 한 줄씩 쓰고, 꼭 지켜야 할 것만 'FAIL TEST: if …, it is wrong.'으로 1~5줄 둔다.
 12. 생성이 거부될 수 있는 과격한 말은 처음부터 중립적인 표현으로 쓴다. 사진용 문구(unretouched photograph 등)는 넣지 않는다.
 13. 프롬프트는 영어로, 제목이 있는 짧은 묶음(THE SHOT, CAMERA, LIGHT AND COLOUR, FACES, SOUND …)으로 쓴다. 맨 끝의 두 줄은 아래에 준 그대로 둔다.
-14. 첨부마다 '가져올 것'이 정해져 있다. 본문에서는 그 용도로만 부르고(장소는 장소로, 소품은 그 물건으로, 동작 영상은 움직임으로, 소리는 SOUND 묶음에서) '가져오지 않을 것'은 끌어오지 않는다."""
+14. 첨부마다 '가져올 것'이 정해져 있다. 본문에서는 그 용도로만 부르고(장소는 장소로, 소품은 그 물건으로, 동작 영상은 움직임으로, 소리는 SOUND 묶음에서) '가져오지 않을 것'은 끌어오지 않는다.
+15. '만들기 전에 정한 것'이 있으면 모두 본문에 넣는다. 영어 문장이 있으면 뜻과 좌우를 바꾸지 않는다. 시작 화면과 끝 화면에 같은 종류의 물건이 서로 다르게 생겼으면 하나의 물건으로 잇지 않는다. 앞의 것은 화면 밖으로 나가고 끝 화면의 것은 따로 들어온다고 쓴다.
+16. 입과 소리를 맞춘다. 대사가 없으면 처음부터 끝까지 입을 다물고 있다고 쓰고, 말을 마친다거나 말하는 입 모양을 만든다고 쓰지 않는다."""
 SYS = ("당신은 AI 영화의 영상 생성 프롬프트를 쓰는 전문가입니다. 편집 프로그램이 준 재료로, 한 컷을 다시 만들거나 두 컷 사이를 잇는 영상의 프롬프트를 씁니다.\n반드시 지킬 규칙:\n" + RULES +
        "\n답은 JSON 하나로만 합니다: {\"prompt\": 완성된 프롬프트 전문, \"about\": 프롬프트의 설명과 지향하는 방향(한국어 존댓말 2~3문장), \"ask\": 사용자가 정해 주면 좋은 것을 한 가지씩 짧은 질문으로(한국어 존댓말, 없으면 빈 목록, 최대 3개), "
        "\"lines\": '영어로 옮길 첨부'가 있을 때만 [{\"token\": \"@이미지 3\", \"line\": 그 첨부에서 가져올 것과 가져오지 않을 것을 뜻 그대로 옮긴 영어 한두 문장}], 없으면 빈 목록}")
@@ -484,12 +497,17 @@ def brief(o, need=None):
     if d:
         ls += ["", "지금 컷에서 고칠 결함", *d]
     ls += ["", "이 컷에서 일어날 일 (사용자가 적음)", o.get("action", "").strip() or "(비어 있음 — 원래 프롬프트와 화면을 따를 것)"]
+    if o.get("talk"):
+        ls.append(o["talk"])
+    if o.get("fixes"):
+        ls += ["", "만들기 전에 정한 것 (반드시 이대로)", *regenscan.told(o["fixes"])]
     if o.get("qa"):
         ls += ["", "사용자가 정해 준 것", *(f"- {x['q']} → {x['a']}" for x in o["qa"])]
     q = to_line(o)
     if q:
         ls += ["", "영어로 옮길 첨부 (lines에)", *(f"- {x['token']} ({x['title']}): 가져올 것 {x['take']} / 가져오지 않을 것 {x['leave']}" for x in q)]
-    ls += ["", "원래 프롬프트 (사용자가 붙여 넣음)", web(o.get("prompt", "")).strip() or "(비어 있음)"]
+    was = TOKEN.sub(lambda m: OLD.format(f"{m[1]} {m[2]}"), web(o.get("prompt", "")).strip())                # 옛 번호를 이번 번호로 읽지 않게
+    ls += ["", "원래 프롬프트 (사용자가 붙여 넣음)", was or "(비어 있음)"]
     ls += ["", "그대로 옮길 머리줄과 REFERENCES", head(o), "", refs(o), "", "그대로 둘 맨 끝 두 줄", *TAIL]
     return "\n".join(ls)
 
@@ -497,7 +515,7 @@ def brief(o, need=None):
 def handoff(o, need=None):
     """Claude·ChatGPT 대화에 붙여 넣을 글. 화면은 폴더의 첨부 파일을 함께 올리면 된다."""
     return ("영상 생성 프롬프트를 써 주세요. 첨부한 파일은 아래 '첨부 목록'의 순서대로입니다.\n\n" + brief(o, need) + "\n\n프로그램이 만든 기본 프롬프트 (고쳐 쓸 바탕)\n" + base(o) +
-            "\n\n지켜야 할 규칙\n" + RULES + "\n15. 프롬프트 전문을 먼저 쓰고, 그 아래에 설명을 한국어로 2~3문장만 붙인다.")
+            "\n\n지켜야 할 규칙\n" + RULES + "\n17. 쓰기 전에 시작 화면과 끝 화면의 물건·옷·사람·입 모양을 하나씩 견준다. '만들기 전에 정한 것'에 없는 차이로 영상이 어색해질 것 같으면, 프롬프트를 쓰지 말고 무엇이 다른지와 해결 방법을 먼저 묻는다.\n18. 프롬프트 전문을 먼저 쓰고, 그 아래에 설명을 한국어로 2~3문장만 붙인다.")
 
 
 def read(text):
