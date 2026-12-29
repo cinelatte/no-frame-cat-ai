@@ -1415,24 +1415,36 @@ class OrderDesk:
         """'완료'한 프롬프트 한 줄 (파일 이름·경로 없음). 같은 컷을 다시 만들어 넣으면 새것만 남긴다."""
         o, j = self.o, n["join"] or {}
         if not o["text"].strip():
+            self.past, self.next_ = self.past + [None], []          # 되돌리기 순서가 어긋나지 않게 자리만
             return
         row = {"at": time.strftime("%Y-%m-%d %H:%M"), "id": o["root"], "kind": o["kind"], "model": regen.MODELS[o["model"]]["name"], "method": regen.METHODS[regen.method(o)][0], "sec": o["sec"], "res": o["res"], "ratio": o["ratio"],
                "how": o["how"], "refs": [f"{x['token']} {x['title']}" for x in regen.items(o)], "defects": sorted({d["code"] for d in o["defects"] if d["on"]}), "action": o["action"], "qa": o["qa"],
                "join": {k: j[k] for k in ("st", "s", "dx", "dy", "cut") if k in j} or None, "prompt": regen.web(o["text"])}
-        was = self.goods()
-        now = [x for x in was if x.get("id") != row["id"]] + [row]
-        self._write(now)
-        self.past, self.next_ = self.past + [(was, now)], []
+        rows, x = self.goods(), None
+        if self.api._records.on("prompt"):
+            x = {"row": row, "old": next((r for r in rows if r.get("id") == row["id"]), None), "hit": True}
+            self._write([r for r in rows if r.get("id") != row["id"]] + [row])
+        self.past, self.next_ = self.past + [x], []
 
     def after_undo(self, label, redo=False):
-        """'연결 컷 넣기'를 되돌리면 그 프롬프트를 성공 목록에서 빼고, 다시 하면 되돌려 놓는다."""
+        """'연결 컷 넣기'를 되돌리면 그 프롬프트를 성공 목록에서 빼고, 다시 하면 되돌려 놓는다. 그사이 사용자가 지운 것은 되살리지 않는다."""
         if label != DONE:
             return
         a, b = (self.next_, self.past) if redo else (self.past, self.next_)
-        if a:
-            x = a.pop()
-            b.append(x)
-            self._write(x[1] if redo else x[0])
+        if not a:
+            return
+        x = a.pop()
+        b.append(x)
+        if not x:                                                   # 기록을 꺼 두었을 때 넣은 것
+            return
+        rows, out, new = self.goods(), *((x["old"], x["row"]) if redo else (x["row"], x["old"]))
+        if redo and not x["hit"]:
+            return
+        if not redo:
+            x["hit"] = out in rows
+            if not x["hit"]:
+                return
+        self._write([r for r in rows if r != out] + ([new] if new else []))
 
     def goods_text(self):
         """성공한 프롬프트 모두를 글 하나로 (사전 업데이트에 쓰기 좋게)."""

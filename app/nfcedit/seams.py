@@ -148,8 +148,9 @@ class SeamDesk:
             n = now.get(pair)
             if n is None or (n.p.get("method"), n.p.get("vi"), n.p.get("a_end"), n.p.get("b_start")) != (s.p.get("method"), s.p.get("vi"), s.p.get("a_end"), s.p.get("b_start")):
                 self.ask.pop(pair, None)
-                if not redo and s.p.get("vi") is not None:
-                    self._note("undo", p.timeline, p.media_by_id(), pair, s, s.p.get("vi"))
+                a, b = (p.timeline.find(i) for i in pair)
+                if not redo and s.p.get("vi") is not None and a and b and a[1].start + a[1].dur == b[1].start:      # 클립째 없어졌거나 떨어졌으면 이음새를 되돌린 것이 아니다
+                    self._note("undo", p.timeline, p.media_by_id(), pair, s, s.p.get("vi"), now=n)
         for pair in list(self.done_once):
             if pair in before and pair not in now:
                 self.watch.add(pair)
@@ -761,6 +762,7 @@ class SeamDesk:
             sj._raw = data["raw"]
             data["spoken"] = self._spoken(data, pa, ar, pb, br)
             data["variants"] = self._trials(sj, data, ar, br, ctx)
+            data.setdefault("scene", {}).update(self._talk(pa, ar, pb, br))
             ao = self.aopts(opts)
             for v in data["variants"]:
                 v["dec"]["p"]["aopts"] = ao
@@ -1019,6 +1021,13 @@ class SeamDesk:
                     self.api._log.warning("자체 검사 실패 %s: %s", v["label"], e)
                     chk = {"ratio": 0.0, "peak": 0.0, "base": 0.0, "pass": False, "err": str(e)[:80]}
                 gh = sj.ghost(full)
+                try:                                      # 기록에만 쓴다 (중간본 58)
+                    jp = sc.jump(sm, z0 + len(full["a_pos"]), z0, z1)
+                    if v["key"] == "plain" or "scene" not in data:
+                        c = z0 + len(full["a_pos"])
+                        data["scene"] = sc.scene(sm[max(0, c - 13):c - 1], sm[c + 1:c + 13])
+                except Exception:      # noqa: BLE001
+                    jp = None
                 if sc.ghosted(gh):                        # 얼굴·몸이 두 겹으로 비치면 점수와 상관없이 불통과 (중간본 57)
                     chk.update({"pass": False, "ghost": gh["area"]})
                 clip = None
@@ -1035,7 +1044,7 @@ class SeamDesk:
             dec["info"]["check"] = chk
             if v["key"] in ("cut", "morph", "dissolve") and v["pick"] in (data.get("spoken") or ()):
                 v = dict(v, spoken=True)
-            out.append(dict(v, dec=dec, score=score, check=chk, ghost=gh, clip=clip, at=cut_at, sec=round(time.time() - t0, 1)))
+            out.append(dict(v, dec=dec, score=score, check=chk, ghost=gh, jump=jp, clip=clip, at=cut_at, sec=round(time.time() - t0, 1)))
         sj.forget()
         return out
 
@@ -1054,6 +1063,16 @@ class SeamDesk:
             except Exception:      # noqa: BLE001  소리를 못 재면 전처럼
                 pass
         return out
+
+    @staticmethod
+    def _talk(pa, ar, pb, br):
+        """이음 바로 앞뒤 0.5초에 말소리가 있는지 (기록용)."""
+        from .media import tools
+        try:
+            a1, b0 = ar[1] / TPS, br[0] / TPS
+            return {"talk_a": stillcut.spoken(tools()[0], pa, max(0.0, a1 - .5), a1), "talk_b": stillcut.spoken(tools()[0], pb, b0, b0 + .5)}
+        except Exception:      # noqa: BLE001
+            return {}
 
     def _more_fit(self, sj, data, i):
         """더 시험하는 후보의 고정 보정 (위 두 후보는 _sync 가 해 둔다)."""
@@ -1492,10 +1511,11 @@ class SeamDesk:
                    "methods": [{k: m.get(k) for k in ("vi", "key", "pick", "label", "score", "desc", "best")}
                                for m in res.get("methods") or []]}
             key = self._label_key(s)
-        d = os.path.join(api._data, "labels")
-        os.makedirs(d, exist_ok=True)
-        with open(os.path.join(d, "seam.jsonl"), "a", encoding="utf-8") as f:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        if api._records.on("seam"):
+            d = os.path.join(api._data, "labels")
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "seam.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
         self.labels[key] = answer
         if s.p.get("vi") is not None:
             self._note(answer, tl, by, (left, right), s, s.p.get("vi"))
@@ -1643,16 +1663,46 @@ class SeamDesk:
     def _clip_path(self, v):
         return os.path.join(self.root, "seam", "pv", v["clip"]) if v.get("clip") else ""
 
+    ver = SEAM_VER
+
+    def found(self, tl, by, a, b, s):
+        """→ (분석 결과, 그 열쇠)"""
+        ar, br = self.orig(tl, a, b)
+        key = self.rkey(by, a, ar, b, br, s)
+        return self.load_res(key), key
+
+    @staticmethod
+    def used(res, s):
+        """적용된 컷 연결이 이 분석의 몇 번 방법인지. '다른 방법도 시험'한 목록은 번호가 달라 내용으로 맞춘다. 없으면 None."""
+        same = [i for i, v in enumerate(res.get("variants") or []) if v["key"] == s.p.get("method") and (v["dec"]["a_end"], v["dec"]["b_start"]) == (s.p.get("a_end"), s.p.get("b_start"))]
+        return s.p.get("vi") if s.p.get("vi") in same else same[0] if same else None
+
+    def rec_of(self, by, a, ar, b, br, s, res):
+        """NFC가 처음 추천한 방법이 이 분석의 몇 번인지 (통과한 방법이 없었으면 None)."""
+        o = dict((s.p.get("aopts") if s else None) or {})
+        o.pop("full", None)
+        first = self.load_res(self.akey(by, a.media, ar, b.media, br, o)) or res
+        top = (first.get("methods") or [None])[0]
+        if not top or not top.get("ok"):
+            return None
+        v = first["variants"][top["vi"]]
+        return next((i for i, x in enumerate(res["variants"]) if (x["key"], x["dec"]["a_end"], x["dec"]["b_start"]) == (v["key"], v["dec"]["a_end"], v["dec"]["b_start"])), None)
+
     def _note(self, what, tl, by, pair, s, vi, **more):
         """고른 것·되돌린 것을 남긴다. 기록을 못 해도 편집은 그대로."""
         try:
+            if not self.api._records.on("seam"):
+                return
             a, b, ar, br, res = self._found(tl, by, pair, s)
             if not res or not res.get("variants"):
                 return
             ma, mb = by[a.media], by[b.media]
-            rec = (res.get("show") or [None])[0]
-            rec = rec if rec is not None else (res["methods"][0]["vi"] if res.get("methods") else None)
-            clips = {i: self._clip_path(v) for i, v in enumerate(res["variants"]) if v.get("clip")}
+            rec = self.rec_of(by, a, ar, b, br, s, res)
+            if what in ("undo", "good", "bad") and s:              # 적용된 것의 번호는 이 분석의 번호로 (중간본 58)
+                vi = self.used(res, s)
+            if more.get("now") is not None:
+                more["now"] = self.used(res, more["now"])
+            clips = {i: self._clip_path(v) for i, v in enumerate(res["variants"]) if v.get("clip")} if self.api._records.on("clips") else {}
             job = threading.Thread(target=self._note_run, daemon=True, args=((what, SEAM_VER, [ma.sig, mb.sig], [os.path.basename(ma.path), os.path.basename(mb.path)],
                                                                               ar + br, res, vi), dict(more, rec=rec, clips=clips, unsure=res.get("unsure") or "")))
             job.start()
@@ -1687,7 +1737,7 @@ class SeamDesk:
                 items.append({"id": "ABC"[n], "vi": i, "name": seampick.EASY.get(v["key"], v["label"]), "note": seampick.note(v), "where": seampick.where(v, ar, br),
                               "rec": n == 0 and why != "almost", "now": i == cur, "at": v.get("at") or 1.0})
             return {"left": left, "right": right, "names": [os.path.basename(by[a.media].path), os.path.basename(by[b.media].path)],
-                    "why": why, "say": seampick.SAY[why], "items": items, "applied": cur}
+                    "why": why, "say": seampick.SAY[why], "items": items, "applied": cur, "noting": api._records.on("seam")}
 
     def pick_clip(self, left, right, vi):
         api = self.api
@@ -1895,7 +1945,7 @@ class SeamDesk:
 
     def _label(self, by, a, b, side, info, answer):
         """사용자 답을 정답 있는 예로 남긴다 (다음에 기준을 다시 맞출 때 씀). 자료 폴더/labels/still.jsonl"""
-        if not info:
+        if not info or not self.api._records.on("seam"):
             return
         c = a if side == "a" else b
         m = by.get(c.media)

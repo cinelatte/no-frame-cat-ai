@@ -152,7 +152,15 @@ def note(v):
     return t
 
 
-# ── 기록 ─────────────────────────────────────────────────
+# ── 기록 (보고 지우고 꺼내는 것은 records.py) ─────────────
+def method_rows(res):
+    """시험한 방법마다 남길 것: 점수·검사·두 겹·한 군데 튐·자른 자리."""
+    return [{"vi": i, "key": v["key"], "pick": v.get("pick"), "label": v["label"], "score": v["score"], "check": v.get("check"),
+             "ghost": v.get("ghost"), "jump": v.get("jump"), "spoken": bool(v.get("spoken")), "a_end": v["dec"]["a_end"], "b_start": v["dec"]["b_start"], "pre": v["dec"]["pre"], "post": v["dec"]["post"],
+             "at": v.get("at"), "info": {k: (v["dec"].get("info") or {}).get(k) for k in ("shape_px", "ghost_px", "move_px", "speed", "follow", "sharp")}}
+            for i, v in enumerate(res.get("variants") or [])]
+
+
 
 class Notes:
     """고른 것·되돌린 것·바꾼 것을 남긴다 (자료 폴더 labels, 이 PC 안에만)."""
@@ -165,13 +173,10 @@ class Notes:
         """what: pick 후보를 보고 고름 · keep 보고 그대로 둠 · change 패널에서 바꿈 · undo 되돌림 · good/bad 느낌.
         vi: 고른(되돌린) 방법 번호, rec: 추천이던 번호, shown: 보여 준 번호들, clips: {번호: 미리 보기 파일}"""
         t = time.strftime("%Y%m%d-%H%M%S")
-        keep = ("cands", "kind", "sync", "n")
+        keep = ("cands", "kind", "sync", "n", "scene")
         row = {"t": t, "what": what, "ver": ver, "sigs": sigs, "names": names, "orig": orig, "vi": vi, "rec": rec, "shown": list(shown), "before": before,
                "seen": {k: res.get(k) for k in keep}, **more,
-               "methods": [{"vi": i, "key": v["key"], "pick": v.get("pick"), "label": v["label"], "score": v["score"], "check": v.get("check"),
-                            "ghost": v.get("ghost"), "a_end": v["dec"]["a_end"], "b_start": v["dec"]["b_start"], "pre": v["dec"]["pre"], "post": v["dec"]["post"],
-                            "at": v.get("at"), "info": {k: (v["dec"].get("info") or {}).get(k) for k in ("shape_px", "ghost_px", "move_px", "speed", "follow", "sharp")}}
-                           for i, v in enumerate(res.get("variants") or [])]}
+               "methods": method_rows(res)}
         with self.lock:
             os.makedirs(self.dir, exist_ok=True)
             want = {i for i in [vi, rec, *shown] if i is not None}

@@ -3169,6 +3169,150 @@ class SeamPickTest(unittest.TestCase):
         self.assertEqual(seampick.where({"dec": {"a_end": 4 * TPS, "b_start": 0}}, [0, 4 * TPS], [0, 9]), "자르지 않음")
 
 
+class RecordsTest(unittest.TestCase):
+    """기록 관리 (중간본 58): 이음새마다 하나로 모으기 · 끄기 · 지우기 · 이름 없는 숫자만 꺼내기 · 프롬프트 되돌리기."""
+
+    def setUp(self):
+        import tempfile
+        import types
+        from nfcedit import records, seampick
+        self.dir = tempfile.mkdtemp()
+        self.notes = seampick.Notes(self.dir)
+        goods = []
+        self.api = types.SimpleNamespace(_settings={}, _save_settings=lambda: None, _seams=types.SimpleNamespace(notes=self.notes, labels={}), _order=types.SimpleNamespace(goods=lambda: goods, _good=lambda: os.path.join(self.dir, "없음")))
+        self.r = self.api._records = records.Desk(self.api)
+        v = SeamPickTest.v
+        self.res = {"variants": [v("dissolve", 2, a=96, b=0), v("cut", 1, a=90, b=6, jump=1.234)], "kind": {"hardcut": False, "still": {"a_sec": .5, "b_sec": 0, "x": "비밀"}, "path": "C:/비밀/영화.mp4"}, "scene": {"move": 1.5, "bright": 80, "name": "김"}, "cands": [{"x": "비밀"}]}
+
+    def add(self, what, vi, rec=0, orig=(0, 100, 0, 200), names=("비밀컷1.mp4", "비밀컷2.mp4"), **kw):
+        return self.notes.add(what, 11, ["sigA", "sigB"], list(names), list(orig), self.res, vi, rec=rec, **kw)
+
+    def final(self, vi, rec=0, orig=(0, 100, 0, 200), hand=False):
+        from nfcedit import seampick
+        p = os.path.join(self.dir, "labels", "final.jsonl")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"what": "final", "t": "20991231-000000", "ver": 11, "sigs": ["sigA", "sigB"], "names": ["비밀컷1.mp4", "비밀컷2.mp4"], "orig": list(orig), "vi": vi, "rec": rec, "hand": hand, "method": "cut",
+                                "seen": {"kind": self.res["kind"], "scene": self.res["scene"]}, "methods": seampick.method_rows(self.res)}) + "\n")
+
+    def st(self):
+        return [x["st"] for x in self.r.seams()]
+
+    def test_one_per_seam(self):
+        self.add("pick", 1)
+        self.assertEqual(self.st(), ["change"])
+        self.add("undo", 1, now=0)                                  # 바꾼 것을 되돌려 추천으로 돌아감
+        self.assertEqual(self.st(), ["as"])
+        self.add("undo", 0, now=None)                               # 연결 자체를 되돌림
+        self.assertEqual(self.st(), ["undo"])
+        self.final(0)                                               # 다시 연결해서 내보냄
+        self.assertEqual(self.st(), ["as"])
+        self.add("keep", 0, orig=(0, 90, 0, 200))
+        v = self.r.view()["seam"]
+        self.assertEqual((v["n"], v["as"], v["change"], v["undo"]), (2, 2, 0, 0))
+
+    def test_other_list_same_method(self):
+        """'다른 방법도 시험'으로 번호가 달라져도 같은 방법이면 추천 그대로."""
+        self.add("good", 0)
+        self.res["variants"].reverse()
+        self.final(1, rec=1)
+        self.assertEqual((self.st(), self.r.seams()[0]["feel"]), (["as"], "good"))
+
+    def test_hand_moved(self):
+        self.final(None, hand=True)
+        x = self.r.seams()[0]
+        self.assertEqual((x["st"], x["hand"]), ("change", True))
+
+    def test_pack_has_numbers_only(self):
+        self.add("pick", 1, shown=[0, 1])
+        t = self.r.pack("seam")["text"]
+        for bad in ("비밀", "김", "sigA", self.dir, ".mp4", "20"  "99"):
+            self.assertNotIn(bad, t)
+        row = json.loads(t.splitlines()[1])
+        self.assertEqual((row["state"], row["rec"], row["used"], row["shown"], row["scene"]), ("change", 0, 1, [0, 1], {"move": 1.5, "bright": 80, "still_a": .5, "still_b": 0}))
+        self.assertEqual(row["methods"][1]["jump"], 1.234)
+        self.assertEqual(row["methods"][1]["key"], "cut")
+        out = os.path.join(self.dir, "o.txt")
+        self.assertEqual(self.r.save("seam", out), 1)
+        with open(out, encoding="utf-8") as f:
+            self.assertEqual(f.read(), t)                           # 보여 준 그대로
+        self.assertEqual(self.r.pack("seam")["text"], t)             # 다시 꺼내도 같은 번호
+
+    def test_delete(self):
+        clip = os.path.join(self.dir, "c.mp4")
+        with open(clip, "wb") as f:
+            f.write(b"1")
+        self.add("pick", 1, shown=[1], clips={1: clip})
+        self.add("keep", 0, orig=(0, 90, 0, 200), shown=[0], clips={0: clip})
+        self.assertEqual(self.r.view()["clips"]["n"], 2)
+        k = next(x["key"] for x in self.r.seams() if x["st"] == "change")
+        self.r.delete("seam", k)
+        v = self.r.view()
+        self.assertEqual((v["seam"]["n"], v["clips"]["n"]), (1, 1))
+        self.assertIn(k, self.r._gone())
+        self.r.delete("clips")
+        self.assertEqual((self.r.view()["seam"]["n"], self.r.view()["clips"]["n"], self.r.seams()[0]["clips"]), (1, 0, ""))
+        self.r.delete("seam")
+        self.assertEqual(self.r.view()["seam"]["n"], 0)
+        self.assertRaises(ValueError, self.r.pack, "seam")
+        self.assertRaises(ValueError, self.r.delete, "all")
+
+    def test_switch(self):
+        self.assertTrue(self.r.on("seam"))
+        self.assertFalse(self.r.set("seam", False)["seam"]["on"])
+        self.assertTrue(self.r.on("prompt"))
+        self.assertEqual(self.r.note_all(None), 0)
+        self.assertRaises(ValueError, self.r.set, "비밀", True)
+
+    def test_prompt_undo(self):
+        """되돌리기·다시 하기: 그 줄만 빼고 넣는다. 사용자가 지운 것은 되살리지 않는다. 꺼 두었으면 남기지 않는다."""
+        import types
+        from nfcedit import regendesk as d
+        api = types.SimpleNamespace(_records=types.SimpleNamespace(on=lambda k: self.live), _log=None)
+        o = d.OrderDesk.__new__(d.OrderDesk)
+        o.api, o.past, o.next_, rows = api, [], [], []
+        o.goods, o._write = lambda: list(rows), lambda x: rows.__setitem__(slice(None), x)
+        base = {"root": "r", "kind": "redo", "model": "seedance", "sec": 4, "res": "480p", "ratio": "16:9", "how": "", "defects": [], "action": "", "qa": [], "text": "첫 글"}
+        self.live = True
+        from unittest import mock
+        with mock.patch.object(d.regen, "items", lambda o: []), mock.patch.object(d.regen, "method", lambda o: next(iter(d.regen.METHODS))), mock.patch.object(d.regen, "web", lambda t: t):
+            for t in ("첫 글", "둘째 글"):
+                o.o = dict(base, text=t)
+                o._keep({"join": None})
+            now = lambda: [r["prompt"] for r in rows]      # noqa: E731
+            self.assertEqual(now(), ["둘째 글"])
+            o.after_undo(d.DONE)
+            self.assertEqual(now(), ["첫 글"])
+            o.after_undo(d.DONE, redo=True)
+            self.assertEqual(now(), ["둘째 글"])
+            rows.clear()                                             # 사용자가 지움
+            o.after_undo(d.DONE)
+            self.assertEqual(now(), [])
+            o.after_undo(d.DONE, redo=True)
+            self.assertEqual(now(), [])
+            self.live = False
+            o.o = dict(base, text="꺼 둔 동안")
+            o._keep({"join": None})
+            self.assertEqual(now(), [])
+            o.after_undo(d.DONE)
+            self.assertEqual(now(), [])
+
+    def test_jump(self):
+        """가만히 있는 장면에서 한 군데만 움찔하면 크고, 그대로면 작다."""
+        import cv2
+        import numpy as np
+        from nfcedit import seamscore as sc
+        g = cv2.GaussianBlur(np.random.default_rng(1).integers(0, 255, (270, 480), np.uint8), (0, 0), 3)
+        g = cv2.normalize(g, None, 0, 255, cv2.NORM_MINMAX)
+        f = [g] * 40
+        h = g.copy()
+        h[80:180, 150:300] = np.roll(g, 3, axis=1)[80:180, 150:300]
+        self.assertEqual(sc.jump(f, 20, 20, 20), 0)
+        self.assertGreater(sc.jump(f[:20] + [h] * 20, 20, 20, 20), 1)
+        s = sc.scene(f[:12], f[20:32])
+        self.assertLess(s["move"], .01)
+
+
 class SeamManualPortTest(unittest.TestCase):
     """중간본 34: 손으로 한 장면 10 작업을 NFC 공통 보정으로 — 색 행렬, 인물 선명도·밝기, 정지 그대로여도 따라가기 겹치기."""
 

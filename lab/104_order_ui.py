@@ -141,7 +141,7 @@ try:
     check("폴더가 치워짐", not os.path.exists(m["folder"]), m["folder"])
     ck(f'.clip[data-cid="{now[1]["id"]}"]').click(button="right", position={"x": 30, "y": 22}); wait(400); page.get_by_text("이 컷 다시 만들기…").last.click(); page.wait_for_function("!!__nfcState.order", timeout=30000); wait(1200)
     check("넣은 컷을 다시 열면 두 컷 사이로", od()["kind"] == "link" and od()["mid"], od()["place"]); page.keyboard.press("Escape"); wait(600)
-    r = ev("__nfcTest.api.goods_export()"); check("성공한 프롬프트 내보내기", r["ok"] and r["n"] == 1 and "모델: " in open(r["path"], encoding="utf-8-sig").read(), r)
+    r = ev("__nfcTest.api.notes_save('prompt')"); check("성공한 프롬프트 내보내기", r["ok"] and r["n"] == 1 and "모델: " in open(r["path"], encoding="utf-8-sig").read(), r)
     page.keyboard.press("Control+z"); wait(1200); check("Ctrl+Z 한 번으로 처음 타임라인", [(c["id"], c["start"], c["dur"]) for c in ev("__nfcState.v.tracks.find(t => t.kind === 'video').clips")] == [(c["id"], c["start"], c["dur"]) for c in clips])
     check("화면 오류 없음", not errors, errors)
     b.close()

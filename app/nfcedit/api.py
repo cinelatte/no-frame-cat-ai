@@ -34,6 +34,7 @@ from .leveldesk import LevelDesk
 from .seams import SeamDesk
 from .sound import SoundDesk
 from .tasks import Tasks
+from . import records
 from .export import Export, nbc_name
 from .diag import DiagDesk
 from .compare import RefDesk, BA_LABEL
@@ -111,6 +112,7 @@ class Api:
         self._punch = PunchDesk(self)
         self._gen = GenDesk(self)
         self._order = OrderDesk(self)
+        self._records = records.Desk(self)
         self._takes = None                   # 만든 영상들 (아래에서 — 껐다 켜도 이어서 받으므로 잠금이 준비된 뒤에)
         self._sound = SoundDesk(self)
         self._tasks = Tasks(self)
@@ -2274,18 +2276,41 @@ class Api:
             self._tell_conform([m] if m.conform else [])
         return self._changed(r)
 
+    # ── 기록 관리 (중간본 58) ──
     @safe
-    def goods_export(self):
-        """성공한 프롬프트를 글 파일 하나로."""
-        text = self._order.goods_text()
-        path = self._save_dialog(self._settings.get("export_dir") or self._settings.get("last_dir", ""), "성공한 프롬프트", "txt")
+    def notes_view(self):
+        return {"notes": self._records.view()}
+
+    @safe
+    def notes_set(self, what, on):
+        return {"notes": self._records.set(what, on)}
+
+    @safe
+    def notes_list(self, what):
+        return {"rows": self._records.list(what)}
+
+    @safe
+    def notes_clips(self, key):
+        return {"clips": self._records.clips(key)}
+
+    @safe
+    def notes_delete(self, what, key=None):
+        return {"notes": self._records.delete(what, key)}
+
+    @safe
+    def notes_text(self, what):
+        return self._records.pack(what)
+
+    @safe
+    def notes_save(self, what):
+        """보여 준 글 그대로 파일 하나로."""
+        name, ext = {"seam": ("NFC 이음새 기록", "txt"), "prompt": ("성공한 프롬프트", "txt")}[what]
+        path = self._save_dialog(self._settings.get("export_dir") or self._settings.get("last_dir", ""), name, ext)
         if not path:
             return {"cancel": True}
-        if not path.lower().endswith(".txt"):
-            path += ".txt"
-        with open(path, "w", encoding="utf-8-sig") as f:
-            f.write(text)
-        return {"path": path, "n": len(self._order.goods())}
+        if not path.lower().endswith("." + ext):
+            path += "." + ext
+        return {"n": self._records.save(what, path), "path": path}
 
     @safe
     def open_link(self, dest):

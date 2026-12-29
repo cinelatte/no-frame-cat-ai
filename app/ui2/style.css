@@ -1057,3 +1057,21 @@ h4.aiH { font-size: 16px; font-weight: 800; letter-spacing: .01em; color: #fff; 
 .pkList .l { flex: none; width: 26px; height: 26px; border-radius: 13px; display: grid; place-items: center; background: var(--line2); font-weight: 700; } .pkList .on .l { background: #2ec4b6; color: #fff; }
 .pkList .t { display: flex; flex-direction: column; gap: 4px; min-width: 0; } .pkList .t b { font-size: 13.5px; } .pkList .t i { font-style: normal; font-size: 11.5px; line-height: 1.45; color: var(--mute); }
 .pkList em { font-style: normal; font-size: 10.5px; font-weight: 600; margin-left: 6px; padding: 1px 6px; border-radius: 4px; background: #2ec4b6; color: #fff; } .pkList em.n { background: var(--mute); }
+
+/* 기록 관리 (중간본 58) */
+#modal.recm .card { width: 560px; }
+.rcS { padding: 12px 14px; margin: 0 0 10px; border: 1px solid var(--line2); border-radius: 8px; background: var(--field); } .rcS p { margin: 5px 0 0; font-size: 12.5px; line-height: 1.6; color: var(--text2); }
+.rcH { display: flex; align-items: center; justify-content: space-between; gap: 10px; } .rcH b { font-size: 13.5px; }
+.rcN { margin: 3px 0 0; } .rcN span { margin-left: 8px; color: var(--mute); font-size: 12px; }
+.rcBar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; margin: 9px 0 6px; background: var(--line2); } .rcBar i.as { background: #2ec4b6; } .rcBar i.change { background: var(--amber); } .rcBar i.undo { background: var(--accent); }
+.rcL { display: flex; gap: 14px; font-size: 12px; } .rcL .as, .rcSt.as { color: #4fd1c5; } .rcL .change, .rcSt.change { color: var(--amber); } .rcL .undo, .rcSt.undo { color: #ff6b7a; } .rcSt { font-size: 12.5px; }
+.rcB { display: flex; gap: 6px; margin-top: 10px; } .rcS .note { margin: 6px 0 0; }
+.rcSw { flex: none; position: relative; width: 36px; height: 20px; padding: 0; border: 0; border-radius: 10px; background: var(--faint); } .rcSw::after { content: ""; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; border-radius: 7px; background: #fff; }
+.rcSw[aria-checked="true"] { background: #2ec4b6; } .rcSw[aria-checked="true"]::after { left: 19px; }
+.rcF { display: flex; gap: 6px; margin: 0 0 10px; }
+.rcI { padding: 11px 0; border-top: 1px solid var(--line2); } .rcT { font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.rcP { margin-top: 6px; max-height: 3.2em; overflow: hidden; font-size: 12px; line-height: 1.6; color: var(--text2); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; } .rcP.on { max-height: none; }
+.rcV { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; margin-top: 8px; } .rcV video { width: 100%; border-radius: 6px; background: #000; display: block; } .rcV span { font-size: 12px; }
+.rcV em { font-style: normal; font-size: 10.5px; margin-left: 6px; padding: 1px 6px; border-radius: 4px; background: #2ec4b6; color: #fff; } .rcV em.n { background: var(--mute); }
+.rcIn { color: #4fd1c5; } .rcOut { color: #ff6b7a; } .rcAsk { line-height: 1.7; } button.rcSure { border-color: var(--accent); color: #ff6b7a; }
+.rcPre { margin: 10px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-radius: 6px; background: var(--bg); font: 11px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }

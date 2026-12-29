@@ -1060,7 +1060,10 @@ function renderInspector0() {
     <div id="aiFeats">${aiFeatsHtml()}</div>
     <div class="row" style="display:flex;gap:6px"><button class="small primary" data-act="ai_claude">Claude API 설정</button>
     <button class="small primary" data-act="ai_openai">ChatGPT API 설정</button></div>
-    <div class="row" style="display:flex;gap:6px;margin-top:6px"><button class="small" data-act="ai_eval">AI 검사 시험</button></div>`;
+    <div class="row" style="display:flex;gap:6px;margin-top:6px"><button class="small" data-act="ai_eval">AI 검사 시험</button></div>
+    <h4>기록</h4>
+    <div class="note">이음새에서 고르신 것과 성공한 프롬프트를 이 PC에만 모아 둡니다.</div>
+    <button class="small" data-act="records">기록 관리</button>`;
 }
 
 // ── AI API 설정 (중간본 39) — Claude · ChatGPT. 키는 가려진 칸에서 바로 Windows 자격 증명 관리자로 ──
@@ -1526,7 +1529,7 @@ const MENUS = {
   file: [["새 프로젝트", "Ctrl+N", () => newProject()], ["열기…", "Ctrl+O", () => openProject()], null,
     ["저장", "Ctrl+S", () => save(false)], ["다른 이름으로 저장…", "", () => save(true)], null,
     ["영상 불러오기…", "Ctrl+I", () => importMedia()], ["내보내기…", "Ctrl+E", () => exportAsk(), hasClips],
-    ["성공한 프롬프트 내보내기…", "", () => api.goods_export().then(r => { if (!r.ok) toast(r.error, { err: true }); else if (r.path) toast(`성공한 프롬프트 ${r.n}개를 저장했습니다`, { buttons: [{ label: "폴더 열기", fn: () => api.reveal_path(r.path) }] }); })], null,
+    ["기록 관리…", "", () => openRec()], null,
     ["기록 폴더 열기", "", () => api.reveal_log()]],
   edit: [["되돌리기", "Ctrl+Z", () => CMD.undo(), () => S.v && S.v.undo], ["다시 하기", "Ctrl+Y", () => CMD.redo(), () => S.v && S.v.redo], null,
     ["잘라내기", "Ctrl+X", null, LATER], ["복사", "Ctrl+C", null, LATER], ["붙이기", "Ctrl+V", null, LATER], null,
@@ -2278,6 +2281,7 @@ document.addEventListener("click", e => {
     else if (act === "ai_claude") aiDialog("claude");
     else if (act === "ai_openai") aiDialog("openai");
     else if (act === "ai_eval") aiEvalDialog();
+    else if (act === "records") openRec();
     else if (act === "cache") api.change_cache().then(r => { if (r.ok && r.settings) { S.settings = r.settings; renderInspector(); status("캐시 위치를 바꿨습니다. 준비물을 새 위치에 다시 만듭니다"); } });
     else if (act === "logo") { S.settings.logo = (S.settings.logo || "red") === "red" ? "white" : "red"; api.set_setting("logo", S.settings.logo); renderTop(); renderInspector(); }
     else if (act === "unlink") doOp("unlink", { clip_ids: [...partners(S.sel)] });
@@ -4498,7 +4502,7 @@ function pkRender() {
     <div class="pkBox" id="pkBox"><div class="pkWait">후보 영상을 여는 중…</div><b class="pkAbc" id="pkAbc"></b></div>
     <div class="pkBar"><div class="pkLine"><i id="pkCut"></i><u id="pkPos"></u></div><button class="mini" id="pkSlow">느리게 보기</button></div>
     <div class="pkList">${v.items.map(x => `<button data-pk="${x.vi}"><span class="l">${x.id}</span><span class="t"><b>${esc(x.name)}${x.rec ? '<em>추천</em>' : ""}${x.now ? '<em class="n">지금</em>' : ""}</b><i>${esc(x.where)}</i><i>${esc(x.note)}</i></span></button>`).join("")}</div>
-    <div class="note">A·B·C 키로도 바뀝니다. 고르신 것은 다음에 더 잘 고르기 위해 이 PC에만 기록합니다.</div>`;
+    <div class="note">A·B·C 키로도 바뀝니다.${v.noting ? " 고르신 것은 다음에 더 잘 고르기 위해 이 PC에만 기록합니다 (파일 메뉴의 기록 관리에서 보고 끌 수 있습니다)." : ""}</div>`;
   for (const b of document.querySelectorAll("[data-pk]")) b.onclick = () => pkShow(+b.dataset.pk);
   $("pkSlow").onclick = () => { P.slow = !P.slow; pkSync(); };
   pkSync();
@@ -4534,6 +4538,97 @@ async function pkDo(vi) {
   const rest = P.rest, x = P.v.items.find(i => i.vi === vi); closePick(); apply(r); if (S.nfcSel) loadNfc();
   status(r.kept || !x ? "지금 그대로 둡니다" : `${x.name}(으)로 바꿉니다. 처리 화면이 다 되면 한 번에 바뀝니다`);
   if (rest.length) openPick(rest);
+}
+// ── 기록 관리 (중간본 58): 이음새 기록 · 이음새 화면 · 성공한 프롬프트를 한 창에서 보고 · 끄고 · 지우고 · 꺼낸다 ──
+const RC_ST = { as: ["추천 그대로", "as"], change: ["바꿈", "change"], undo: ["되돌림", "undo"] };
+const rcSize = n => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+const rcTime = t => { const m = /^(\d{4})-?(\d\d)-?(\d\d)[- ](\d\d):?(\d\d)/.exec(t || ""); return m ? `${+m[2]}월 ${+m[3]}일 ${m[4]}:${m[5]}` : t || ""; };
+async function openRec() {
+  if (S.modal) return;
+  const r = await api.notes_view(); if (!r.ok) return toast(r.error, { err: true });
+  S.rec = { page: "home", v: r.notes, what: "", rows: [], st: "", n: 40, open: "", vids: [] };
+  S.modal = true; sendLayout(); $("modal").classList.add("recm"); $("modal").hidden = false; rcRender();
+}
+function closeRec() { rcFree(); S.rec = null; S.modal = false; $("modal").hidden = true; $("modal").classList.remove("recm"); $("mBody").innerHTML = ""; sendLayout(); }
+function rcFree() { if (S.rec) { for (const v of S.rec.vids) if (v.url) URL.revokeObjectURL(v.url); S.rec.vids = []; } }
+async function rcGo(page, what, more = {}) {
+  const R = S.rec; rcFree(); let rows = R.rows, text = "";
+  if (page === "list" && !more.keep) { const r = await api.notes_list(what); if (S.rec !== R) return; if (!r.ok) return toast(r.error, { err: true }); rows = r.rows; Object.assign(R, { st: "", n: 40, open: "" }); }
+  if (page === "pack") { const r = await api.notes_text(what); if (S.rec !== R) return; if (!r.ok) return toast(r.error, { err: true }); text = r.text; }
+  Object.assign(R, { page, what, rows, text, full: false }, more); rcRender(); $("mBody").scrollTop = 0;
+}
+const rcHomeHtml = v => {
+  const sw = (k, t) => `<button class="rcSw" role="switch" aria-checked="${v[k].on}" data-rcsw="${k}" aria-label="${t}" title="${v[k].on ? "끄면 앞으로는 기록하지 않습니다. 쌓인 것은 그대로 둡니다" : "켜면 다시 기록합니다"}"></button>`;
+  const bt = (k, n) => `<div class="rcB"><button class="small" data-rcgo="list|${k}" ${n ? "" : "disabled"}>기록 보기</button><button class="small" data-rcgo="pack|${k}" ${n ? "" : "disabled"}>파일로 꺼내기</button><button class="small" data-rcgo="del|${k}" ${n ? "" : "disabled"}>지우기</button></div>`;
+  const s = v.seam, pc = k => s.n ? s[k] / s.n * 100 : 0;
+  return `<h3>기록 관리</h3>
+    <div class="rcS"><div class="rcH"><b>이음새 기록</b>${sw("seam", "이음새 기록")}</div>
+      <div class="rcN">${s.n}곳 <span>${rcSize(s.size)}</span></div>
+      ${s.n ? `<div class="rcBar">${["as", "change", "undo"].map(k => `<i class="${k}" style="width:${pc(k)}%"></i>`).join("")}</div><div class="rcL">${["as", "change", "undo"].map(k => `<span class="${k}">${RC_ST[k][0]} ${s[k]}</span>`).join("")}</div>` : '<div class="note">영상을 내보내거나 이음새 방법을 바꾸면 여기에 쌓입니다.</div>'}
+      ${bt("seam", s.n)}</div>
+    <div class="rcS"><div class="rcH"><b>이음새 화면도 함께 보관</b>${sw("clips", "이음새 화면 보관")}</div>
+      <div class="rcN">${v.clips.n}곳 <span>${rcSize(v.clips.size)}</span></div>
+      <div class="note">고르거나 바꾸거나 되돌리신 자리의 짧은 영상입니다. ${v.clips.max}곳까지 두고 오래된 것부터 지웁니다.</div>
+      <div class="rcB"><button class="small" data-rcgo="del|clips" ${v.clips.n ? "" : "disabled"}>화면만 지우기</button></div></div>
+    <div class="rcS"><div class="rcH"><b>성공한 프롬프트</b>${sw("prompt", "성공한 프롬프트 기록")}</div>
+      <div class="rcN">${v.prompt.n}개 <span>${rcSize(v.prompt.size)}</span></div>${bt("prompt", v.prompt.n)}</div>
+    <div class="note">모두 이 PC에만 있습니다. 밖으로 보내지 않습니다.</div>`;
+};
+function rcListHtml(R) {
+  if (R.what === "prompt") return `<h3>성공한 프롬프트 <span class="dim">${R.rows.length}개</span></h3><div class="rcList">${R.rows.slice(0, R.n).map(x => `<div class="rcI"><div class="rcH"><b>${rcTime(x.t)}</b><span class="dim">${x.kind === "link" ? "두 컷 사이 연결 컷" : "다시 만든 컷"}</span></div>
+      <div class="rcT">${esc(x.model)} · ${x.sec}초 · ${esc(x.res)}</div><div class="rcP${R.open === x.key ? " on" : ""}">${esc(x.text)}</div>
+      <div class="rcB"><button class="small" data-rcopen="${esc(x.key)}">${R.open === x.key ? "접기" : "모두 보기"}</button><button class="small" data-rcdel="${esc(x.key)}">이 기록 지우기</button></div></div>`).join("") || '<div class="note">남은 기록이 없습니다.</div>'}</div>`;
+  const all = R.rows, xs = all.filter(x => !R.st || x.st === R.st);
+  return `<h3>이음새 기록 <span class="dim">${all.length}곳</span></h3>
+    <div class="rcF">${[["", "모두", all.length], ...Object.entries(RC_ST).map(([k, [t]]) => [k, t, all.filter(x => x.st === k).length])].map(([k, t, n]) => `<button class="small" aria-pressed="${R.st === k}" data-rcst="${k}">${t} ${n}</button>`).join("")}</div>
+    <div class="rcList">${xs.slice(0, R.n).map(x => `<div class="rcI"><div class="rcH"><b>${rcTime(x.t)}</b><span class="rcSt ${x.st}">${RC_ST[x.st][0]}</span></div>
+      <div class="rcT dim">${esc(x.names[0])} → ${esc(x.names[1])}</div><div class="rcT">${rcSay(x)}</div>
+      ${R.open === x.key ? `<div class="rcV">${R.vids.map(v => `<div>${v.url ? `<video src="${v.url}" autoplay loop muted playsinline disablepictureinpicture></video>` : '<div class="note">열지 못했습니다</div>'}<span>${esc(v.name)}${v.rec ? '<em>추천</em>' : ""}${v.now ? '<em class="n">쓴 것</em>' : ""}</span></div>`).join("") || '<div class="note">여는 중…</div>'}</div>` : ""}
+      <div class="rcB">${x.clips ? `<button class="small" data-rcclip="${x.key}">${R.open === x.key ? "화면 접기" : "화면 보기"}</button>` : ""}<button class="small" data-rcdel="${x.key}">이 기록 지우기</button></div></div>`).join("") || '<div class="note">여기에 해당하는 이음새가 없습니다.</div>'}</div>
+    ${xs.length > R.n ? `<button class="small" data-rcmore="1">더 보기 (${xs.length - R.n}곳 남음)</button>` : ""}`;
+}
+function rcSay(x) {
+  const feel = x.feel ? ` · ${x.feel === "good" ? "자연스럽다고 하심" : "어색하다고 하심"}` : "";
+  if (x.st === "undo") return `추천: ${esc(x.rec || "없음")} → 연결을 되돌림` + feel;
+  if (x.st === "as") return esc(x.now) + feel;
+  if (x.hand) return `추천: ${esc(x.rec || "없음")} → 자르는 자리를 직접 옮김` + feel;
+  return `추천: ${esc(x.rec || "없음")} → 쓴 것: ${esc(x.now || "직접 고친 값")}${x.same ? " (자르는 자리가 다름)" : ""}` + feel;
+}
+const RC_IN = { seam: ["이음새마다 잰 숫자 · 추천한 방법과 쓴 방법 · 장면 성격(움직임·밝기·말소리 여부) · 컷 연결 판 번호 · 기록 묶음을 구별하는 무작위 번호", "파일 이름 · 폴더 위치 · 화면 · 소리 · 대사 · 날짜"],
+  prompt: ["프롬프트 글 · 직접 적으신 설명과 답 · 모델과 길이 · 첨부의 종류와 이름표 · 넣은 날짜", "영상과 첨부의 파일 이름 · 폴더 위치 · 화면 · 소리"] };
+function rcRender() {
+  const R = S.rec; if (!R) return; const n = R.what && R.v[R.what] ? R.v[R.what].n : 0, unit = R.what === "prompt" ? "개" : "곳";
+  if (R.page === "home") { $("mBody").innerHTML = rcHomeHtml(R.v); outBtns([["닫기", closeRec]]); }
+  else if (R.page === "list") { $("mBody").innerHTML = rcListHtml(R); outBtns([["뒤로", () => rcGo("home", "")]]); }
+  else if (R.page === "pack") {
+    $("mBody").innerHTML = `<h3>파일로 꺼내기 <span class="dim">${R.what === "prompt" ? "성공한 프롬프트" : "이음새 기록"}</span></h3>
+      <div class="rcS"><b class="rcIn">들어가는 것</b><p>${RC_IN[R.what][0]}</p></div><div class="rcS"><b class="rcOut">빠지는 것</b><p>${RC_IN[R.what][1]}</p></div>
+      ${R.what === "prompt" ? '<div class="note">프롬프트에는 작품 내용이 담겨 있습니다. 다른 분께 드리기 전에 내용을 한 번 확인해 주세요.</div>' : ""}
+      <button class="small" id="rcFull">${R.full ? "접기" : "내용 그대로 보기"}</button>${R.full ? `<pre class="rcPre" tabindex="0">${esc(R.text)}</pre>` : ""}`;
+    $("rcFull").onclick = () => { R.full = !R.full; rcRender(); };
+    outBtns([["뒤로", () => rcGo("home", "")], [`${n}${unit} 꺼내기`, async () => { const r = await api.notes_save(R.what); if (S.rec !== R || r.cancel) return; if (!r.ok) return toast(r.error, { err: true }); rcGo("home", ""); toast(`${r.n}${unit}의 기록을 파일로 저장했습니다`, { buttons: [{ label: "폴더 열기", fn: () => api.reveal_path(r.path) }] }); }, "primary"]]);
+  } else {
+    const t = { seam: ["이음새 기록을 모두 지울까요?", `${n}곳의 기록과 함께 보관한 화면이 모두 없어집니다.`], clips: ["이음새 화면만 지울까요?", `${n}곳의 짧은 영상이 없어집니다. 숫자 기록은 그대로 둡니다.`], prompt: ["성공한 프롬프트를 모두 지울까요?", `${n}개의 프롬프트 기록이 없어집니다. 타임라인의 컷은 그대로입니다.`] }[R.what];
+    $("mBody").innerHTML = `<h3>${t[0]}</h3><p class="rcAsk">${t[1]} 되돌릴 수 없습니다.</p>`;
+    outBtns([["그만두기", () => rcGo("home", "")], ["지우기", async () => { const r = await api.notes_delete(R.what); if (S.rec !== R) return; if (!r.ok) return toast(r.error, { err: true }); R.v = r.notes; rcGo("home", ""); }, "primary"]]);
+  }
+  const q = (sel, f) => { for (const b of $("mBody").querySelectorAll(sel)) b.onclick = () => f(b); };
+  q("[data-rcgo]", b => rcGo(...b.dataset.rcgo.split("|")));
+  q("[data-rcsw]", async b => { const k = b.dataset.rcsw, r = await api.notes_set(k, !R.v[k].on); if (S.rec !== R) return; if (!r.ok) return toast(r.error, { err: true }); R.v = r.notes; rcRender(); const x = document.querySelector(`[data-rcsw="${k}"]`); if (x) x.focus(); });
+  q("[data-rcst]", b => { rcFree(); R.open = ""; R.st = b.dataset.rcst; R.n = 40; rcRender(); });
+  q("[data-rcmore]", () => { R.n += 40; rcRender(); });
+  q("[data-rcopen]", b => { R.open = R.open === b.dataset.rcopen ? "" : b.dataset.rcopen; rcRender(); });
+  q("[data-rcclip]", async b => {
+    const k = b.dataset.rcclip; rcFree(); if (R.open === k) { R.open = ""; return rcRender(); }
+    R.open = k; rcRender(); const r = await api.notes_clips(k); if (S.rec !== R || R.open !== k) return;
+    if (!r.ok) { R.open = ""; rcRender(); return toast(r.error, { err: true }); }
+    R.vids = r.clips.map(c => ({ ...c, src: "", url: b64url(c.src) })); rcRender();
+  });
+  q("[data-rcdel]", async b => {                // 한 건은 두 번 눌러 지운다
+    if (!b.dataset.sure) { b.dataset.sure = "1"; b.textContent = "정말 지우기"; b.classList.add("rcSure"); return; }
+    const k = b.dataset.rcdel, r = await api.notes_delete(R.what, k); if (S.rec !== R) return; if (!r.ok) return toast(r.error, { err: true });
+    if (R.open === k) { rcFree(); R.open = ""; } R.v = r.notes; R.rows = R.rows.filter(x => x.key !== k); rcRender();
+  });
 }
 // ── 만들기 전에 확인할 것 (중간본 56) ──
 async function odJoined() {                    // 두 컷이 이미 이어져 있는지는 창이 열린 뒤에 잰다

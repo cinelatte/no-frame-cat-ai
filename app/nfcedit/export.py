@@ -96,6 +96,11 @@ class Export:
             self.api._tasks.push(force=True)
             self.api._log.info("%s 끝 %s (%.1f초)", label, out, time.time() - t0)
             self.api._notify({"type": "exported", "path": out, "text": f"{label}를 마쳤습니다"})
+            if kind == "video":
+                try:
+                    self.api._log.info("이음새 기록 %d곳", self.api._records.note_all(p, self._range(p, opts) if opts.get("range") else None))
+                except Exception:      # noqa: BLE001  기록을 못 해도 내보낸 것은 그대로
+                    self.api._log.exception("이음새 기록 못 함")
             return out
         self.api._q.add("export", run, lane="export", prio=10, key="export", label=label)
 

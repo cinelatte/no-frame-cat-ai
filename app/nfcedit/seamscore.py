@@ -197,6 +197,38 @@ def ghosted(g):
     return bool(g) and g["area"] > (GHOST_LONG if g["n"] >= 8 else GHOST_SHORT)
 
 
+def _block(a, b):
+    f = lambda x: cv2.GaussianBlur(x.astype(np.float32), (0, 0), .8)      # noqa: E731
+    return cv2.blur(np.abs(f(a) - f(b)), (21, 21))[10:-10, 14:-14]
+
+
+def jump(frames, c, z0, z1):
+    """한 군데만 한 장 사이에 튀는 정도 (중간본 58, B 시험에서 찾음). 이음 근처 걸음마다 칸별 변화가 가까운 다른 걸음들보다 얼마나 큰지.
+    화면 전체 평균(spike)은 가만히 있는 장면에서 그림이 살짝 움찔하는 것을 놓친다. 아직 고르는 데는 쓰지 않고 기록만 한다."""
+    n = len(frames)
+    lo, hi = max(1, max(z0, c - 16)), min(n - 1, min(max(z1, c), c + 6) + 1)
+    a, b = max(1, lo - 8), min(n - 1, hi + 8)
+    st = dict(zip(range(a, b + 1), par.run(lambda d: _block(frames[d - 1], frames[d]), range(a, b + 1))))
+    best = 0.0
+    for d in range(max(lo, c - 14), min(hi, c + 6) + 1):
+        near = [st[x] for x in st if 1 <= abs(x - d) <= 7]
+        if len(near) < 4:
+            continue
+        usual = cv2.dilate(np.percentile(np.stack(near), 85, axis=0).astype(np.float32), np.ones((25, 25)))
+        best = max(best, float(((st[d] - usual) / (5 + .55 * usual)).max()))
+    return round(best, 3)
+
+
+def scene(fa, fb):
+    """이음 앞뒤 화면(작은 회색 그림들)의 성격을 숫자로: 움직임·밝기·명암 차이·선명도."""
+    fs = [*fa, *fb]
+    if not fs:
+        return {}
+    mv = [pair_stats(x[i - 1], x[i])["move"] for x in (fa, fb) for i in range(1, len(x), 3)]
+    return {"move": round(float(np.median(mv)), 3) if mv else 0.0, "bright": round(float(np.mean([f.mean() for f in fs])), 1), "contrast": round(float(np.mean([f.std() for f in fs])), 1),
+            "sharp": round(float(np.median([frame_stats(f)["sharp"] for f in fs[::4]])), 2)}
+
+
 def focus_small(g):
     """작은 회색 그림에서 초점이 가장 잘 맞은 곳 (상위 15%, 가장자리 10% 뺌). 너무 작으면 None."""
     x = g.astype(np.float32)
