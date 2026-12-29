@@ -92,11 +92,12 @@ def _sub(progress, lo, hi, label):
 
 
 class Job:
-    def __init__(self, paths, trims=None, cadences=None):
-        """cadences: 영상마다 cadence.analyze 결과 (없으면 여기서 검사). 모든 영상을 24fps 로 되돌려 다룬다."""
+    def __init__(self, paths, trims=None, cadences=None, size=None):
+        """cadences: 영상마다 cadence.analyze 결과 (없으면 여기서 검사). 모든 영상을 24fps 로 되돌려 다룬다.
+        size: 모든 영상을 맞춰 읽을 크기 (없으면 첫 영상 크기)."""
         if not 2 <= len(paths) <= 4:
             raise VideoError("영상은 2개에서 4개까지 이어 붙일 수 있습니다.")
-        first = FrameSource(paths[0])
+        first = FrameSource(paths[0], (*size, None)) if size else FrameSource(paths[0])
         spec = (first.W, first.H, None)
         raw = [first] + [FrameSource(p, spec) for p in paths[1:]]
         cads = list(cadences or []) + [None] * len(paths)

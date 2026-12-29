@@ -173,6 +173,30 @@ def score(frames, z0, z1, base_pad=8):
             "worst": {k: v[1] for k, v in worst.items() if v[1] >= 0}}
 
 
+GHOST_D = 18.0          # 겹쳐지는 두 장의 밝기가 이만큼 넘게 다른 자리는 두 겹으로 비친다
+
+
+def apart(ga, gb, warp=False):
+    """겹쳐지는 두 장(작은 회색 그림)에서 눈에 띄게 다른 자리의 넓이 (%). warp: 모핑처럼 움직임으로 맞춘 뒤 섞는 방법."""
+    a, b = (cv2.GaussianBlur(x.astype(np.float32), (0, 0), 1.2) for x in (ga, gb))
+    b = b - float(b.mean()) + float(a.mean())
+    if warp:
+        f = _flow(np.clip(a, 0, 255).astype(np.uint8), np.clip(b, 0, 255).astype(np.uint8))
+        h, w = a.shape
+        gx, gy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+        b = cv2.remap(b, gx + f[..., 0], gy + f[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    d = np.abs(a - b)[6:-6, 10:-10]
+    return float((d > GHOST_D).mean()) * 100
+
+
+GHOST_LONG, GHOST_SHORT = 4.0, 6.0      # 그 넓이가 이만큼 넘으면 '두 겹' (8장 이상 섞는 방법 / 짧게 섞는 방법)
+
+
+def ghosted(g):
+    """SeamJob.ghost 결과가 눈에 띄는 두 겹인지 (중간본 57). 재 본 예: 장군 컷 겹치기 10.9(두 겹) · 잘된 겹치기 0.3~0.5 · 디졸브 0~3."""
+    return bool(g) and g["area"] > (GHOST_LONG if g["n"] >= 8 else GHOST_SHORT)
+
+
 def focus_small(g):
     """작은 회색 그림에서 초점이 가장 잘 맞은 곳 (상위 15%, 가장자리 10% 뺌). 너무 작으면 None."""
     x = g.astype(np.float32)

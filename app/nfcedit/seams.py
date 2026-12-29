@@ -21,12 +21,13 @@ from nfcore.time import TPS
 from . import aiseam
 from . import prep
 from . import seamwork as sw
-from . import seamfit, seamkind, stillcut
+from . import seamfit, seamkind, seampick, stillcut
 
-SEAM_VER = 10           # 10: 선명도 강도를 컷 직후 여러 장으로 · 9: 틀을 1.5초에 걸쳐 원래대로, 손 작업과 같은 선명도·안개 넘기기 · 8           # 8: 인물 선명도·밝기 맞춤, 카메라 따라가기 겹치기(정지 그대로여도) · 7: 검은 띠 안만 고정 보정 · 가벼운 판단 대비 기준 (6: 바로 붙이기가 통과하면 섞는 방법 건너뜀·검사 범위 (5: 컷 체크리스트·클립 안 장면 전환 빼고 재기) (4: 이어진 시점·고정 보정·자체 검사)
+SEAM_VER = 11           # 11: 두 겹이면 불통과 · 잘 맞는 자리 더 시험 · 큰 쪽 해상도로 · 후보 영상 · 10: 선명도 강도를 컷 직후 여러 장으로 · 9: 틀을 1.5초에 걸쳐 원래대로, 손 작업과 같은 선명도·안개 넘기기 · 8           # 8: 인물 선명도·밝기 맞춤, 카메라 따라가기 겹치기(정지 그대로여도) · 7: 검은 띠 안만 고정 보정 · 가벼운 판단 대비 기준 (6: 바로 붙이기가 통과하면 섞는 방법 건너뜀·검사 범위 (5: 컷 체크리스트·클립 안 장면 전환 빼고 재기) (4: 이어진 시점·고정 보정·자체 검사)
 # 점수가 거의 같으면 화면을 덜 건드리는 방법을 먼저: 디졸브·모핑은 이만큼 더한 것처럼 견준다
 # (사용자 판단: 깔끔하게 이을 수 있으면 모핑·디졸브로 물컹하게 잇지 않는다)
 PRIOR = {"dissolve": 0.3, "morph": 0.4, "overlap": 0.2}
+SPOKEN = 0.5             # 말소리가 잘리는 자리는 이만큼 더한 것처럼
 METHOD_ORDER = {"cut": 0, "hardcut": 1, "plain": 2, "overlap": 3, "dissolve": 4, "morph": 5}
 STILL_VER = 2
 STILL_METHODS = ("hardcut", "plain")   # 끊어 잇는 자리에서만 정지 구간 줄이기를 제안한다
@@ -80,6 +81,9 @@ class SeamDesk:
         self.pre_done, self.pre_bad = set(), set()
         self.labels = {}         # 컷 연결 자리·적용 상태 → 이번에 남긴 느낌 (good/bad)
         self.tag_info = {}       # 클립 쪽 자리 열쇠 → 찾은 정지 (다른 쪽을 줄여 다시 찾는 동안에도 답을 기록하게)
+        self.renews = []         # 소재를 고화질로 바꿔, 고른 방법 그대로 다시 만들 자리 [((left, right), 되돌리기 묶음)]
+        self.ask = {}            # 후보를 보고 골라 달라고 한 자리 (left, right) → 까닭 (고르거나 다른 것으로 바꾸면 빠짐)
+        self.notes = seampick.Notes(api._data)
         self._answers = None     # 알린 것·답한 것 (cache/seam/still_answers.json)
         self.eye = aiseam.SeamEye(self)       # AI 눈 검사와 다시 고치기 (꺼져 있으면 아무 일도 하지 않음)
         self.ok = sw.ready()
@@ -134,11 +138,18 @@ class SeamDesk:
 
     @staticmethod
     def seam_pairs(tl):
-        return {(s.left, s.right) for s in tl.seams if s.kind == "nfc"}
+        """컷 연결 자리 (left, right) → 그 컷 연결."""
+        return {(s.left, s.right): s for s in tl.seams if s.kind == "nfc"}
 
-    def after_history(self, before, p):
+    def after_history(self, before, p, redo=False):
         """되돌리기·다시 하기 뒤: 체크리스트로 작업한 자리의 처리가 이번에 풀렸으면 다시 확인 전, 다시 생겼으면 뺀다."""
         now = self.seam_pairs(p.timeline)
+        for pair, s in before.items():
+            n = now.get(pair)
+            if n is None or (n.p.get("method"), n.p.get("vi"), n.p.get("a_end"), n.p.get("b_start")) != (s.p.get("method"), s.p.get("vi"), s.p.get("a_end"), s.p.get("b_start")):
+                self.ask.pop(pair, None)
+                if not redo and s.p.get("vi") is not None:
+                    self._note("undo", p.timeline, p.media_by_id(), pair, s, s.p.get("vi"))
         for pair in list(self.done_once):
             if pair in before and pair not in now:
                 self.watch.add(pair)
@@ -533,7 +544,17 @@ class SeamDesk:
         else:
             self.api._notify({"type": "error", "text": f"컷 연결을 적용하지 못했습니다: {e}"})
 
-    def _plain(self, pair, ranges, msg, fail=None, tkind=None):
+    def _tell_ask(self):
+        """골라 달라고 한 자리를 알린다 (여러 곳이면 한 번에)."""
+        api = self.api
+        with api._lock:
+            tl = api._ed.project.timeline
+            here = {(a.id, b.id) for a, b in self.boundaries(tl, api._ed.project.media_by_id())}
+        self.ask = {k: v for k, v in self.ask.items() if k in here}
+        if self.ask:
+            api._notify({"type": "seam_ask", "pairs": [list(x) for x in self.ask], "why": list(self.ask.values())})
+
+    def _plain(self, pair, ranges, msg, fail=None, tkind=None, aopts=None):
         """원본대로 그냥 붙이기 (자르지 않고 색도 건드리지 않음)."""
         ar, br = ranges
         p = {"method": "plain", "orig": ar + br, "by": "table"}   # 컷 체크리스트에서 고른 대로 (방법 시험은 하지 않음)
@@ -541,6 +562,8 @@ class SeamDesk:
             p["tkind"] = tkind
         if fail:
             p["fail"] = fail
+        if aopts:
+            p["aopts"] = aopts            # 시험해 둔 결과를 패널에서 바로 찾게
         dec = {"method": "plain", "a_end": ar[1], "b_start": br[0], "pre": 0, "post": 0, "grade": None, "fit": None,
                "p": p, "info": {}}
         self._apply(pair, dec, ranges, msg=msg)
@@ -629,6 +652,10 @@ class SeamDesk:
             return                           # 무거운 분석은 한 번에 하나 (다른 일이 busy를 풀어도 같은 자리를 또 넣지 않게)
         if self.eye.step():
             return
+        while self.renews:
+            pair, mk = self.renews.pop(0)
+            if self._queue_renew(tl, by, pair, mk):
+                return
         for a, b in (self.boundaries(tl, by) if self.auto else []):
             if (a.id, b.id) not in self.go or self.seam_of(tl, a, b):
                 continue          # 컷 체크리스트에서 '이어짐'으로 확인한 자리만 무거운 시험을 한다
@@ -728,15 +755,17 @@ class SeamDesk:
             t1 = time.time()
             data = {"cands": res["cands"], "kind": res["kind"], "n": res["n"], "fxk": self._fxk(a, b),
                     "raw": [sw._clean(c) for c in sj._raw], "keep_still": bool(opts and opts.get("keep_still")),
-                    "full": bool(opts and opts.get("full")), "no_blend": bool(opts and opts.get("no_blend"))}
+                    "full": bool(opts and opts.get("full")), "no_blend": bool(opts and opts.get("no_blend")), "pv": key}
             ctx.progress(0.2, "이어진 시점 찾는 중")
             self._sync(sj, data)
             sj._raw = data["raw"]
+            data["spoken"] = self._spoken(data, pa, ar, pb, br)
             data["variants"] = self._trials(sj, data, ar, br, ctx)
             ao = self.aopts(opts)
             for v in data["variants"]:
                 v["dec"]["p"]["aopts"] = ao
             data["methods"] = self._ranking(data["variants"], res["kind"])
+            data["unsure"], data["show"] = seampick.judge(data["variants"], data["methods"], res["kind"])
             os.makedirs(os.path.dirname(self.res_path(key)), exist_ok=True)
             with open(self.res_path(key) + ".part", "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False)
@@ -828,7 +857,8 @@ class SeamDesk:
                 else:
                     fail = self._fail_text(data)
                     self.api._log.info("  자동 적용 안 함: %s", fail)
-            return {"pair": pair, "key": key, "dec": dec, "auto": auto, "ranges": (ar, br), "fail": fail}
+            return {"pair": pair, "key": key, "dec": dec, "auto": auto, "ranges": (ar, br), "fail": fail,
+                    "unsure": data.get("unsure") if auto and data.get("show") else "", "aopts": self.aopts(opts)}
         self.api._q.add("seam", run, lane="seam", prio=9, key="seam-" + key, label="컷 연결 분석", tag="-".join(pair))
         self.api._push_jobs()
 
@@ -868,8 +898,8 @@ class SeamDesk:
             except Exception as e:      # noqa: BLE001  찾지 못하면 이 후보는 전처럼 (보정 없이)
                 self.api._log.warning("이어진 시점 찾기 실패 후보%d: %s", i, e)
                 continue
-            if loc["clear"] and loc["delta"] != 0 and (best is None or loc["d"] < best[2]):
-                best = (loc["at"], b, loc["d"], i)
+            if loc["clear"] and loc["best"] != a and (best is None or loc["d"] < best[2]):
+                best = (loc["best"], b, loc["d"], i)
         if best is None:
             return
         at, b, _, i = best
@@ -935,11 +965,26 @@ class SeamDesk:
                ((data.get("cands") or [{}] * (v.get("pick", 0) + 1))[v.get("pick", 0)] or {}).get("follow")]
         rest = fol + [v for v in rest if v not in fol]
         data["skipped"] = []
+        more = [v for v in cheap if v.get("more")]
+        cheap = [v for v in cheap if not v.get("more")] + more
         vs = cheap + rest
+        cut_ok = lambda: any(o["key"] == "cut" and (o.get("check") or {}).get("pass") for o in out)      # noqa: E731
+        late = False                    # 위 두 후보가 아니라 더 시험한 후보만 통과: 첫 후보의 섞는 방법도 시험해 견준다 (중간본 57)
         for i, v in enumerate(vs):
+            if i == len(cheap):
+                late = cut_ok() and not any(o["key"] == "cut" and o.get("rank", 0) < 2 and (o.get("check") or {}).get("pass") for o in out)
+            if late and i >= len(cheap) and not data.get("full") and not (v["key"] in ("morph", "dissolve") and v.get("rank") == 0):
+                data["skipped"].append(v["label"])
+                data["skip_why"] = "cut_ok"
+                continue
+            if v.get("more"):
+                if (cut_ok() and not data.get("full")) or v["pick"] in (data.get("spoken") or ()):
+                    continue
+                self._more_fit(sj, data, v["pick"])
             if (i == len(cheap) and rest and not data.get("full")
+                    and not (late and not data.get("no_blend"))
                     and (data.get("no_blend")         # 판단과 달리 '이어짐'으로 고른 자리: 섞는 방법은 사용자가 패널에서 고를 때만
-                         or any(o["key"] == "cut" and (o.get("check") or {}).get("pass") for o in out))):
+                         or cut_ok())):
                 data["skipped"] = [x["label"] for x in rest]
                 data["skip_why"] = "override" if data.get("no_blend") else "cut_ok"
                 break
@@ -964,6 +1009,7 @@ class SeamDesk:
                     dec, full = self._decide(sj, data, v, ar, br, full=True)
                 plain = v["key"] == "plain"
                 fr, z0, z1 = sj.timeline_frames(full, pad=24, method=method, plain=plain)
+                cut_at = round((z0 + len(full["a_pos"])) / sw.FPS, 3)
                 sm = [sc.small(f) for f in fr]
                 sm, z0, z1 = sc.trim_cuts(sm, z0, z1)     # 클립 안의 장면 전환은 빼고 잰다
                 score = sc.score(sm, z0, z1)
@@ -972,6 +1018,13 @@ class SeamDesk:
                 except Exception as e:      # noqa: BLE001  검사를 못 하면 '통과 못 함'으로 (자동 적용하지 않음)
                     self.api._log.warning("자체 검사 실패 %s: %s", v["label"], e)
                     chk = {"ratio": 0.0, "peak": 0.0, "base": 0.0, "pass": False, "err": str(e)[:80]}
+                gh = sj.ghost(full)
+                if sc.ghosted(gh):                        # 얼굴·몸이 두 겹으로 비치면 점수와 상관없이 불통과 (중간본 57)
+                    chk.update({"pass": False, "ghost": gh["area"]})
+                clip = None
+                if v["key"] not in ("plain", "hardcut") and data.get("pv"):
+                    clip = data["pv"] + f"-{len(out)}{self._pv_ext()}"
+                    clip = clip if seampick.make(os.path.join(self.root, "seam", "pv", clip), fr) else None
             except Exception as e:      # noqa: BLE001  한 방법이 안 되면 그 방법만 뺀다
                 if type(e).__name__ == "Cancelled":
                     raise
@@ -980,9 +1033,44 @@ class SeamDesk:
             dec["p"]["vi"] = len(out)
             dec["info"]["score"] = score["total"]
             dec["info"]["check"] = chk
-            out.append(dict(v, dec=dec, score=score, check=chk, sec=round(time.time() - t0, 1)))
+            if v["key"] in ("cut", "morph", "dissolve") and v["pick"] in (data.get("spoken") or ()):
+                v = dict(v, spoken=True)
+            out.append(dict(v, dec=dec, score=score, check=chk, ghost=gh, clip=clip, at=cut_at, sec=round(time.time() - t0, 1)))
         sj.forget()
         return out
+
+    @staticmethod
+    def _spoken(data, pa, ar, pb, br):
+        """자르면 말소리가 잘리는 후보들의 번호 (더 시험할 후보에서 빼고, 점수가 비슷하면 뒤로 보낸다)."""
+        from .media import tools
+        out = []
+        for i, c in enumerate(data["cands"]):
+            if c["kind"] != "cut":
+                continue
+            try:
+                a1, b0 = ar[1] / TPS, br[0] / TPS
+                if stillcut.spoken(tools()[0], pa, a1 - c["cut_a_sec"], a1) or stillcut.spoken(tools()[0], pb, b0, b0 + c["cut_b_sec"]):
+                    out.append(i)
+            except Exception:      # noqa: BLE001  소리를 못 재면 전처럼
+                pass
+        return out
+
+    def _more_fit(self, sj, data, i):
+        """더 시험하는 후보의 고정 보정 (위 두 후보는 _sync 가 해 둔다)."""
+        if str(i) in (data.get("fits") or {}):
+            return
+        c = data["raw"][i]
+        try:
+            b = int(c["b"])
+            data.setdefault("fits", {})[str(i)] = seamfit.eased(seamfit.estimate(sj.get_a(int(c["a"])), sj.B.get(b)),
+                                                               sj.B.real(b) if hasattr(sj.B, "real") else b, sw.FPS)
+        except Exception as e:      # noqa: BLE001  보정 없이 시험
+            self.api._log.warning("후보%d 보정 실패: %s", i, e)
+
+    @staticmethod
+    def _pv_ext():
+        from . import takedesk
+        return takedesk.PLAY_EXT
 
     def _storable(self, sj, m, dec, cand, ar, br):
         g = sj.b_grade(dec)
@@ -990,6 +1078,8 @@ class SeamDesk:
         fit = dec.get("fit")
         p = {"method": m["key"], "pick": m.get("pick"), "opts": dec["opts"], "cand": sw._clean(cand),
              "orig": ar + br, "ramp": dec["ramp"]}
+        if sj.grown:
+            p["wh"] = list(sj.grown)          # 뒤 영상이 더 커서 그 크기로 만든 자리 (예전에 작게 만든 화면을 다시 쓰지 않게)
         if fit:
             p["fit"] = fit
         info = dict(dec["info"])
@@ -1011,7 +1101,7 @@ class SeamDesk:
         order = sorted(range(len(variants)), key=lambda i: (
             0 if hard and variants[i]["key"] == "hardcut" else 1,
             0 if ok(variants[i]) else 1,
-            round((variants[i]["score"]["total"] + PRIOR.get(variants[i]["key"], 0.0)) / 0.15),
+            round((variants[i]["score"]["total"] + PRIOR.get(variants[i]["key"], 0.0) + (SPOKEN if variants[i].get("spoken") else 0.0)) / 0.15),
             variants[i].get("rank", 0), METHOD_ORDER.get(variants[i]["key"], 9), i))
         out = []
         for r, i in enumerate(order):
@@ -1021,7 +1111,8 @@ class SeamDesk:
             if hard and v["key"] == "hardcut":
                 why = "서로 다른 숏이라 끊어 잇고 색감만 맞춥니다 (이어지는 화면이 아니므로 점수보다 앞에 둠)"
             if v.get("check") and not ok(v):
-                why += (f" · 컷 순간 화면이 한 장 사이에 갑자기 바뀜 (평소보다 약 {v['check']['spike']:.1f}배, 검사 통과 못 함)"
+                why += (" · 앞뒤 화면이 두 겹으로 비침 (검사 통과 못 함)" if v["check"].get("ghost") else
+                        f" · 컷 순간 화면이 한 장 사이에 갑자기 바뀜 (평소보다 약 {v['check']['spike']:.1f}배, 검사 통과 못 함)"
                         if v["check"].get("spike", 0) > sc.SPIKE_X else
                         f" · 컷 순간 변화가 평소 움직임보다 큼 (약 {v['check']['ratio']:.1f}배, 검사 통과 못 함)")
             out.append({"vi": i, "key": v["key"], "pick": v.get("pick"), "opts": v["opts"], "label": v["label"],
@@ -1045,20 +1136,25 @@ class SeamDesk:
             self.go.pop(pair, None)
         if r.get("auto"):
             self.seen.add(pair)
+        if job.kind == "seam" and r.get("unsure"):
+            self.ask[pair] = r["unsure"]
         if job.kind == "seamprep":
             self.busy = None
             self.note.pop(pair, None)
             self._apply(pair, r["dec"], r["ranges"], auto=r.get("auto"), msg=r.get("msg"))
         elif r.get("dec") is not None:
-            self._prepare(pair, r["dec"], r["ranges"], auto=r.get("auto"))   # busy는 그대로 이어 받음
+            self._prepare(pair, r["dec"], r["ranges"], auto=r.get("auto"), msg=r.get("msg"))   # busy는 그대로 이어 받음
         else:
             self.busy = None
             self.note.pop(pair, None)
             if r.get("fail"):
                 self.fail_note[pair] = r["fail"]
-                self._plain(pair, r["ranges"], "", fail=r["fail"])         # 원본대로 (컷 체크리스트에 다시 나오지 않게)
-                self.api._notify({"type": "seam_fail", "left": pair[0], "right": pair[1],
-                                  "text": "깔끔하게 이어지는 방법을 찾지 못해 원본대로 그냥 붙여 두었습니다. " + r["fail"]})
+                self._plain(pair, r["ranges"], "", fail=r["fail"], aopts=r.get("aopts"))         # 원본대로 (컷 체크리스트에 다시 나오지 않게)
+                if pair not in self.ask:                    # 거의 된 후보도 없으면: 억지로 섞지 않고 다시 만들기를 권한다
+                    self.api._notify({"type": "seam_fail", "left": pair[0], "right": pair[1], "remake": True,
+                                      "text": "이 자리는 새로 만드는 편이 낫습니다. 깔끔하게 이어지는 자리가 없어 원본대로 그냥 붙여 두었습니다. " + r["fail"]})
+            if pair in self.ask:
+                self._tell_ask()
         self.api._notify({"type": "seams"})
 
     def on_error(self, job):
@@ -1229,6 +1325,8 @@ class SeamDesk:
                       " (자동)" if auto else "", dec["a_end"], dec["b_start"], dec["pre"] // sw.FRAME, dec["post"] // sw.FRAME)
         if msg != "":
             self._toast(msg or self.summary(dec, ar, br, auto))
+        if auto and pair in self.ask:
+            self._tell_ask()
         acts = self.after.pop(pair, None)
         if not [x for x in (acts or ()) if x[1] != "keep"] and pair not in self.go and pair not in self.sharp_wait:
             self.flow.pop(pair, None)          # 이 자리의 컷 체크리스트 작업이 끝남 (뒤에 사용자가 하는 것은 따로 되돌리기)
@@ -1297,6 +1395,8 @@ class SeamDesk:
                 m = s.p.get("method", "")
                 d.update(state="done" if live else "stale", method=m, label=sw.METHOD_NAMES.get(m, m),
                          pre=max(0, a.end - z0) if s.pre else 0, post=max(0, z1 - a.end) if s.post else 0)
+                if pair in self.ask:
+                    d["ask"] = True
                 st = self.still_info(tl, by, a, b, s)
                 if st:
                     d["still"] = {k: round(v["still"] / 24, 1) for k, v in st.items() if v and not v.get("kept")}
@@ -1353,6 +1453,9 @@ class SeamDesk:
             out["analyzing"] = True
             return out
         out["methods"] = res["methods"]
+        out["unsure"] = res.get("unsure") or ""
+        out["show"] = sum(1 for i in res.get("show") or [] if os.path.exists(self._clip_path(res["variants"][i])))
+        out["ask"] = (left, right) in self.ask
         out["kind"] = res["kind"]
         out["skipped"] = res.get("skipped") or []
         out["skip_why"] = res.get("skip_why") or ("cut_ok" if out["skipped"] else "")
@@ -1394,10 +1497,12 @@ class SeamDesk:
         with open(os.path.join(d, "seam.jsonl"), "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
         self.labels[key] = answer
+        if s.p.get("vi") is not None:
+            self._note(answer, tl, by, (left, right), s, s.p.get("vi"))
         api._log.info("컷 연결 느낌 기록 %s: %s (%s)", (left, right), answer, row["method"])
         return {"label": answer}
 
-    def choose(self, left, right, method, pick=None, opts=None, vi=None):
+    def choose(self, left, right, method, pick=None, opts=None, vi=None, note=True):
         """다른 방법·후보·옵션으로 바꾼다. 미리 시험해 둔 방법(vi)은 바로, 옵션을 바꾼 것은 계산한 뒤 적용."""
         self.flow.pop((left, right), None)
         api = self.api
@@ -1413,6 +1518,10 @@ class SeamDesk:
                 raise ValueError("다른 컷 연결을 계산하는 중입니다. 잠시 뒤 다시 눌러 주세요")
             v = res["variants"][vi]
             self.api._log.info("컷 연결 방법 바꿈 %s → %s", (left, right), v["label"])
+            if note:
+                s0 = self.seam_of(tl, a, b)
+                self._note("change", tl, by, (left, right), s0, vi, before=s0.p.get("vi") if s0 else None)
+            self.ask.pop((left, right), None)
             self._prepare((left, right), v["dec"], (ar, br))
             return {"pending": (left, right) in self.note}
         if self.busy:
@@ -1448,6 +1557,59 @@ class SeamDesk:
         api._push_jobs()
         return {"pending": True}
 
+    def renew(self, pairs, merge):
+        """소재가 같은 영상의 고화질로 바뀐 자리들: 자른 자리와 방법은 그대로 두고 맞춤(색·틀·선명도)과 화면만 새 소재로 다시 (중간본 57). → 다시 만들 곳 수"""
+        tl = self.api._ed.timeline
+        got = {(s.left, s.right): s for s in tl.seams if s.kind == "nfc"}
+        todo = [p for p in pairs if p in got and (got[p].p.get("method") not in (None, "plain") or got[p].p.get("cand"))]
+        self.renews += [(p, merge) for p in todo]
+        return len(todo)
+
+    def _queue_renew(self, tl, by, pair, mk):
+        try:
+            (_, a), (_, b) = tl.find(pair[0]), tl.find(pair[1])
+        except KeyError:
+            return False
+        s = self.seam_of(tl, a, b)
+        if not s:
+            return False
+        ma, mb = by[a.media], by[b.media]
+        o = s.p.get("orig") or _rng(a) + _rng(b)
+        ar, br = [o[0], min(o[1], max(ma.dur, s.p.get("a_end") or 0))], [o[2], min(o[3], mb.dur)]
+        old = next((x for x in b.fx if x.id == ops.SEAM_MATCH and x.on), None)
+        self.flow[pair] = mk
+        if not s.p.get("cand"):                       # 끊어 잇는 자리: 색·선명도만 다시
+            self.busy = "simple-" + "-".join(pair)
+            self.busy_pair = pair
+            self._queue_simple(pair, (_rng(a), _rng(b)), color=s.p.get("method") == "hardcut", sharp=bool(old and (old.p.get("sharp") or 0) > 0), tkind=s.p.get("tkind") or "shot")
+            return True
+        if old and (old.p.get("sharp") or 0) > 0:
+            self.sharp_req[pair] = True
+            self.sharp_wait.add(pair)
+        m, cand = {"key": s.p["method"], "pick": 0, "opts": {k: v for k, v in (s.p.get("opts") or {}).items()}}, dict(s.p["cand"])
+        key = "renew-" + "-".join(pair)
+        self.busy, self.busy_pair = key, pair
+        self.note[pair] = "새 화질로 다시 맞추는 중"
+
+        def run(ctx):
+            sj = sw.SeamJob(ma.path, ar, mb.path, br, a_fx=self._a_fx(a, ctx), b_fx=self._b_fx(b))
+            try:
+                sj._raw = [cand]
+                data = {"raw": [cand], "cands": [cand], "fits": {}}
+                if s.p.get("fit") and m["key"] in ("morph", "dissolve", "cut"):
+                    self._more_fit(sj, data, 0)
+                dec = self._decide(sj, data, m, ar, br)
+            finally:
+                sj.close()
+            for k in ("pick", "aopts", "tkind"):
+                if s.p.get(k) is not None:
+                    dec["p"][k] = s.p[k]
+            dec["p"].pop("vi", None)
+            return {"pair": pair, "dec": dec, "auto": False, "ranges": (ar, br), "msg": "고화질로 바꾼 자리의 이음새를 같은 방법으로 다시 맞췄습니다"}
+        self.api._q.add("seamapply", run, lane="seam", prio=10, key="apply-" + key, label="이음새를 새 화질로", tag="-".join(pair))
+        self.api._push_jobs()
+        return True
+
     def reanalyze(self, left, right):
         """가장자리를 손으로 옮겨 풀린 컷 연결: 지금 자리를 새 기준으로 다시 분석하고 가장 나은 방법을 적용."""
         self.flow.pop((left, right), None)
@@ -1469,6 +1631,91 @@ class SeamDesk:
             (_, a), (_, b) = tl.find(left), tl.find(right)
         self._queue_analyze(tl, by, a, b, ar, br, key, auto=True, opts=ro)
         return {"pending": True}
+
+    # ── 애매한 자리: 후보를 영상으로 보고 고르기 · 기록 (중간본 57) ──
+    def _found(self, tl, by, pair, s=None):
+        """그 자리의 시험 결과 → (a, b, ar, br, 결과 또는 None)."""
+        (_, a), (_, b) = tl.find(pair[0]), tl.find(pair[1])
+        s = s or self.seam_of(tl, a, b)
+        ar, br = self.orig(tl, a, b) if not (s and s.p.get("orig")) else (list(s.p["orig"][:2]), list(s.p["orig"][2:]))
+        return a, b, ar, br, self.load_res(self.rkey(by, a, ar, b, br, s))
+
+    def _clip_path(self, v):
+        return os.path.join(self.root, "seam", "pv", v["clip"]) if v.get("clip") else ""
+
+    def _note(self, what, tl, by, pair, s, vi, **more):
+        """고른 것·되돌린 것을 남긴다. 기록을 못 해도 편집은 그대로."""
+        try:
+            a, b, ar, br, res = self._found(tl, by, pair, s)
+            if not res or not res.get("variants"):
+                return
+            ma, mb = by[a.media], by[b.media]
+            rec = (res.get("show") or [None])[0]
+            rec = rec if rec is not None else (res["methods"][0]["vi"] if res.get("methods") else None)
+            clips = {i: self._clip_path(v) for i, v in enumerate(res["variants"]) if v.get("clip")}
+            job = threading.Thread(target=self._note_run, daemon=True, args=((what, SEAM_VER, [ma.sig, mb.sig], [os.path.basename(ma.path), os.path.basename(mb.path)],
+                                                                              ar + br, res, vi), dict(more, rec=rec, clips=clips, unsure=res.get("unsure") or "")))
+            job.start()
+            self._note_job = job
+        except Exception:      # noqa: BLE001
+            self.api._log.exception("컷 연결 기록 못 함 %s", pair)
+
+    def _note_run(self, args, kw):
+        try:
+            self.notes.add(*args, **kw)
+        except Exception:      # noqa: BLE001
+            self.api._log.exception("컷 연결 기록 못 함")
+
+    def picks(self, left, right):
+        """후보를 보고 고르는 창에 보일 것."""
+        api = self.api
+        with api._lock:
+            tl, by = api._ed.project.timeline, api._ed.project.media_by_id()
+            pair = (left, right)
+            a, b, ar, br, res = self._found(tl, by, pair)
+            s = self.seam_of(tl, a, b)
+            show = [i for i in (res or {}).get("show") or [] if os.path.exists(self._clip_path(res["variants"][i]))]
+            if not show:
+                raise ValueError("이 자리는 보여 줄 후보 영상이 없습니다. 컷 연결 패널에서 '다른 방법도 시험해 보기'를 누르면 만듭니다")
+            cur = s.p.get("vi") if s and resolve.nfc_live(s, a, b) else None
+            why = res.get("unsure") or ""
+            if cur is not None and cur not in show and 0 <= cur < len(res["variants"]) and os.path.exists(self._clip_path(res["variants"][cur])):
+                show = [*show[:seampick.MAX - 1], cur]
+            items = []
+            for n, i in enumerate(show):
+                v = res["variants"][i]
+                items.append({"id": "ABC"[n], "vi": i, "name": seampick.EASY.get(v["key"], v["label"]), "note": seampick.note(v), "where": seampick.where(v, ar, br),
+                              "rec": n == 0 and why != "almost", "now": i == cur, "at": v.get("at") or 1.0})
+            return {"left": left, "right": right, "names": [os.path.basename(by[a.media].path), os.path.basename(by[b.media].path)],
+                    "why": why, "say": seampick.SAY[why], "items": items, "applied": cur}
+
+    def pick_clip(self, left, right, vi):
+        api = self.api
+        with api._lock:
+            res = self._found(api._ed.project.timeline, api._ed.project.media_by_id(), (left, right))[4]
+            path = self._clip_path(res["variants"][vi]) if res and 0 <= vi < len(res.get("variants") or []) else ""
+        if not path or not os.path.exists(path):
+            raise ValueError("후보 영상을 찾지 못했습니다")
+        return {"src": seampick.load(path)}
+
+    def pick(self, left, right, vi=None):
+        """후보를 보고 고름. vi None: 보고 지금 그대로 두기."""
+        api = self.api
+        pair = (left, right)
+        got = self.picks(left, right)
+        with api._lock:
+            tl, by = api._ed.project.timeline, api._ed.project.media_by_id()
+            (_, a), (_, b) = tl.find(left), tl.find(right)
+            s = self.seam_of(tl, a, b)
+        shown, cur = [x["vi"] for x in got["items"]], got["applied"]
+        if vi is not None and vi not in shown:
+            raise ValueError("보여 드린 후보가 아닙니다")
+        r = {}
+        if vi is not None and vi != cur:
+            r = self.choose(left, right, "", vi=vi, note=False)
+        self.ask.pop(pair, None)
+        self._note("pick" if vi is not None else "keep", tl, by, pair, s, vi if vi is not None else cur, shown=shown, before=cur)
+        return dict(r, kept=vi is None or vi == cur)
 
     # ── 정지 구간 줄이기 (끊어 잇는 자리) ───────────────────
     def still_ok(self, s, a, b):

@@ -19,6 +19,7 @@ MAX_ZOOM = 1.05          # 가장자리 빈 곳을 가리는 확대 한도
 EDGE_OK = 0.004          # 이만큼(화면 대비)까지의 가장자리 빈 곳은 확대 없이 가장자리 픽셀로 채움
 BAR = 24                 # 검은 띠(레터박스·필러박스): 이 밝기 아래인 줄이 두 화면 모두에서
 BAR_MIN = 0.02           # 한쪽 띠가 화면의 이 비율 이상이고 위아래(양옆) 모두 있을 때만
+SAME = 1.15              # 남는 차이가 가장 작은 곳의 이 배 안이면 '같은 만큼 맞음'
 REPEAT_MIN = 3           # 이 장수 이상 되감기거나 건너뛰면 '반복/건너뜀'
 
 
@@ -230,11 +231,16 @@ def locate(get_a, a, last_a, fb, back=36, fwd=12, step=4):
     for i in range(max(lo, k - step + 1), min(hi, k + step - 1) + 1):
         cost(i)
     at = min(memo, key=memo.get)
+    here, best = memo[a], at
+    if (best == lo and lo > 0) or (best == hi and hi < last_a):
+        best = a                            # 찾은 범위의 끝에서 나온 것은 믿지 않는다
+    if here <= SAME * memo[at] + 0.15:      # 자를 자리도 거의 똑같이 맞으면 되감김·건너뜀이 아니다 (거의 멈춘 장면에서 잡음으로 갈리지 않게, 중간본 57)
+        at = a
     ds = np.array([memo[i] for i in coarse])
     med = float(np.median(ds))
     edge = (at == lo and lo > 0) or (at == hi and hi < last_a)
-    clear = bool(memo[at] < 0.75 * med and not edge)
-    return {"at": int(at), "delta": int(a - at), "clear": clear, "d": round(memo[at], 2), "med": round(med, 2)}
+    clear = bool(memo[at] < 0.75 * med and not edge)            # best: 차이가 작아도 가장 잘 맞는 곳 (후보로 더 시험해 본다)
+    return {"at": int(at), "delta": int(a - at), "clear": clear, "d": round(memo[at], 2), "med": round(med, 2), "here": round(here, 2), "best": int(best)}
 
 
 def describe(fit):

@@ -44,6 +44,7 @@ def fill(o):
 
 # 1) 두 컷 사이, 전체 길이 유지
 o = must(api.order_open("link", ids[:2]))["order"]
+must(api.order_set({"room": "keep"}))              # 56부터: 잘리는 자리에 소리가 있으면 '사이에 끼우기'가 먼저 골라져 있다
 r = fill(o); d = r["folder"]
 open(os.path.join(d, "내 메모.txt"), "w").close()
 n = must(api.order_new(NEW))["order"]["new"]

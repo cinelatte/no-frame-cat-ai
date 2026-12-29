@@ -119,7 +119,7 @@ def say_off(m):
     s, (dx, dy) = (m["s"] - 1) * 100, (m["dx"] * 100, m["dy"] * 100)
     out = [f"{abs(s):.1f}% {'크게' if s > 0 else '작게'}"] if abs(s) >= .3 else []
     if np.hypot(dx, dy) >= .3:
-        out.append(f"{'오른쪽' if dx > 0 else '왼쪽'}{' 아래' if dy > .3 else ' 위' if dy < -.3 else ''}로 {np.hypot(dx, dy):.1f}%" if abs(dx) >= .3 else f"{'아래' if dy > 0 else '위'}로 {abs(dy):.1f}%")
+        out.append(f"{'오른쪽' if dx > 0 else '왼쪽'}{' 아래로' if dy > .3 else ' 위로' if dy < -.3 else '으로'} {np.hypot(dx, dy):.1f}%" if abs(dx) >= .3 else f"{'아래' if dy > 0 else '위'}로 {abs(dy):.1f}%")
     return ", ".join(out) or "거의 같음"
 
 
@@ -140,6 +140,22 @@ def fit(a, bs):
                 best = (off_by(q), i)
         if best[1] and best[0] <= 1:
             out["cut"] = best[1]
+    return out
+
+
+def fit_end(ends, b):
+    """새 영상의 끝 화면들 ends(마지막 장부터 거꾸로)와 뒤 컷의 첫 화면 b → 마지막 화면이 맞는지, 어긋나면 끝을 몇 장 자르면 맞는지 (중간본 57)."""
+    out = fit(ends[0], [b])
+    if out["st"] in ("jump", "fix") and out["off"] is not None:
+        got = []
+        for i in range(1, len(ends)):
+            q = match(ends[i], b)
+            if q:
+                got.append((off_by(q), i))
+        top = min(got, default=(9, 0))
+        if top[0] <= min(1, .7 * out["off"]):
+            out["cut"] = min(i for v, i in got if v <= top[0] + .1)              # 거의 같게 맞으면 덜 자르는 쪽
+            out["cut_off"] = round(top[0], 2)
     return out
 
 
@@ -210,6 +226,39 @@ class OrderDesk:
                 return p, n
         return None, None
 
+    def _bare(self, tl, cid):
+        """이 클립 양쪽의 컷 연결 처리를 걷어 낸 타임라인 (앞뒤 컷에서 잘린 것이 되돌아온다, 중간본 57)."""
+        for s in [x for x in tl.seams if x.kind == "nfc" and cid in (x.left, x.right) and x.p.get("orig")]:
+            try:
+                tl = ops.clear_nfc_seam(tl, s.left, s.right, s.p["orig"][1], s.p["orig"][2], media_dur=self.api._ed.media_dur())
+            except (ops.EditError, KeyError) as e:
+                self.api._log.warning("컷 연결을 걷어 내지 못함 %s: %s", s.id, e)
+        return tl
+
+    def _twin(self, old, path, dur, size, take=None):
+        """새 영상이 지금 넣어 둔 초안을 그대로 고화질로 만든 것인지 (화면이 처음부터 끝까지 같음)."""
+        if abs(old.dur / TPS - dur) > 2.5 / FPS or os.path.abspath(path) == old.path:
+            return False
+        try:
+            r = self.api._takes.row(take) if take else {}
+            if r.get("from") and os.path.abspath(self.api._takes.row(r["from"])["path"]) == old.path:
+                return True
+        except (KeyError, ValueError, TypeError):
+            pass
+        k = (old.sig, path, os.path.getmtime(path))
+        if k not in _same:
+            try:
+                got = True
+                for t in (.15, .5, .85):
+                    a, b = still(old.path, tuple(old.size), old.dur / TPS * t, FIT_W), still(path, tuple(size), old.dur / TPS * t, FIT_W)
+                    b = cv2.resize(b, a.shape[1::-1], interpolation=cv2.INTER_AREA) if a.shape != b.shape else b
+                    q = match(a, b)
+                    got &= bool(q and off_by(q) <= .6 and seamfit._diff(seamfit._small(a)[0], seamfit._small(b)[0]) < 5)
+                _same[k] = got
+            except (ValueError, cv2.error):
+                _same[k] = False
+        return _same[k]
+
     def _side(self, c, by):
         m = by[c.media]
         return {"id": c.id, "path": m.path, "size": tuple(m.size), "sig": m.sig, "name": os.path.splitext(os.path.basename(m.path))[0], "a": c.src_in / TPS, "b": (c.src_in + c.dur) / TPS,
@@ -233,6 +282,7 @@ class OrderDesk:
             got = self._mid(tl, by, ids[0])
             if got:
                 kind, ids, mid = "link", got[:2], got[2]
+                tl = self._bare(tl, mid)                            # 앞뒤 컷은 컷 연결이 잘라 내기 전 자리로 (다시 만들 때 견줄 화면이 처음과 같게)
         for i in ids:
             hit = tl.find(i)
             c = hit[1] if hit else None
@@ -649,7 +699,8 @@ class OrderDesk:
             if self.o is not o:
                 raise ValueError("창이 닫혔습니다")
             j, e = (n[k]["st"] if n[k] else "" for k in ("join", "end"))
-            lv, say = ("bad", "앞 컷과 튐") if j in ("jump", "unknown") and not (n["join"] or {}).get("cut") else ("warn", "앞을 자르면 맞음") if j == "jump" else ("bad", "뒤 컷과 튐") if e in ("jump", "unknown") else \
+            lv, say = ("bad", "앞 컷과 튐") if j in ("jump", "unknown") and not (n["join"] or {}).get("cut") else ("bad", "뒤 컷과 튐") if e in ("jump", "unknown") and not (n["end"] or {}).get("cut") else \
+                ("ok", f"{'앞뒤를' if j == 'jump' and (n['end'] or {}).get('cut') else '앞을' if j == 'jump' else '끝을'} 자르면 맞음") if j == "jump" or (n["end"] or {}).get("cut") else \
                 ("warn", "맞출 수 있음") if "fix" in (j, e) else ("ok", "맞음") if j or e else ("ok", "이어짐 없음")
             if any("길이가 모자랍니다" in x["t"] for x in n["rows"]):
                 lv, say = "bad", "길이 모자람"
@@ -684,7 +735,7 @@ class OrderDesk:
             sides[0] = (p["path"], max(p["a"], p["b"] - ca - SHOW), p["b"] - ca, p["sound"])
         m = media.probe(t["path"], self.api._ed.timeline.fps)
         cut = ((n["join"] or {}).get("cut") or 0) / FPS
-        end = n["dur"] if not o["now"] or regen.cont(o, "after") else min(n["dur"], cut + o["need"])
+        end = n["dur"] - ((n["end"] or {}).get("cut") or 0) / FPS if not o["now"] or regen.cont(o, "after") else min(n["dur"], cut + o["need"])
         sides[1] = (t["path"], cut, end, bool(m.audio))
         if o["next"]:
             q = o["next"]
@@ -1094,12 +1145,23 @@ class OrderDesk:
             b = still(s["path"], s["size"], t, FIT_W)
             a = last_of(path, m.size, FIT_W)
             a = cv2.resize(a, b.shape[1::-1], interpolation=cv2.INTER_AREA) if a.shape != b.shape else a
-            j = out["end"] = fit(a, [b])
-            j["img"] = [_jpg(a, 480), _jpg(b, 480)]
+            back = [a]
+            if dur > FIT_SEARCH + 1:
+                fs = list(frames(path, dur - FIT_SEARCH, FIT_SEARCH, size=m.size))
+                back += [cv2.resize(x, b.shape[1::-1], interpolation=cv2.INTER_AREA) if x.shape != b.shape else x for x in fs[:-1][::-1]]
+            j = out["end"] = fit_end(back, b)
+            j["img"] = [_jpg(a, 480), _jpg(b, 480)] + ([_jpg(back[j["cut"]], 480)] if j["cut"] else [])
             rows.append({"same": ("ok", "마지막 화면이 뒤 컷의 첫 화면과 맞습니다"), "fix": ("warn", f"마지막 화면에서 뒤 컷으로 넘어갈 때 {j['say']} 어긋납니다. 컷 연결의 '크기·위치 고정'으로 맞출 수 있는 정도입니다"),
-                         "jump": ("bad", f"마지막 화면에서 뒤 컷으로 넘어갈 때 튑니다 ({j['say']})"), "unknown": ("bad", "마지막 화면이 뒤 컷의 첫 화면과 너무 다릅니다")}[j["st"]])
+                         "jump": ("bad", f"마지막 화면에서 뒤 컷으로 넘어갈 때 튑니다 ({j['say']})"), "unknown": ("bad", "마지막 화면이 뒤 컷의 첫 화면과 너무 다릅니다")}[j["st"]] if not j["cut"] else
+                        ("warn", f"마지막 화면은 뒤 컷과 {j['say']} 어긋나 있습니다"))
+            if j["cut"]:
+                rows.append(("fix", f"끝의 {j['cut'] / FPS:.1f}초({j['cut']}장)를 자르면 맞습니다. '완료'를 누르면 이만큼 자르고 넣습니다"))
+                if m.audio and talk(path, dur - j["cut"] / FPS, dur):
+                    rows.append(("warn", "잘리는 끝부분에 말소리 같은 큰 소리가 있습니다. 이어 보고 확인해 주세요"))
+            elif j["st"] == "jump":
+                rows.append(("bad", f"끝 {FIT_SEARCH}초 안에서 맞는 자리를 찾지 못했습니다. 다시 만드는 편이 낫습니다"))
         if o["need"]:
-            left = dur - ((out["join"] or {}).get("cut") or 0) / FPS
+            left = dur - sum((out[k] or {}).get("cut") or 0 for k in ("join", "end")) / FPS
             rows.append(("ok", f"길이 {dur:.1f}초 — 필요한 {o['need']:.1f}초를 채웁니다") if left >= o["need"] - regen.SLACK else ("bad", f"길이가 모자랍니다: 쓸 수 있는 {left:.1f}초, 필요한 {o['need']:.1f}초"))
         out["rows"] = [{"lv": a, "t": b} for a, b in rows]
         self.api._log.info("새 영상 확인: %s", {k: (out[k] or {}).get("st") for k in ("join", "end")})
@@ -1118,6 +1180,11 @@ class OrderDesk:
         ca, cb = (snap(x) for x in self._cuts(o))
         old = o["mid"] or (o["now"]["id"] if o["now"] else None)
         try:
+            if o["mid"]:
+                c0 = tl.find(old)[1]
+                if self._twin(by[c0.media], n["path"], n["dur"], n["size"], n.get("take")):
+                    return {"start": c0.start, "room": c0.dur, "dur": c0.dur, "src": c0.src_in, "ca": 0, "cb": 0, "old": old, "p": o["prev"]["id"], "q": o["next"]["id"], "twin": True, "tl": tl}
+                tl = self._bare(tl, old)
             p, q = (tl.find(o[k]["id"])[1] if o[k] else None for k in ("prev", "next"))
             c = tl.find(old)[1] if old else None
         except KeyError:
@@ -1127,13 +1194,13 @@ class OrderDesk:
                 raise ValueError("그사이 타임라인의 컷이 바뀌었습니다. 창을 닫고 다시 열어 주세요")
         start, room = (c.start, c.dur) if c else (p.end - ca, ca + cb)
         src = ((n["join"] or {}).get("cut") or 0) * f
-        have = snap(n["dur"]) - src
+        have = snap(n["dur"]) - src - ((n["end"] or {}).get("cut") or 0) * f
         dur = have
         if room and (have - room <= 2 * f and have > room or (o["now"] and not regen.cont(o, "after") and have > room)):
             dur = room                                              # 한두 장 남는 것, 뒤 컷과 이어지지 않는 컷의 남는 끝은 쓰지 않는다
         if dur < f:
             raise ValueError("새 영상이 너무 짧습니다")
-        return {"start": start, "room": room, "dur": dur, "src": src, "ca": ca, "cb": cb, "old": old, "p": p and p.id, "q": q and q.id}
+        return {"start": start, "room": room, "dur": dur, "src": src, "ca": ca, "cb": cb, "old": old, "p": p and p.id, "q": q and q.id, "tl": tl}
 
     def _plan_text(self):
         """'완료'를 누르면 무엇이 바뀌는지 한두 줄."""
@@ -1141,7 +1208,12 @@ class OrderDesk:
             g = self._plan()
         except ValueError as e:
             return str(e)
-        out = []
+        out, n = [], self._need()["new"]
+        if g.get("twin"):
+            return "지금 넣어 둔 초안과 같은 영상이라 화질만 바꿉니다. 자른 자리와 고르신 이음새 방법은 그대로 두고, 이음새 화면은 새 화질로 다시 만듭니다." + (" 모아 둔 폴더는 휴지통으로 보냅니다." if self._mess() else "")
+        ends = [f"{t} {(n[k] or {}).get('cut') / FPS:.1f}초" for k, t in (("join", "앞"), ("end", "끝")) if (n[k] or {}).get("cut")]
+        if ends:
+            out.append(f"새 영상의 {'와 '.join(ends)}를 자르고 넣습니다.")
         if g["old"]:
             out.append("지금 컷과 갈아 끼웁니다. 원래 영상은 미디어 목록에 남습니다.")
         elif g["ca"] or g["cb"]:
@@ -1201,11 +1273,13 @@ class OrderDesk:
         f = ed.timeline.frame
         g["dur"] = min(g["dur"], (m.dur - g["src"]) // f * f)       # 프레임을 정리한 뒤의 길이를 넘지 않게
         with api._lock:
-            proj, tl = ed.project, ed.timeline
+            proj, tl = ed.project, g["tl"]                          # 갈아 끼울 때는 컷 연결이 자른 앞뒤를 되돌린 타임라인
             old_ids = {c.id for _t, c in tl.clips()}
             dur0 = ed.media_dur() | {m.id: m.dur}
             tid = tl.find(g["old"] or g["p"])[0].id
             link, kept, stop = new_id("l") if m.audio else None, False, g["start"] + g["dur"]
+            if g.get("twin"):
+                return self._swap(g, m, fresh, n)
             if g["old"]:
                 c = tl.find(g["old"])[1]
                 snd = [(t.id, x) for t, x in tl.clips() if t.kind == "audio" and x.link and x.link == c.link and x.media == c.media]
@@ -1255,6 +1329,40 @@ class OrderDesk:
             say.append("폴더를 휴지통으로 보내지 못했습니다. 폴더는 그대로 있습니다" if not t["ok"] else "NFC가 만든 첨부 파일은 휴지통으로 보냈고, 직접 넣으신 파일은 폴더에 남겨 두었습니다" if t["left"] else "모아 둔 폴더는 휴지통으로 보냈습니다")
         self.o = None
         return {"say": say, "clip": cid, "fresh": m if fresh else None, "at": g["start"]}
+
+    def _swap(self, g, m, fresh, n):
+        """초안을 같은 영상의 고화질로: 자리·길이·이음새는 그대로 두고 소재만 바꾼 뒤, 이음새 화면을 새 화질로 다시 만든다."""
+        o, api = self.o, self.api
+        ed = api._ed
+        proj, tl = ed.project, ed.timeline
+        c = tl.find(g["old"])[1]
+        f = tl.frame
+        was = c.media
+
+        def change(x):
+            if x.media != was or not (x.id == c.id or (c.link and x.link == c.link)):
+                return x
+            if x.id != c.id and not m.audio:
+                return x
+            return replace(x, media=m.id, dur=min(x.dur, max(f, (m.dur - x.src_in) // f * f)))
+        tl = replace(tl, tracks=tuple(replace(t, clips=tuple(change(x) for x in t.clips)) for t in tl.tracks))
+        ops.check(tl, ed.media_dur() | {m.id: m.dur})
+        mk = "swap-" + new_id("m")
+        media_ = proj.media + (m,) if fresh else tuple(m if x.id == m.id else x for x in proj.media)
+        ed.history.commit(replace(proj, media=media_, timeline=tl), DONE, merge=mk)
+        k = api._seams.renew([(s.left, s.right) for s in tl.seams if s.kind == "nfc" and c.id in (s.left, s.right)], mk)
+        self._keep(n)
+        if n.get("take"):
+            for x in api._takes.of(o["root"]):
+                x["placed"] = x["id"] == n["take"]
+            api._takes._save()
+        t = self.tidy()
+        api._log.info("초안을 고화질로 바꿈: %s → %s · 다시 만들 이음새 %d곳", was, m.name if hasattr(m, "name") else m.id, k)
+        say = ["고화질로 바꿨습니다 (되돌리기: Ctrl+Z)"] + ([f"이음새 {k}곳은 고르신 방법 그대로 새 화질로 다시 만들고 있습니다"] if k else [])
+        if t["n"] and not t["left"] and t["ok"]:
+            say.append("모아 둔 폴더는 휴지통으로 보냈습니다")
+        self.o = None
+        return {"say": say, "clip": c.id, "fresh": m if fresh else None, "at": c.start}
 
     @staticmethod
     def _slide(tl, t, d):

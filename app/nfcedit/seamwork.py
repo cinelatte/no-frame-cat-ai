@@ -151,13 +151,24 @@ def _media_frames(path, n):
         return n
 
 
+def work_size(a_path, b_path):
+    """두 영상 가운데 뒤 영상이 더 크면 그 크기 (W, H), 아니면 None (= 앞 영상 크기 그대로)."""
+    from nfc import io as nio
+    try:
+        a, b = nio.probe(a_path, count=False), nio.probe(b_path, count=False)
+    except Exception:      # noqa: BLE001  못 읽으면 예전처럼 앞 영상 크기 (엔진이 알맞은 말로 알린다)
+        return None
+    return (b["w"], b["h"]) if b["h"] > a["h"] and b["w"] > a["w"] else None
+
+
 class SeamJob:
     """맞닿은 두 클립(앞 a_rng, 뒤 b_rng: 소재 시간 틱 [시작, 끝)) 하나를 다루는 엔진 작업."""
 
     def __init__(self, a_path, a_rng, b_path, b_rng, a_fx=None, b_fx=None):
         from nfc import engine
         trims = [{"start": a_rng[0] / TPS, "end": a_rng[1] / TPS}, {"start": b_rng[0] / TPS, "end": b_rng[1] / TPS}]
-        self.job = engine.Job([a_path, b_path], trims=trims, cadences=[cadence_of(a_path), cadence_of(b_path)])
+        self.grown = work_size(a_path, b_path)      # 뒤 영상이 더 크면 그 크기로 (앞 영상이 480p 초안이어도 뒤 컷 첫 1초가 흐려지지 않게, 중간본 57)
+        self.job = engine.Job([a_path, b_path], trims=trims, cadences=[cadence_of(a_path), cadence_of(b_path)], size=self.grown)
         self.a0, self.b0 = frames(a_rng[0]), frames(b_rng[0])
         self.a_fx = a_fx            # 앞 클립에 이미 걸린 효과 (앞 컷 연결의 색감 맞춤 등): f(frame, 소재 번호)
         self.b_fx = b_fx            # 뒤 클립 원본에 먼저 걸리는 효과 (옷 색만 맞추기) — 색감·위치 맞춤보다 앞
@@ -382,6 +393,29 @@ class SeamJob:
             f = self.raw_b(i) if plain else self.get_b(i)
             out.append(gfx(f, self.b0 + i) if gfx else f)
         return out, z0, z1
+
+    def ghost(self, dec):
+        """섞는 방법(모핑·디졸브·겹치기)에서 앞뒤 화면이 서로 어긋난 채 겹치는 정도 (중간본 57).
+        겹쳐지는 바로 그 두 장(따라가기·모핑이면 맞춘 뒤)을 견주어, 눈에 띄게 다른 자리의 넓이(%)와 그렇게 섞이는 장수를 돌려준다."""
+        from nfc.engine import Job
+        from . import seamscore as sc
+        p = dec["plan"]
+        if not p.window:
+            return None
+        ds = [(d, p.mix_at(d)) for d in range(p.window[0], p.window[1] + 1)]
+        ds = [(d, m) for d, m in ds if m is not None and 0.15 < m < 0.85]
+        if not ds:
+            return None
+        mid = sorted(ds, key=lambda x: abs(x[1] - 0.5))
+        pick = {mid[0], ds[len(ds) // 4], ds[(3 * len(ds)) // 4]} if len(ds) > 4 else {mid[0]}
+        area = 0.0
+        for d, m in sorted(pick):
+            self._tick()
+            fa = Job._prep_fx(p, "a", p.a + d, self.get_a(p.a + d))
+            fb = Job._prep_fx(p, "b", p.b + d, p.correct_b(self.get_b(p.b + d), p.b + d))
+            fa, fb = Job._overlap_fx(p, d, fa, fb, m)
+            area = max(area, sc.apart(sc.small(fa), sc.small(fb), warp=p.blend != "dissolve"))
+        return {"area": round(area, 1), "n": len(ds)}
 
     def b_grade(self, dec):
         """뒤 클립 전체에 계속 걸 색감 맞춤 (없으면 None) → GradeFx."""
@@ -870,6 +904,14 @@ def variants(result, top=2):
                 continue
             out.append({"key": key, "pick": i, "opts": o, "rank": r,
                         "label": f"{VARIANT_NAMES[key]} · 후보 {r + 1}", "where": where})
+    # 그다음 후보들도 잘 맞으면 바로 붙이기로 (위 후보의 바로 붙이기가 하나도 통과하지 못했을 때만 시험, 중간본 57)
+    best = cands[cuts[0]] if cuts else None
+    more = [i for i, c in enumerate(cands) if best and c["kind"] == "cut" and not c.get("sync") and i not in cuts and c.get("grade") == "잘 맞음"
+            and c["cut_a_sec"] + c["cut_b_sec"] <= best["cut_a_sec"] + best["cut_b_sec"] + 0.35]
+    for r, i in enumerate(more[:2]):
+        c = cands[i]
+        out.append({"key": "cut", "pick": i, "opts": {"morph": False}, "rank": 3 + r, "more": True,
+                    "label": f"바로 붙이기 · 후보 {len(cuts) + r + 1}", "where": f"앞 끝 {c['cut_a_sec']}초·뒤 앞 {c['cut_b_sec']}초 자름"})
     for i, c in enumerate(cands):                 # 이어진 시점 후보: 바로 붙이기만. 점수가 비슷하면 엔진 후보가 먼저 (rank 2)
         if c.get("sync"):
             out.append({"key": "cut", "pick": i, "opts": {"morph": False}, "rank": 2,

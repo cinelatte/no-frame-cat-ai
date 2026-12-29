@@ -3069,6 +3069,106 @@ class SeamLookTest(unittest.TestCase):
         self.assertGreater(int(w[:2].min()), 0)                         # 맨 가장자리 어두운 줄이 선으로 안 보이게
 
 
+class SeamPickTest(unittest.TestCase):
+    """이음새 정확도 (중간본 57): 두 겹 검사 · 애매한 자리 고르기 · 기록 · 끝을 자르면 맞는 자리."""
+
+    @staticmethod
+    def v(key, total, ok=True, a=100, b=10, **kw):
+        ck = {"pass": ok, "peak": kw.pop("peak", 1.0), "spike": kw.pop("spike", 0.0)}
+        if "ghost" in kw:
+            ck["ghost"] = kw.pop("ghost")
+        return dict({"key": key, "label": key, "score": {"total": total}, "check": ck, "where": "", "dec": {"a_end": a, "b_start": b, "pre": 0, "post": 0}}, **kw)
+
+    def judge(self, *vs):
+        from nfcedit import seampick
+        from nfcedit.seams import SeamDesk
+        from unittest import mock
+        with mock.patch("nfcedit.seamscore.describe", return_value=""):
+            for v in vs:
+                v.setdefault("opts", {})
+                v["check"].setdefault("ratio", 1.0)
+            ms = SeamDesk._ranking(list(vs))
+        return seampick.judge(list(vs), ms), ms
+
+    def test_two_layers(self):
+        """어긋난 두 장은 넓게 다르고, 같은 두 장은 0. 넓으면 두 겹, 짧은 디졸브는 조금 더 봐준다."""
+        import numpy as np
+        from nfcedit import seamscore as sc
+        a = np.full((270, 480), 90, np.uint8)
+        a[60:220, 180:300] = 200
+        b = np.roll(a, 30, axis=1)
+        self.assertEqual(sc.apart(a, a), 0)
+        self.assertGreater(sc.apart(a, b), 6)
+        self.assertEqual(sc.apart(a, np.clip(a.astype(int) + 12, 0, 255).astype(np.uint8)), 0)      # 밝기만 다른 것은 두 겹이 아님
+        self.assertTrue(sc.ghosted({"area": 10.9, "n": 16}))
+        self.assertFalse(sc.ghosted({"area": .5, "n": 16}))
+        self.assertFalse(sc.ghosted({"area": 5, "n": 4}))
+        self.assertFalse(sc.ghosted(None))
+
+    def test_ghost_never_first(self):
+        (why, show), ms = self.judge(self.v("overlap", .1, ok=False, ghost=11.0), self.v("morph", 1.5, a=90))
+        self.assertEqual(ms[0]["key"], "morph")
+        self.assertEqual((why, show), ("", [1]))
+        self.assertIn("두 겹", ms[1]["why"])
+
+    def test_sure_is_not_asked(self):
+        self.assertEqual(self.judge(self.v("cut", .1), self.v("morph", .2, a=90))[0][0], "")
+        self.assertEqual(self.judge(self.v("overlap", .2), self.v("cut", 1.5, ok=False, peak=3.3, spike=8))[0][0], "")       # 눈에 띄게 튀는 것은 후보가 아님
+
+    def test_differ_and_close(self):
+        (why, show), _ = self.judge(self.v("dissolve", 2.3), self.v("cut", .5, ok=False, peak=1.8, spike=3.2))
+        self.assertEqual((why, show), ("differ", [0, 1]))
+        (why, show), _ = self.judge(self.v("dissolve", 1.4), self.v("morph", 1.5, a=90), self.v("overlap", 6.0))
+        self.assertEqual((why, set(show)), ("close", {0, 1}))                    # 크게 못한 것은 보여 주지 않음
+        (why, show), _ = self.judge(self.v("cut", .55, more=True, rank=3, b=20), self.v("cut", .66, ok=False, peak=1.8, spike=3.5))
+        self.assertEqual((why, show[0]), ("close", 0))
+
+    def test_almost_and_none(self):
+        (why, show), ms = self.judge(self.v("cut", .8, ok=False, peak=1.9, spike=3), self.v("plain", 9, ok=False))
+        self.assertEqual((why, show, ms[0]["ok"]), ("almost", [0], False))
+        self.assertEqual(self.judge(self.v("cut", 8, ok=False, peak=9, spike=20), self.v("plain", 9, ok=False))[0], ("", []))
+
+    def test_spoken_goes_back(self):
+        _, ms = self.judge(self.v("cut", .5, spoken=True), self.v("cut", .7, a=90))
+        self.assertEqual(ms[0]["vi"], 1)
+
+    def test_notes(self):
+        """고른 것이 화면·잰 값·답 한 벌로 남고, 오래된 영상만 치운다."""
+        import tempfile
+        from nfcedit import seampick
+        d = tempfile.mkdtemp()
+        clip = os.path.join(d, "x-0.mp4")
+        with open(clip, "wb") as f:
+            f.write(b"1")
+        n = seampick.Notes(d)
+        res = {"variants": [dict(self.v("cut", 1), label="ㄱ")], "cands": [], "kind": {}}
+        for _ in range(3):
+            n.add("pick", 11, ["a", "b"], ["a.mp4", "b.mp4"], [0, 1, 2, 3], res, 0, rec=0, shown=[0], clips={0: clip})
+        with open(os.path.join(d, "labels", "picks.jsonl"), encoding="utf-8") as f:
+            text = f.read()
+        rows = [json.loads(x) for x in text.splitlines()]
+        self.assertEqual([r["vi"] for r in rows], [0, 0, 0])
+        self.assertEqual(len({r["clips"] for r in rows}), 3)
+        self.assertNotIn(d, text)         # 경로는 남기지 않음
+
+    def test_fit_end(self):
+        """끝으로 갈수록 커지는 영상: 덜 커진 자리에서 끝내면 맞는다."""
+        from nfcedit import regendesk as d
+        from unittest import mock
+        s = {0: 1.024, 1: 1.018, 2: 1.012, 3: 1.004, 4: 1.0035, 5: 1.0}
+        with mock.patch.object(d, "match", lambda a, b: {"s": s[a], "dx": 0, "dy": 0, "n": 50}), mock.patch.object(d.seamfit, "estimate", lambda *a: None):
+            j = d.fit_end([0, 1, 2, 3, 4, 5], 9)
+            self.assertEqual(j["st"], "jump")
+            self.assertLessEqual(d.off_by({"s": s[j["cut"]], "dx": 0, "dy": 0}), 1)
+            self.assertIsNone(d.fit_end([5, 4], 9)["cut"])                       # 이미 맞으면 자르지 않음
+
+    def test_where(self):
+        from nfcedit import seampick
+        v = {"dec": {"a_end": int(3.5 * TPS), "b_start": int(.25 * TPS)}}
+        self.assertEqual(seampick.where(v, [0, 4 * TPS], [0, 9]), "앞 영상 끝 0.50초, 뒤 영상 앞 0.25초를 자름")
+        self.assertEqual(seampick.where({"dec": {"a_end": 4 * TPS, "b_start": 0}}, [0, 4 * TPS], [0, 9]), "자르지 않음")
+
+
 class SeamManualPortTest(unittest.TestCase):
     """중간본 34: 손으로 한 장면 10 작업을 NFC 공통 보정으로 — 색 행렬, 인물 선명도·밝기, 정지 그대로여도 따라가기 겹치기."""
 

@@ -239,3 +239,21 @@ def check_head(ff, vpath, b_start_s, avail_s, apath=None, b_start_audio_s=None):
     if out["sound"] != "full" and out["cut"] < 3:
         return None
     return out
+
+
+_env = {}
+
+
+def spoken(ff, path, t0, t1):
+    """t0~t1초에 말소리처럼 뚜렷한 소리가 0.1초 넘게 있는지 (잘라 내면 말이 잘리는 자리). 못 재면 False."""
+    if t1 - t0 < 0.1:
+        return False
+    if path not in _env:
+        x = _audio(ff, path, 0, 120)
+        db = loud(x, win=0.05) if x is not None and len(x) else np.array([])
+        _env[path] = (db, float(np.percentile(db, 20)) if len(db) else 0.0)
+        while len(_env) > 40:
+            _env.pop(next(iter(_env)))
+    db, floor = _env[path]
+    q = db[int(round(t0 * 20)):int(t1 * 20 + 1e-6)]
+    return bool(len(q) and int((q > max(floor + 12, -32)).sum()) >= 2)

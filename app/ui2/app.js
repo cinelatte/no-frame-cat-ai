@@ -248,8 +248,8 @@ function nfcHtml(b) {
   const st = b.still && (b.still.a || b.still.b) ? [b.still.a ? `앞 영상 끝 정지 ${b.still.a}초` : "", b.still.b ? `뒤 영상 시작 정지 ${b.still.b}초` : ""].filter(Boolean).join(" · ") : "";
   if (b.pend) return `<div class="nfcb none pend${b.amb ? " amb" : ""}${on ? " sel" : ""}" data-nl="${b.left}" data-nr="${b.right}" data-pend="1"
     style="left:${t2x(b.t)}px" title="확인 전 컷 연결${b.amb ? " (판단이 애매함)" : ""} — 눌러서 컷 체크리스트 열기"><i>${b.amb ? "❓" : "?"}</i><em>확인 전</em></div>`;
-  return `${zone}<div class="nfcb ${b.state}${on ? " sel" : ""}${S.v.bypass ? " bypass" : ""}" data-nl="${b.left}" data-nr="${b.right}"
-    style="left:${t2x(b.t)}px" title="${esc(tip)}${st ? "\n" + esc(st) + " — 줄일 수 있음" : ""}\n눌러서 방법 보기·바꾸기">${st ? '<b class="stl">⏸</b>' : ""}<i>${NFC_ICON[b.state] || "?"}</i>${b.state === "done" ? `<em>${esc(b.label)}</em>` : b.state === "busy" ? `<em>${esc(b.label === "분석 중" ? "분석 중" : "준비 중")}</em>` : ""}</div>`;
+  return `${zone}<div class="nfcb ${b.state}${b.ask ? " ask" : ""}${on ? " sel" : ""}${S.v.bypass ? " bypass" : ""}" data-nl="${b.left}" data-nr="${b.right}"
+    style="left:${t2x(b.t)}px" title="${esc(tip)}${st ? "\n" + esc(st) + " — 줄일 수 있음" : ""}\n눌러서 방법 보기·바꾸기">${st ? '<b class="stl">⏸</b>' : ""}<i>${b.ask ? "?" : NFC_ICON[b.state] || "?"}</i>${b.state === "done" ? `<em>${b.ask ? "골라 주세요" : esc(b.label)}</em>` : b.state === "busy" ? `<em>${esc(b.label === "분석 중" ? "분석 중" : "준비 중")}</em>` : ""}</div>`;
 }
 function openNfc(left, right) {
   S.lv = S.gd = null; S.nfcSel = { left, right }; S.nfcD = null; S.sel.clear(); S.range = null; S.selSeam = null; S.focus = "timeline";
@@ -309,6 +309,7 @@ function nfcInspector(body) {
   }
   const ms = d.methods || [];
   const skipped = d.skipped || [];
+  if (d.show) h += `<div class="btnCol"><button data-nfc="pick" class="${d.ask ? "primary" : ""}">${d.ask ? "이어 보고 고르기 (애매한 자리)" : "후보를 영상으로 이어 보기"}</button></div>`;
   h += `<h4>잇는 방법 (${skipped.length ? "시험한 것 중" : "모두 시험해"} 매끄러운 순)</h4><div class="nfcList">` + ms.map((m, i) => {
     const on = cur && (cur.vi != null ? cur.vi === m.vi : cur.method === m.key && (m.pick == null || cur.pick === m.pick));
     return `<button class="nfcm${on ? " on" : ""}" data-nfc="method" data-m="${m.key}" data-pick="${m.pick == null ? "" : m.pick}" data-vi="${m.vi ?? ""}">
@@ -407,6 +408,7 @@ function nfcClick(b) {
   }
   if (act === "reanalyze") return api.seam_reanalyze(k.left, k.right).then(done);
   if (act === "ai") return api.seam_ai(k.left, k.right).then(r => { if (!r.ok) toast(r.error, { err: true }); loadNfc(); });
+  if (act === "pick") return openPick([[k.left, k.right]]);
   if (act === "try") return api.seam_detail(k.left, k.right, true).then(() => loadNfc());
   if (act === "more") return api.seam_more(k.left, k.right).then(done);
   if (act === "trim") return openTrim([k.left, k.right]);
@@ -1510,7 +1512,8 @@ window.nfc = {
     else if (e.type === "seam_table") openChecklistSoon();        // 분석이 끝나면 체크리스트 창을 저절로 (첫 확인 전 줄을 골라)
     else if (e.type === "cl") { if (S.v) { S.v.cl_open = !!e.open; renderTop(); } }
     else if (e.type === "goto") { seek(e.t, true); follow(); if (e.text) status(e.text); }   // 타임라인도 그 자리로 (재생 바가 화면 안에)
-    else if (e.type === "seam_fail") toast(e.text, { buttons: [{ label: "컷 연결 보기", fn: () => openNfc(e.left, e.right) }] });
+    else if (e.type === "seam_fail") toast(e.text, { long: true, buttons: [...(e.remake ? [{ label: "연결 컷 생성…", fn: () => openOrder("link", [e.left, e.right]) }] : []), { label: "컷 연결 보기", fn: () => openNfc(e.left, e.right) }] });
+    else if (e.type === "seam_ask") askToast(e.pairs);
     else if (e.type === "seams") { api.state().then(r => { apply(r, { quiet: true }); if (S.nfcSel) loadNfc(); }); }
     else if (e.type === "engine") { S.engine = { state: e.state, detail: e.detail }; if (!S.sel.size && !S.range) renderInspector(); }
   },
@@ -1696,7 +1699,8 @@ function keyName(e) {
   return (e.ctrlKey || e.metaKey ? "Ctrl+" : "") + (e.shiftKey ? "Shift+" : "") + (e.altKey ? "Alt+" : "") + k;
 }
 document.addEventListener("keydown", e => {
-  if (S.modal) { if (e.key === "Escape") S.outfit ? closeOutfit() : S.order ? closeOrder() : $("mBtns").firstChild.click(); return; }
+  if (S.pick && !e.ctrlKey && !e.altKey && /^[abc]$|^Key[ABC]$/i.test(e.code || e.key)) { const x = S.pick.v.items.find(i => i.id === (e.code || e.key).slice(-1).toUpperCase()); if (x) { e.preventDefault(); return pkShow(x.vi); } }
+  if (S.modal) { if (e.key === "Escape") S.outfit ? closeOutfit() : S.order ? closeOrder() : S.pick ? closePick() : $("mBtns").firstChild.click(); return; }
   if (e.target.tagName === "INPUT") return;
   const name = keyName(e);
   if (trimShown() && trimKey(name)) return e.preventDefault();
@@ -4462,6 +4466,75 @@ function odPic(x) {
   if (O.pics[k] !== undefined) return put(O.pics[k]);
   api.order_picture(x.id).then(r => { O.pics[k] = r.ok ? r.src : ""; put(O.pics[k]); });
 }
+// ── 애매한 이음새: 후보를 영상으로 보고 고르기 (중간본 57) ──
+let askEl = null;
+function askToast(pairs) {                     // 여러 곳이어도 알림은 하나
+  if (askEl) askEl.remove();
+  toast(`골라 주실 이음새가 ${pairs.length}곳 있습니다. 후보를 짧은 영상으로 이어 보고 더 자연스러운 쪽을 고르시면 됩니다.`, { sticky: true, tag: "ask", buttons: [{ label: "이어 보고 고르기", fn: () => openPick(pairs) }, { label: "나중에", fn: () => {} }] });
+  askEl = document.querySelector('.toast[data-still="ask"]');
+}
+async function openPick(pairs) {
+  if (S.modal || !pairs.length) return;
+  if (askEl) { askEl.remove(); askEl = null; }
+  const [left, right] = pairs[0], r = await api.seam_picks(left, right);
+  if (!r.ok) { toast(r.error, { err: true }); return pairs.length > 1 ? openPick(pairs.slice(1)) : null; }
+  if (S.playing) api.play(false).then(q => { if (q.ok) S.playing = q.playing; renderPlayhead(); });
+  const v = r.picks, k = Math.max(0, v.items.findIndex(x => x.now));
+  S.pick = { v, rest: pairs.slice(1), on: v.items[v.items.some(x => x.now) ? k : 0].vi, src: {}, slow: false, busy: false };
+  S.modal = true; sendLayout(); $("modal").classList.add("wide", "pickm"); $("modal").hidden = false;
+  pkRender();
+  for (const x of v.items) { const P = S.pick, c = await api.seam_clip(left, right, x.vi); if (S.pick !== P) return; P.src[x.vi] = c.ok ? b64url(c.src) : ""; pkLoad(x); }
+}
+const b64url = src => { const [h, d] = src.split(","), bin = atob(d), a = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i); return URL.createObjectURL(new Blob([a], { type: h.slice(5).split(";")[0] })); };
+function closePick() {
+  const P = S.pick; if (!P) return;
+  for (const u of Object.values(P.src)) if (u) URL.revokeObjectURL(u);
+  S.pick = null; S.modal = false; $("modal").hidden = true; $("modal").classList.remove("wide", "pickm"); $("mBody").innerHTML = ""; sendLayout();
+}
+const pkNow = () => S.pick.v.items.find(x => x.vi === S.pick.on);
+function pkRender() {
+  const P = S.pick, v = P.v;
+  $("mBody").innerHTML = `<h3>어느 쪽이 더 자연스러운가요? <span class="dim">${esc(v.names[0])} → ${esc(v.names[1])}</span></h3><div class="pkSay">${esc(v.say)}</div>
+    <div class="pkBox" id="pkBox"><div class="pkWait">후보 영상을 여는 중…</div><b class="pkAbc" id="pkAbc"></b></div>
+    <div class="pkBar"><div class="pkLine"><i id="pkCut"></i><u id="pkPos"></u></div><button class="mini" id="pkSlow">느리게 보기</button></div>
+    <div class="pkList">${v.items.map(x => `<button data-pk="${x.vi}"><span class="l">${x.id}</span><span class="t"><b>${esc(x.name)}${x.rec ? '<em>추천</em>' : ""}${x.now ? '<em class="n">지금</em>' : ""}</b><i>${esc(x.where)}</i><i>${esc(x.note)}</i></span></button>`).join("")}</div>
+    <div class="note">A·B·C 키로도 바뀝니다. 고르신 것은 다음에 더 잘 고르기 위해 이 PC에만 기록합니다.</div>`;
+  for (const b of document.querySelectorAll("[data-pk]")) b.onclick = () => pkShow(+b.dataset.pk);
+  $("pkSlow").onclick = () => { P.slow = !P.slow; pkSync(); };
+  pkSync();
+}
+function pkLoad(x) {                            // 다 만들어 두고 보이는 것만 바꾼다 (바꿔도 같은 순간부터 이어 보이게)
+  const P = S.pick, box = $("pkBox"); if (!box) return;
+  if (!P.src[x.vi]) { if (P.on === x.vi) box.querySelector(".pkWait").textContent = "이 후보 영상을 열지 못했습니다"; return; }
+  const d = document.createElement("video"); d.dataset.v = x.vi; d.src = P.src[x.vi]; d.loop = d.muted = d.playsInline = true; d.disablePictureInPicture = true;
+  d.ontimeupdate = () => { if (S.pick === P && P.on === x.vi && d.duration) $("pkPos").style.left = d.currentTime / d.duration * 100 + "%"; };
+  d.onloadedmetadata = () => { if (S.pick === P) pkSync(); };
+  box.prepend(d); if (P.on === x.vi) box.querySelector(".pkWait").textContent = ""; pkSync();
+}
+function pkShow(vi) {
+  const P = S.pick; if (!P || P.busy || P.on === vi) return;
+  const was = P.v.items.find(x => x.vi === P.on), now = P.v.items.find(x => x.vi === vi), a = document.querySelector(`#pkBox video[data-v="${was.vi}"]`), b = document.querySelector(`#pkBox video[data-v="${vi}"]`);
+  P.on = vi; if (a && b) b.currentTime = Math.max(0, Math.min((b.duration || 9) - .05, a.currentTime - was.at + now.at));
+  pkSync();
+}
+function pkSync() {
+  const P = S.pick; if (!P || !$("pkBox")) return; const x = pkNow();
+  for (const d of document.querySelectorAll("#pkBox video")) { const on = +d.dataset.v === P.on; d.classList.toggle("on", on); d.playbackRate = P.slow ? .25 : 1; if (on) { d.play().catch(() => {}); if (d.duration) $("pkCut").style.left = x.at / d.duration * 100 + "%"; } else d.pause(); }
+  for (const b of document.querySelectorAll("[data-pk]")) b.classList.toggle("on", +b.dataset.pk === P.on);
+  $("pkAbc").textContent = x.id; $("pkSlow").classList.toggle("on", P.slow);
+  const n = P.rest.length;
+  outBtns([["나중에", closePick], ["지금 그대로 두기", () => pkDo(null), "", P.busy], [P.busy ? "바꾸는 중…" : x.now ? `${x.id} 그대로 쓰기${n ? " · 다음 자리" : ""}` : `${x.id}로 하기${n ? " · 다음 자리" : ""}`, () => pkDo(P.on), "primary", P.busy]]);
+}
+async function pkDo(vi) {
+  const P = S.pick; if (!P || P.busy) return;
+  P.busy = true; pkSync();
+  const r = await api.seam_pick(P.v.left, P.v.right, vi); if (S.pick !== P) return;
+  P.busy = false;
+  if (!r.ok) { toast(r.error, { err: true }); return pkSync(); }
+  const rest = P.rest, x = P.v.items.find(i => i.vi === vi); closePick(); apply(r); if (S.nfcSel) loadNfc();
+  status(r.kept || !x ? "지금 그대로 둡니다" : `${x.name}(으)로 바꿉니다. 처리 화면이 다 되면 한 번에 바뀝니다`);
+  if (rest.length) openPick(rest);
+}
 // ── 만들기 전에 확인할 것 (중간본 56) ──
 async function odJoined() {                    // 두 컷이 이미 이어져 있는지는 창이 열린 뒤에 잰다
   const O = S.order, r = await api.order_look(); if (S.order !== O || !r.ok) return;
@@ -4558,7 +4631,7 @@ function odCheck() {
 }
 function odStep3(v) {
   const O = S.order, n = v.new, mark = { ok: "✓", warn: "?", bad: "!", fix: "✂" }, busy = !!O.busy;
-  const two = (j, a, b) => j && j.img ? j.img.map((s, i) => `<div class="ofi"><img src="${s}"><s>${[a, b, "자르면 여기서 시작"][i]}</s></div>`).join("") : "";
+  const two = (j, a, b, cut) => j && j.img ? j.img.map((s, i) => `<div class="ofi"><img src="${s}"><s>${[a, b, cut][i]}</s></div>`).join("") : "";
   const tile = t => {
     const good = t.st === "done", chip = good ? t.look ? `<em class="${t.look.lv}">${{ ok: "✓", warn: "?", bad: "!" }[t.look.lv]} ${esc(t.look.say)}</em>` : "<em>재는 중…</em>" : "";
     const body = good ? (t.img ? `<img src="${t.img}">` : "") : t.st === "run" ? `<div class="tkW"><i class="spin"></i>${t.final ? "고화질로 완성하는 중" : "만드는 중"}<span>${t.min ? t.min + "분 지남" : "방금 시작"}</span></div>` : `<div class="tkW err"><b>!</b><span>${esc(t.st === "gone" ? "영상 파일을 찾을 수 없습니다" : t.why)}</span></div>`;
@@ -4573,7 +4646,7 @@ function odStep3(v) {
     ${v.takes.length ? `<div class="tkG">${v.takes.map(tile).join("")}</div>` : `<div class="tkE">아직 만든 영상이 없습니다.<br><span>② 프롬프트에서 '영상 생성…'을 누르시면 여기에 나타납니다.</span></div>`}
     ${n ? `<div class="odG tkD"><div><div class="tkB" id="tkBox">${!p || p.wait ? '<div class="tkW"><i class="spin"></i>앞뒤 컷과 이어 붙이는 중</div>' : p.err ? `<div class="tkW err">${esc(p.err)}</div>` : `<div class="tkW err" id="tkMsg" hidden>이 창에서 재생하지 못했습니다. 아래 화면으로 견주시거나 타임라인에 넣어 확인하실 수 있습니다.</div>`}</div>${p && p.url ? seg() : ""}</div>
       <div>${n.rows.map(r => `<div class="odK ${r.lv === "fix" ? "warn" : r.lv}"><i>${mark[r.lv]}</i><span>${esc(r.t)}</span></div>`).join("") || '<div class="note">앞뒤가 모두 다른 장면이라 이어짐은 재지 않았습니다.</div>'}
-      <div class="odV">${two(n.join, "앞 컷 마지막", num + "번 처음")}${two(n.end, num + "번 마지막", "뒤 컷 처음")}</div>
+      <div class="odV">${two(n.join, "앞 컷 마지막", num + "번 처음", "자르면 여기서 시작")}${two(n.end, num + "번 마지막", "뒤 컷 처음", "자르면 여기서 끝")}</div>
       <div class="odGo"><b>'완료'를 누르면</b> ${esc(n.plan)}</div></div></div>` : v.takes.some(t => t.st === "done") ? '<div class="note">영상을 누르면 앞 컷 끝 → 새 영상 → 뒤 컷 시작을 이어서 보여 드립니다.</div>' : ""}`;
 }
 async function copyText(t) {

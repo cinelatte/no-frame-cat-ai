@@ -650,7 +650,7 @@ class Api:
         before, eye = self._seams.seam_pairs(self._ed.project.timeline), self._seams.eye.keys()
         label = self._ed.redo()
         self._seams.eye.changed(eye)
-        self._seams.after_history(before, self._ed.project)
+        self._seams.after_history(before, self._ed.project, redo=True)
         self._order.after_undo(label, redo=True)
         return self._changed({"did": f"다시 함: {label}" if label else ""})
 
@@ -1899,6 +1899,23 @@ class Api:
     def seam_choose(self, left, right, method, pick=None, opts=None, vi=None):
         self._seams.eye.drop((left, right))
         r = self._seams.choose(left, right, method, pick, opts, vi)
+        return self._changed(r)
+
+    @safe
+    def seam_picks(self, left, right):
+        """애매한 자리의 후보들 (보고 고르기 창)."""
+        return {"picks": self._seams.picks(left, right)}
+
+    @safe
+    def seam_clip(self, left, right, vi):
+        """후보 하나를 이어 본 짧은 영상."""
+        return self._seams.pick_clip(left, right, int(vi))
+
+    @safe
+    def seam_pick(self, left, right, vi=None):
+        """후보를 보고 고름 (vi 없음: 지금 그대로)."""
+        self._seams.eye.drop((left, right))
+        r = self._seams.pick(left, right, None if vi is None else int(vi))
         return self._changed(r)
 
     @safe

@@ -292,6 +292,7 @@ body.scrubbing, body.scrubbing * { cursor: grabbing !important; }
 .nfcb.stale i, .nfcb.error i { background: #f4a259; color: #fff; }
 .nfcb.none i, .nfcb.off i { background: var(--lane); color: var(--mute); }
 .nfcb.busy i { background: #5aa9e6; color: #fff; animation: nfcp 1s ease-in-out infinite; }
+.nfcb.done.ask i { background: #f4a259; } .nfcb.done.ask { border-color: #f4a259; }
 .nfcb.sel { outline: 2px solid #2ec4b6; outline-offset: 1px; }
 .nfcb.bypass.done i { background: var(--mute); }
 @keyframes nfcp { 50% { opacity: .45; } }
@@ -1038,3 +1039,21 @@ h4.aiH { font-size: 16px; font-weight: 800; letter-spacing: .01em; color: #fff; 
 /* 고른 것을 둘러싸는 선은 안쪽에 긋는다: 스크롤되는 칸은 바깥으로 나간 선을 잘라 양옆이 사라진다 (중간본 56) */
 .hfS.now { outline-offset: -1px; } .gdC.on, .ofcards.tune .ofcard.on { outline-offset: -2px; }
 :focus-visible { outline-offset: -2px; } button.primary:focus-visible { outline-color: rgba(255,255,255,.85); }
+
+/* 애매한 이음새를 영상으로 보고 고르기 (중간본 57) */
+#modal.pickm .card { width: 900px; }
+.pkSay { font-size: 13px; line-height: 1.55; margin: 2px 0 10px; }
+.pkBox { position: relative; background: #000; border-radius: 8px; height: min(52vh, 480px); overflow: hidden; }
+.pkBox video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; visibility: hidden; } .pkBox video.on { visibility: visible; }
+.pkWait { position: absolute; inset: 0; display: grid; place-items: center; color: #bbb; font-size: 13px; }
+.pkAbc { position: absolute; left: 12px; top: 10px; width: 34px; height: 34px; border-radius: 17px; background: #2ec4b6; color: #fff; display: grid; place-items: center; font-size: 17px; }
+.pkBar { display: flex; align-items: center; gap: 12px; margin: 10px 0 12px; }
+.pkLine { position: relative; flex: 1; height: 4px; border-radius: 2px; background: var(--line2); }
+.pkLine i { position: absolute; top: -6px; width: 2px; height: 16px; background: #f4a259; } .pkLine u { position: absolute; top: -4px; width: 12px; height: 12px; margin-left: -6px; border-radius: 6px; background: var(--text); }
+.pkBar .mini.on { border-color: #2ec4b6; color: #2ec4b6; }
+.pkList { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 10px; margin-bottom: 10px; }
+.pkList button { display: flex; gap: 10px; align-items: flex-start; text-align: left; padding: 11px 12px; border-radius: 8px; border: 1px solid var(--line2); background: var(--field); color: var(--text); height: auto; white-space: normal; }
+.pkList button.on { border-color: #2ec4b6; box-shadow: inset 0 0 0 1px #2ec4b6; }
+.pkList .l { flex: none; width: 26px; height: 26px; border-radius: 13px; display: grid; place-items: center; background: var(--line2); font-weight: 700; } .pkList .on .l { background: #2ec4b6; color: #fff; }
+.pkList .t { display: flex; flex-direction: column; gap: 4px; min-width: 0; } .pkList .t b { font-size: 13.5px; } .pkList .t i { font-style: normal; font-size: 11.5px; line-height: 1.45; color: var(--mute); }
+.pkList em { font-style: normal; font-size: 10.5px; font-weight: 600; margin-left: 6px; padding: 1px 6px; border-radius: 4px; background: #2ec4b6; color: #fff; } .pkList em.n { background: var(--mute); }
