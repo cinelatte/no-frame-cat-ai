@@ -219,6 +219,57 @@ def jump(frames, c, z0, z1):
     return round(best, 3)
 
 
+DRIFT_FREE, DRIFT_SLOW = 8.0, 0.3        # 생긴 카메라 움직임: 이만큼(가로 1920 기준 픽셀)까지, 한 장에 이만큼까지는 눈에 띄지 않는다
+
+
+def cam(a, b):
+    """화면 a → b 의 카메라 움직임(닮음 변환 3×3, 가로 1920 기준 픽셀). 인물이 아니라 배경의 특징점 다수로 잰다. 못 재면 None."""
+    g = [cv2.cvtColor(x, cv2.COLOR_BGR2GRAY) if x.ndim == 3 else x for x in (a, b)]
+    h = int(round(g[0].shape[0] * 960 / g[0].shape[1]))
+    g = [cv2.resize(x, (960, h), interpolation=cv2.INTER_AREA) for x in g]
+    p = cv2.goodFeaturesToTrack(g[0], 900, .004, 8)
+    if p is None or len(p) < 80:
+        return None
+    lk = dict(winSize=(31, 31), maxLevel=4)
+    q, s1, _ = cv2.calcOpticalFlowPyrLK(g[0], g[1], p, None, **lk)
+    r, s2, _ = cv2.calcOpticalFlowPyrLK(g[1], g[0], q, None, **lk)
+    ok = (s1[:, 0] == 1) & (s2[:, 0] == 1) & (np.linalg.norm(p - r, axis=2)[:, 0] < .7)
+    if ok.sum() < 60:
+        return None
+    M, inl = cv2.estimateAffinePartial2D(p[ok], q[ok], method=cv2.RANSAC, ransacReprojThreshold=1.0, maxIters=4000, confidence=.999)
+    if M is None or inl.sum() < max(50, .15 * len(p)):
+        return None
+    M = np.vstack([M, [0, 0, 1]])
+    M[:2, 2] *= 2
+    return M
+
+
+def _shift(M, h=1080):
+    """그 움직임으로 화면이 옮겨지는 크기 (가운데와 네 모서리 평균 픽셀)."""
+    p = np.array([[960, h / 2, 1], [0, 0, 1], [1920, 0, 1], [0, h, 1], [1920, h, 1]], np.float64).T
+    return float(np.linalg.norm((M @ p - p)[:2], axis=0).mean())
+
+
+def drift(out0, out1, a0, a1, b0, b1, n, quiet):
+    """원본에 없던 카메라 움직임 (중간본 58-1): 멈춰 있는 두 영상의 틀 차이를 서서히 옮기면 카메라가 물러나거나 다가가는 것처럼 보인다.
+    out0 → out1: 이어 본 화면에서 처리 구간 바로 앞·뒤 장, n: 그 사이 걸음 수. a0 → a1, b0 → b1: 같은 동안 두 원본에서 나온 움직임.
+    quiet: 앞뒤 원본의 카메라가 한 장에 움직이는 크기(픽셀, 큰 쪽) — 원래 움직이는 화면이면 묻혀 보이지 않는다.
+    → {"px", "per", "pen"} 또는 못 재면 None"""
+    T, A, B = cam(out0, out1), cam(a0, a1), cam(b0, b1)
+    if T is None or A is None or B is None or n < 4:
+        return None
+    px = _shift(T @ np.linalg.inv(B @ A))
+    per = px / n
+    pen = 0.0 if per <= DRIFT_SLOW else min(6.0, max(0.0, px - DRIFT_FREE) / 5.0) * min(1.0, max(0.0, (per - quiet) / per))
+    return {"px": round(px, 1), "per": round(per, 2), "pen": round(pen, 3)}
+
+
+def speed(a, b, n):
+    """원본 카메라가 한 장에 움직이는 크기 (픽셀). 못 재면 0."""
+    M = cam(a, b)
+    return _shift(M) / max(1, n) if M is not None else 0.0
+
+
 def scene(fa, fb):
     """이음 앞뒤 화면(작은 회색 그림들)의 성격을 숫자로: 움직임·밝기·명암 차이·선명도."""
     fs = [*fa, *fb]
@@ -240,7 +291,7 @@ def focus_small(g):
 
 
 REASONS = {"pop": "화면이 갑자기 바뀜", "wobble": "모양이 흐물흐물 일그러짐", "jerk": "움직임이 멈칫하거나 빨라짐",
-           "blur": "두 화면이 겹쳐 흐려 보임", "tone": "밝기가 갑자기 바뀜"}
+           "blur": "두 화면이 겹쳐 흐려 보임", "tone": "밝기가 갑자기 바뀜", "drift": "카메라가 저절로 움직이는 것처럼 보임"}
 
 
 def level(v):

@@ -21,14 +21,14 @@ from nfcore.time import TPS
 from . import aiseam
 from . import prep
 from . import seamwork as sw
-from . import seamfit, seamkind, seampick, stillcut
+from . import seamfit, seamkind, seampick, seamshot, stillcut
 
-SEAM_VER = 11           # 11: 두 겹이면 불통과 · 잘 맞는 자리 더 시험 · 큰 쪽 해상도로 · 후보 영상 · 10: 선명도 강도를 컷 직후 여러 장으로 · 9: 틀을 1.5초에 걸쳐 원래대로, 손 작업과 같은 선명도·안개 넘기기 · 8           # 8: 인물 선명도·밝기 맞춤, 카메라 따라가기 겹치기(정지 그대로여도) · 7: 검은 띠 안만 고정 보정 · 가벼운 판단 대비 기준 (6: 바로 붙이기가 통과하면 섞는 방법 건너뜀·검사 범위 (5: 컷 체크리스트·클립 안 장면 전환 빼고 재기) (4: 이어진 시점·고정 보정·자체 검사)
+SEAM_VER = 12           # 12: 장면이 바뀌는 자리에서 잇기 · 생긴 카메라 움직임 · 11: 두 겹이면 불통과 · 잘 맞는 자리 더 시험 · 큰 쪽 해상도로 · 후보 영상 · 10: 선명도 강도를 컷 직후 여러 장으로 · 9: 틀을 1.5초에 걸쳐 원래대로, 손 작업과 같은 선명도·안개 넘기기 · 8           # 8: 인물 선명도·밝기 맞춤, 카메라 따라가기 겹치기(정지 그대로여도) · 7: 검은 띠 안만 고정 보정 · 가벼운 판단 대비 기준 (6: 바로 붙이기가 통과하면 섞는 방법 건너뜀·검사 범위 (5: 컷 체크리스트·클립 안 장면 전환 빼고 재기) (4: 이어진 시점·고정 보정·자체 검사)
 # 점수가 거의 같으면 화면을 덜 건드리는 방법을 먼저: 디졸브·모핑은 이만큼 더한 것처럼 견준다
 # (사용자 판단: 깔끔하게 이을 수 있으면 모핑·디졸브로 물컹하게 잇지 않는다)
 PRIOR = {"dissolve": 0.3, "morph": 0.4, "overlap": 0.2}
 SPOKEN = 0.5             # 말소리가 잘리는 자리는 이만큼 더한 것처럼
-METHOD_ORDER = {"cut": 0, "hardcut": 1, "plain": 2, "overlap": 3, "dissolve": 4, "morph": 5}
+METHOD_ORDER = {"shot": -1, "cut": 0, "hardcut": 1, "plain": 2, "overlap": 3, "dissolve": 4, "morph": 5}
 STILL_VER = 2
 STILL_METHODS = ("hardcut", "plain")   # 끊어 잇는 자리에서만 정지 구간 줄이기를 제안한다
 
@@ -128,13 +128,13 @@ class SeamDesk:
             out.append((a, b))
         return out
 
-    def watch_import(self, p, old_ids):
-        """영상을 불러온 뒤: 새 클립이 한쪽이라도 들어간 이음새를 컷 체크리스트에 올린다."""
+    def watch_import(self, p, old_ids, new_ids=None):
+        """영상을 불러온 뒤: 새 클립이 한쪽이라도 들어간 이음새를 컷 체크리스트에 올린다. new_ids: 방금 넣은 클립만 볼 때 (미디어 목록에서 넣은 컷, 중간본 58-1)."""
         tl, by = p.timeline, p.media_by_id()
-        add = {(a.id, b.id) for a, b in self.boundaries(tl, by) if a.id not in old_ids or b.id not in old_ids}
+        add = {(a.id, b.id) for a, b in self.boundaries(tl, by) if (new_ids & {a.id, b.id} if new_ids is not None else a.id not in old_ids or b.id not in old_ids)}
         if add:
             self.watch |= add
-            self.announce = True
+            self.announce, self._table_told, self._kinds_at = True, None, None
 
     @staticmethod
     def seam_pairs(tl):
@@ -260,7 +260,8 @@ class SeamDesk:
         ready = all(self.kind_of(by, a, b) for a, b in pend) if pend else True
         total = (len(pend) + sum(1 for a, b in self.boundaries(tl, by) if (s := self.seam_of(tl, a, b)) and s.kind == "nfc")
                  if self.ok and self.auto else 0)        # 컷 체크리스트에 나오는 줄 수 (편집으로 생긴 이음새는 빼고)
-        return {"seam_pending": len(pend), "seam_amb": amb, "seam_ready": ready, "seam_total": total}
+        still = bool(pend and ready and self.announce and not all(self._still_ready(tl, by, a, b) for a, b in pend))      # 정지 구간을 마저 찾는 중 (끝나면 창이 열린다)
+        return {"seam_pending": len(pend), "seam_amb": amb, "seam_ready": ready, "seam_wait": still, "seam_total": total}
 
     def _queue_kinds(self, tl, by):
         for a, b in self.pending(tl, by):
@@ -645,6 +646,8 @@ class SeamDesk:
             self._queue_kinds(tl, by)
         except Exception:      # noqa: BLE001  가벼운 분석 때문에 다른 일이 막히지 않게
             self.api._log.exception("컷 연결 판단 넣기 실패")
+        if self.announce:                    # 저장해 둔 판단·정지 결과를 그대로 쓰면 끝나는 일이 없어 알릴 때가 없었다 (중간본 58-1)
+            self._maybe_table()
         try:
             self.eye.scan()
         except Exception:      # noqa: BLE001  AI 검사 때문에 컷 연결 일이 막히지 않게
@@ -761,6 +764,7 @@ class SeamDesk:
             self._sync(sj, data)
             sj._raw = data["raw"]
             data["spoken"] = self._spoken(data, pa, ar, pb, br)
+            data["shots"] = self._shots(sj, pa, ar, pb, br)
             data["variants"] = self._trials(sj, data, ar, br, ctx)
             data.setdefault("scene", {}).update(self._talk(pa, ar, pb, br))
             ao = self.aopts(opts)
@@ -867,6 +871,11 @@ class SeamDesk:
     def _decide(self, sj, data, m, ar, br, full=False):
         """방법 m으로 계획 → 타임라인에 적용할 값 (색감 맞춤은 파일로 저장)."""
         cand = data["raw"][m["pick"]] if m.get("pick") is not None else sw.hardcut_cand(sj)
+        if m["key"] == "shot":
+            dec = sj.decide_shot(m["shot"], cand)
+            out = self._storable(sj, m, dec, cand, ar, br)
+            out["p"]["shot"] = {k: m["shot"][k] for k in ("side", "a_len", "b_from", "drop")}
+            return (out, dec) if full else out
         if m["key"] == "plain":
             out = {"method": "plain", "a_end": ar[1], "b_start": br[0], "pre": 0, "post": 0, "grade": None,
                    "p": {"method": "plain", "orig": ar + br}, "info": {}}
@@ -959,8 +968,8 @@ class SeamDesk:
         out, fams = [], {}
         # 바로 붙이기·끊어 잇기부터. 바로 붙이기가 자체 검사를 통과하면 모핑·디졸브·겹치기는 시험하지 않는다
         # (깔끔하게 자를 수 있으면 섞지 않음 — 패널에서 '다른 방법도 시험'을 누르면 전부, data["full"])
-        cheap = [v for v in vs if v["key"] in ("cut", "hardcut", "plain")]
-        rest = [v for v in vs if v["key"] not in ("cut", "hardcut", "plain")]
+        cheap = [v for v in vs if v["key"] in ("shot", "cut", "hardcut", "plain")]
+        rest = [v for v in vs if v["key"] not in ("shot", "cut", "hardcut", "plain")]
         # 카메라 따라가기 겹치기를 섞는 방법 중 맨 먼저 (중간본 37): 검사를 통과하고 매끄러우면 모핑·디졸브는 시험하지 않는다
         # — 한쪽만 카메라가 움직이는 자리는 손 작업에서도 따라가기 겹치기가 가장 나았고, 나머지 시험이 2분 넘게 걸렸다
         fol = [v for v in rest if v["key"] == "overlap" and
@@ -971,24 +980,25 @@ class SeamDesk:
         cheap = [v for v in cheap if not v.get("more")] + more
         vs = cheap + rest
         cut_ok = lambda: any(o["key"] == "cut" and (o.get("check") or {}).get("pass") for o in out)      # noqa: E731
+        shot_ok = lambda: any(o["key"] == "shot" and o["check"]["pass"] for o in out)      # noqa: E731  섞지 않고 장면 전환에서 이을 수 있으면 섞는 방법은 시험하지 않는다
         late = False                    # 위 두 후보가 아니라 더 시험한 후보만 통과: 첫 후보의 섞는 방법도 시험해 견준다 (중간본 57)
         for i, v in enumerate(vs):
             if i == len(cheap):
-                late = cut_ok() and not any(o["key"] == "cut" and o.get("rank", 0) < 2 and (o.get("check") or {}).get("pass") for o in out)
+                late = cut_ok() and not shot_ok() and not any(o["key"] == "cut" and o.get("rank", 0) < 2 and (o.get("check") or {}).get("pass") for o in out)
             if late and i >= len(cheap) and not data.get("full") and not (v["key"] in ("morph", "dissolve") and v.get("rank") == 0):
                 data["skipped"].append(v["label"])
                 data["skip_why"] = "cut_ok"
                 continue
             if v.get("more"):
-                if (cut_ok() and not data.get("full")) or v["pick"] in (data.get("spoken") or ()):
+                if ((cut_ok() or shot_ok()) and not data.get("full")) or v["pick"] in (data.get("spoken") or ()):
                     continue
                 self._more_fit(sj, data, v["pick"])
             if (i == len(cheap) and rest and not data.get("full")
                     and not (late and not data.get("no_blend"))
                     and (data.get("no_blend")         # 판단과 달리 '이어짐'으로 고른 자리: 섞는 방법은 사용자가 패널에서 고를 때만
-                         or cut_ok())):
+                         or cut_ok() or shot_ok())):
                 data["skipped"] = [x["label"] for x in rest]
-                data["skip_why"] = "override" if data.get("no_blend") else "cut_ok"
+                data["skip_why"] = "override" if data.get("no_blend") else "cut_ok" if cut_ok() else "shot_ok"
                 break
             fol_picks = [f.get("pick") for f in fol]
             if (fol and i == len(cheap) + len(fol) and not data.get("full")
@@ -1013,10 +1023,20 @@ class SeamDesk:
                 fr, z0, z1 = sj.timeline_frames(full, pad=24, method=method, plain=plain)
                 cut_at = round((z0 + len(full["a_pos"])) / sw.FPS, 3)
                 sm = [sc.small(f) for f in fr]
-                sm, z0, z1 = sc.trim_cuts(sm, z0, z1)     # 클립 안의 장면 전환은 빼고 잰다
-                score = sc.score(sm, z0, z1)
+                r0, r1 = z0, z1
+                if v["key"] != "shot":
+                    sm, z0, z1 = sc.trim_cuts(sm, z0, z1)     # 클립 안의 장면 전환은 빼고 잰다
+                dr = None
+                if v["key"] in ("cut", "morph", "dissolve", "overlap"):
+                    try:
+                        dr = sj.drift(full, fr, r0, r1)
+                    except Exception as e:      # noqa: BLE001  못 재면 전처럼
+                        self.api._log.warning("카메라 움직임 재기 실패 %s: %s", v["label"], e)
+                score = sc.score(sm, z0, z1) if v["key"] != "shot" else dict(dict.fromkeys(sc.WEIGHTS, 0.0), total=round(seamshot.SCORE + v["shot"]["drop"] / sw.FPS / 2, 3), worst={})
+                if dr:
+                    score = dict(score, drift=dr["pen"], total=round(score["total"] + dr["pen"], 3))
                 try:
-                    chk = sc.check(sm, z0, z1, cut=z0 + len(full["a_pos"]))
+                    chk = sc.check(sm, z0, z1, cut=z0 + len(full["a_pos"])) if v["key"] != "shot" else {"ratio": 0.0, "peak": 0.0, "base": 0.0, "spike": 0.0, "pass": bool(v["shot"]["still"] and not v.get("spoken"))}
                 except Exception as e:      # noqa: BLE001  검사를 못 하면 '통과 못 함'으로 (자동 적용하지 않음)
                     self.api._log.warning("자체 검사 실패 %s: %s", v["label"], e)
                     chk = {"ratio": 0.0, "peak": 0.0, "base": 0.0, "pass": False, "err": str(e)[:80]}
@@ -1044,7 +1064,7 @@ class SeamDesk:
             dec["info"]["check"] = chk
             if v["key"] in ("cut", "morph", "dissolve") and v["pick"] in (data.get("spoken") or ()):
                 v = dict(v, spoken=True)
-            out.append(dict(v, dec=dec, score=score, check=chk, ghost=gh, jump=jp, clip=clip, at=cut_at, sec=round(time.time() - t0, 1)))
+            out.append(dict(v, dec=dec, score=score, check=chk, ghost=gh, jump=jp, drift=dr, clip=clip, at=cut_at, sec=round(time.time() - t0, 1)))
         sj.forget()
         return out
 
@@ -1063,6 +1083,19 @@ class SeamDesk:
             except Exception:      # noqa: BLE001  소리를 못 재면 전처럼
                 pass
         return out
+
+    def _shots(self, sj, pa, ar, pb, br):
+        """되풀이된 부분을 빼고 영상 안의 장면 전환에서 이을 수 있는 자리 (중간본 58-1). 빼는 부분에 말소리가 있으면 spoken."""
+        from .media import tools
+        try:
+            out = seamshot.find(sj.get_a, sj.A.n, sj.raw_b, sj.B.n)
+            for t in out:
+                d, a1, b0 = t["drop"] / sw.FPS, ar[1] / TPS, br[0] / TPS
+                t["spoken"] = stillcut.spoken(tools()[0], pa, a1 - d, a1) if t["side"] == "a" else stillcut.spoken(tools()[0], pb, b0, b0 + d)
+            return out
+        except Exception as e:      # noqa: BLE001  못 찾으면 전처럼
+            self.api._log.warning("장면 전환에서 이을 자리 찾기 실패: %s", e)
+            return []
 
     @staticmethod
     def _talk(pa, ar, pb, br):
@@ -1129,7 +1162,11 @@ class SeamDesk:
             why = f"{v['where']} · {desc}"
             if hard and v["key"] == "hardcut":
                 why = "서로 다른 숏이라 끊어 잇고 색감만 맞춥니다 (이어지는 화면이 아니므로 점수보다 앞에 둠)"
-            if v.get("check") and not ok(v):
+            if v["key"] == "shot":
+                desc = "섞지 않음"
+                why = v["where"] + " · 섞지 않고 영상 안에서 화면이 바뀌는 자리에서 잇습니다" + (
+                    "" if ok(v) else " · 빼는 부분에 말소리가 있어 스스로 고르지는 않았습니다" if v.get("spoken") else " · 빼는 부분에 새로운 동작이 있어 스스로 고르지는 않았습니다")
+            elif v.get("check") and not ok(v):
                 why += (" · 앞뒤 화면이 두 겹으로 비침 (검사 통과 못 함)" if v["check"].get("ghost") else
                         f" · 컷 순간 화면이 한 장 사이에 갑자기 바뀜 (평소보다 약 {v['check']['spike']:.1f}배, 검사 통과 못 함)"
                         if v["check"].get("spike", 0) > sc.SPIKE_X else
@@ -1473,7 +1510,7 @@ class SeamDesk:
             return out
         out["methods"] = res["methods"]
         out["unsure"] = res.get("unsure") or ""
-        out["show"] = sum(1 for i in res.get("show") or [] if os.path.exists(self._clip_path(res["variants"][i])))
+        out["show"] = len(self._shown(res, (left, right)))
         out["ask"] = (left, right) in self.ask
         out["kind"] = res["kind"]
         out["skipped"] = res.get("skipped") or []
@@ -1606,7 +1643,7 @@ class SeamDesk:
         if old and (old.p.get("sharp") or 0) > 0:
             self.sharp_req[pair] = True
             self.sharp_wait.add(pair)
-        m, cand = {"key": s.p["method"], "pick": 0, "opts": {k: v for k, v in (s.p.get("opts") or {}).items()}}, dict(s.p["cand"])
+        m, cand = {"key": s.p["method"], "pick": 0, "opts": {k: v for k, v in (s.p.get("opts") or {}).items()}, "shot": s.p.get("shot")}, dict(s.p["cand"])
         key = "renew-" + "-".join(pair)
         self.busy, self.busy_pair = key, pair
         self.note[pair] = "새 화질로 다시 맞추는 중"
@@ -1716,6 +1753,14 @@ class SeamDesk:
         except Exception:      # noqa: BLE001
             self.api._log.exception("컷 연결 기록 못 함")
 
+    def _shown(self, res, pair):
+        """이어 볼 후보. 묻는 자리는 가려 둔 것만, 직접 눌러 볼 때는 시험한 방법으로 3개까지 채운다 (중간본 58-1)."""
+        if not res:
+            return []
+        vs, has = res["variants"], lambda i: os.path.exists(self._clip_path(vs[i]))      # noqa: E731
+        show = [i for i in res.get("show") or [] if has(i)]
+        return show if pair in self.ask else seampick.fill(show, vs, res.get("methods") or [], has, res.get("kind"))
+
     def picks(self, left, right):
         """후보를 보고 고르는 창에 보일 것."""
         api = self.api
@@ -1724,7 +1769,7 @@ class SeamDesk:
             pair = (left, right)
             a, b, ar, br, res = self._found(tl, by, pair)
             s = self.seam_of(tl, a, b)
-            show = [i for i in (res or {}).get("show") or [] if os.path.exists(self._clip_path(res["variants"][i]))]
+            show = self._shown(res, pair)
             if not show:
                 raise ValueError("이 자리는 보여 줄 후보 영상이 없습니다. 컷 연결 패널에서 '다른 방법도 시험해 보기'를 누르면 만듭니다")
             cur = s.p.get("vi") if s and resolve.nfc_live(s, a, b) else None
@@ -1734,7 +1779,7 @@ class SeamDesk:
             items = []
             for n, i in enumerate(show):
                 v = res["variants"][i]
-                items.append({"id": "ABC"[n], "vi": i, "name": seampick.EASY.get(v["key"], v["label"]), "note": seampick.note(v), "where": seampick.where(v, ar, br),
+                items.append({"id": "ABC"[n], "vi": i, "name": seampick.EASY.get(v["key"], v["label"]), "note": seampick.note(v, res["variants"][show[0]]), "where": seampick.where(v, ar, br),
                               "rec": n == 0 and why != "almost", "now": i == cur, "at": v.get("at") or 1.0})
             return {"left": left, "right": right, "names": [os.path.basename(by[a.media].path), os.path.basename(by[b.media].path)],
                     "why": why, "say": seampick.SAY[why], "items": items, "applied": cur, "noting": api._records.on("seam")}
@@ -2133,7 +2178,7 @@ class SeamDesk:
         o = s.p["orig"]
         sj = sw.SeamJob(by[a.media].path, o[:2], by[clip.media].path, o[2:], a_fx=self._a_fx(a), b_fx=self._b_fx(clip))
         try:
-            dec = sj.decide(s.p["cand"], s.p.get("opts") or {}, fit=s.p.get("fit"))
+            dec = sj.decide_shot(s.p["shot"], s.p["cand"]) if s.p.get("shot") else sj.decide(s.p["cand"], s.p.get("opts") or {}, fit=s.p.get("fit"))
             g = sj.b_grade(dec)
             if g is None:
                 raise RuntimeError("색감 맞춤을 다시 계산하지 못했습니다")

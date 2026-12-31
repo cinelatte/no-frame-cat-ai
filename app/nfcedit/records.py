@@ -21,7 +21,7 @@ from . import seamwork as sw
 FORM = 1                 # 꺼내는 파일의 형식 번호
 KINDS = ("seam", "clips", "prompt")
 METHOD = {**seampick.EASY, "crossfade": "디졸브"}
-SCORE = ("total", "pop", "wobble", "jerk", "blur", "tone")
+SCORE = ("total", "pop", "wobble", "jerk", "blur", "tone", "drift")
 CHECK = ("ratio", "peak", "base", "spike", "pass")
 INFO = ("shape_px", "ghost_px", "move_px", "speed")
 SCENE = ("move", "bright", "contrast", "sharp", "talk_a", "talk_b")

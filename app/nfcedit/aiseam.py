@@ -267,6 +267,8 @@ class SeamEye:
                     plan = False                          # 사용자가 바꿨거나 볼 것이 없음
                 else:
                     plan = self._plan(got)
+                    if got[5].p.get("method") == "shot":  # 장면이 바뀌는 자리에서 이은 곳은 이어지는 화면이 아니다 (중간본 58-1)
+                        w["kind"] = "shot"
             if plan is False:
                 self.drop(pair)
             elif plan:

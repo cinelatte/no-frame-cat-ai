@@ -86,6 +86,11 @@ def main():
                     except Exception:   # noqa: BLE001
                         pass
                     self.mini = False
+                try:                                             # 편집 창에 가려져 있으면 앞으로
+                    w.on_top = True
+                    w.on_top = False
+                except Exception:       # noqa: BLE001
+                    pass
                 return False                                     # 이미 떠 있던 창
             g = api._settings.get("cl_geom") or {}
             kw = {"x": g["x"], "y": g["y"]} if "x" in g and "y" in g else {}

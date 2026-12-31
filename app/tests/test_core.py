@@ -3169,6 +3169,88 @@ class SeamPickTest(unittest.TestCase):
         self.assertEqual(seampick.where({"dec": {"a_end": 4 * TPS, "b_start": 0}}, [0, 4 * TPS], [0, 9]), "자르지 않음")
 
 
+class SeamShotTest(unittest.TestCase):
+    """장면이 바뀌는 자리에서 잇기 · 생긴 카메라 움직임 · 직접 눌러 볼 때 후보 채우기 (중간본 58-1)."""
+
+    @staticmethod
+    def scene(seed, soft=9):
+        import cv2
+        import numpy as np
+        x = np.random.default_rng(seed).integers(0, 255, (270, 480, 3), dtype=np.uint8)
+        x = cv2.GaussianBlur(x, (0, 0), soft).astype(np.float32)
+        return np.clip((x - x.mean()) * (50 / x.std()) + 120, 0, 255).astype(np.uint8)
+
+    def seam(self, b_turn=20, a_turn=None, move=False, n=60):
+        """앞: 장면 S. 뒤: 살짝 다르게 다시 그린 S 가 b_turn 장 이어지다 다른 장면."""
+        import cv2
+        import numpy as np
+        S, T, U = self.scene(1), self.scene(2), self.scene(3)
+        S2 = cv2.addWeighted(S, .93, self.scene(4), .07, 0)
+        slide = lambda i: np.roll(S2, i * 9, axis=1) if move else S2      # noqa: E731
+        A = [U if a_turn is not None and i < n - a_turn else S for i in range(n)]
+        B = [slide(i) if i < b_turn else T for i in range(n)]
+        return A, B
+
+    def find(self, A, B):
+        from nfcedit import seamshot
+        return seamshot.find(lambda i: A[i], len(A), lambda i: B[i], len(B))
+
+    def test_repeat_then_turn(self):
+        t, = self.find(*self.seam(20))
+        self.assertEqual((t["side"], t["a_len"], t["b_from"], t["drop"], t["still"]), ("b", 60, 20, 20, True))
+
+    def test_front_clip_side_and_order(self):
+        t = self.find(*self.seam(30, a_turn=14))
+        self.assertEqual([(x["side"], x["a_len"], x["b_from"], x["drop"]) for x in t], [("a", 46, 0, 14), ("b", 60, 30, 30)])      # 빼는 것이 짧은 것부터
+
+    def test_not_a_place(self):
+        A, B = self.seam(20)
+        self.assertEqual(self.find(A, [self.scene(7)] * 60), [])      # 처음부터 다른 장면
+        self.assertEqual(self.find(A, [B[0]] * 60), [])                # 전환이 없음
+        self.assertEqual(self.find(*self.seam(50)), [])                # 전환이 너무 멀다
+        self.assertEqual(self.find(*self.seam(20, n=26)), [])          # 전환 뒤에 남는 것이 거의 없음
+
+    def test_new_action_is_not_auto(self):
+        t = self.find(*self.seam(20, move=True))
+        self.assertTrue(t and not t[0]["still"])
+
+    def test_drift(self):
+        import cv2
+        import numpy as np
+        from nfcedit import seamscore as sc
+        S = cv2.resize(self.scene(5, 2.5), (960, 540), interpolation=cv2.INTER_CUBIC)
+
+        def zoom(k, dx=0):
+            return cv2.warpAffine(S, np.float32([[k, 0, 480 * (1 - k) + dx], [0, k, 270 * (1 - k)]]), (960, 540), borderMode=cv2.BORDER_REFLECT)
+        d = sc.drift(S, zoom(.984, 6), S, S, S, S, 24, 0.0)          # 멈춘 화면이 1초 동안 1.6% 물러남
+        self.assertGreater(d["px"], 12); self.assertGreater(d["pen"], .8)
+        self.assertLess(sc.drift(S, S, S, S, S, S, 24, 0.0)["px"], 1)
+        e = sc.drift(S, zoom(.984, 6), S, S, S, S, 24, 9.0)            # 원래 카메라가 크게 움직이는 화면이면 묻힌다
+        self.assertEqual(e["pen"], 0)
+        self.assertLess(sc.drift(S, zoom(.97), S, zoom(.97), S, S, 24, 0.0)["pen"], .05)      # 원본에 있던 움직임은 빼고 잰다
+        self.assertIsNone(sc.drift(np.zeros_like(S), np.zeros_like(S), S, S, S, S, 24, 0.0))
+
+    def test_fill(self):
+        from nfcedit import seampick
+        v = SeamPickTest.v
+        vs = [v("shot", .8), v("cut", 28, ok=False, peak=9, spike=9), v("cut", 31, ok=False, a=90, peak=9), v("hardcut", 34, ok=False), v("plain", 35, ok=False)]
+        ms = [{"vi": i} for i in range(5)]
+        self.assertEqual(seampick.fill([0], vs, ms, lambda i: True), [0, 1, 3])
+        self.assertEqual(seampick.fill([0], vs, ms, lambda i: i < 3), [0, 1, 2])      # 영상이 없는 것은 빼고, 자리가 다른 것으로
+        self.assertEqual(seampick.fill([], vs, ms, lambda i: True, {"hardcut": True}), [])
+        self.assertIn("추천보다 많이 어색함", seampick.note(vs[1], vs[0]))
+        self.assertIn("되풀이된 부분을 빼고", seampick.note(vs[0], vs[0]))
+
+    def test_watch_only_new(self):
+        import types
+        from nfcedit import seams
+        d = types.SimpleNamespace(watch=set(), announce=False, _table_told=1, _kinds_at=1, boundaries=lambda tl, by: [(types.SimpleNamespace(id=x), types.SimpleNamespace(id=y)) for x, y in (("a", "b"), ("b", "n"), ("n", "c"), ("c2", "d"))])
+        p = types.SimpleNamespace(timeline=None, media_by_id=lambda: {})
+        seams.SeamDesk.watch_import(d, p, None, {"n"})
+        self.assertEqual(d.watch, {("b", "n"), ("n", "c")})             # 갈라져서 새 번호가 된 클립의 다른 이음새는 올리지 않는다
+        self.assertTrue(d.announce and d._table_told is None)
+
+
 class RecordsTest(unittest.TestCase):
     """기록 관리 (중간본 58): 이음새마다 하나로 모으기 · 끄기 · 지우기 · 이름 없는 숫자만 꺼내기 · 프롬프트 되돌리기."""
 

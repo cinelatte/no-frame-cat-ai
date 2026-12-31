@@ -672,13 +672,14 @@ class Api:
         paths = sorted({os.path.abspath(p) for p in paths}, key=_natural)
         have = {m.path for m in self._ed.project.media}
         fps = self._ed.timeline.fps
-        new, errors = [], []
+        new, errors, again = [], [], []
         todo = []
         for p in paths:
             if not p.lower().endswith(mediamod.EXTS):
                 errors.append(f"지원하지 않는 파일: {os.path.basename(p)}")
                 continue
             if p in have:
+                again.append(p)
                 continue
             todo.append(p)
         frame = self._ed.timeline.frame
@@ -726,6 +727,8 @@ class Api:
             ask = self._diag.on_import(new)
             if ask:
                 self._notify({"type": "diag_ask", **ask})
+        if again:                                # 이미 목록에 있는 파일: 말없이 넘기지 않고 타임라인에 또 넣을지 묻는다 (중간본 58-1)
+            self._notify({"type": "again", "ids": [next(m.id for m in self._ed.project.media if m.path == p) for p in again], "names": [os.path.basename(p) for p in again]})
         return self._changed({"added": len(new), "errors": errors})
 
     def _look(self, p):
@@ -842,6 +845,8 @@ class Api:
         by = self._ed.project.media_by_id()
         tl = self._ed.timeline
         with self._lock:
+            made = []
+            old = {c.id for _, c in tl.clips()}
             for mid in media_ids:
                 m = by[mid]
                 if at is None:
@@ -856,6 +861,7 @@ class Api:
                     items = []
                     if m.kind in ("video", "image"):
                         items.append((track or tl.first("video").id, Clip(new_id("c"), 0, dur, media=m.id, src_in=src, link=link)))
+                        made.append(items[-1][1].id)
                     if m.audio:
                         items.append((tl.first("audio").id, Clip(new_id("c"), 0, dur, media=m.id, src_in=src, link=link)))
                     at = (at + tl.frame // 2) // tl.frame * tl.frame if split else self._edge_near(tl, at)
@@ -864,6 +870,9 @@ class Api:
             ops.check(tl, self._ed.media_dur())
             label = "갈라 끼워 넣기" if split else "이미지 넣기" if all(by[i].kind == "image" for i in media_ids) else "타임라인에 넣기"
             self._ed.history.commit(replace(self._ed.project, timeline=ops.pack(tl)), label)
+            if at is None:
+                made = [c.id for _, c in tl.clips() if c.id not in old]
+            self._seams.watch_import(self._ed.project, None, set(made))      # 목록에서 넣은 컷의 이음새도 컷 체크리스트에 (중간본 58-1)
         return self._changed()
 
     @safe

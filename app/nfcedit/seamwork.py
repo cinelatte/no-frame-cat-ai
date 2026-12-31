@@ -39,7 +39,7 @@ CAD_VER = 1
 
 DEFAULT_OPTS = {"color": True, "align": True, "morph": True, "sharp": True, "speed": True, "blend": "auto"}
 METHOD_NAMES = {"auto": "자동", "morph": "모핑", "dissolve": "디졸브", "cut": "바로 붙이기", "overlap": "멈춘 구간 겹치기",
-                "hardcut": "하드컷 (색감만)", "plain": "그냥 붙이기"}
+                "hardcut": "하드컷 (색감만)", "plain": "그냥 붙이기", "shot": "장면이 바뀌는 자리에서 잇기"}
 
 
 def ready():
@@ -245,6 +245,27 @@ class SeamJob:
         d = self._finish(self.plan(cand, o, method), cand, o, method)
         d["fit"] = self.fit
         return d
+
+    def decide_shot(self, t, cand, method="opencv"):
+        """장면이 바뀌는 자리에서 잇기: 색감만 맞추고(되풀이된 부분끼리 견주어 정한다) 처리 구간 없이 자른다. t: seamshot.find 결과 하나."""
+        d = self.decide(cand, {"morph": False, "align": False, "speed": False, "sharp": False}, method)
+        a_len = t["a_len"] if t["side"] == "a" else self.A.n
+        return dict(d, a_end=(self.a0 + a_len) * FRAME, b_start=(self.b0 + t["b_from"]) * FRAME, pre=0, post=0, a_pos=[], b_pos=[], ramp=None, fit=None)
+
+    def drift(self, dec, fr, z0, z1):
+        """이어 본 화면(fr)에 원본에 없던 카메라 움직임이 생겼는지 (중간본 58-1)."""
+        from . import seamscore as sc
+        if not (0 < z0 < z1 < len(fr)):
+            return None
+        a1 = frames(dec["a_end"]) - self.a0 - 1                     # 앞 영상에서 나간 마지막 장
+        b0 = frames(dec["b_start"]) - self.b0
+        a0, b1 = a1 - len(dec["a_pos"]), min(self.B.n - 1, b0 + len(dec["b_pos"]))
+        if min(a0, b0) < 0 or a1 >= self.A.n:
+            return None
+        k = 12
+        q = max(sc.speed(self.get_a(max(0, a0 - k)), self.get_a(a0), min(k, a0)) if a0 >= 4 else 0.0,
+                sc.speed(self.raw_b(b1), self.raw_b(min(self.B.n - 1, b1 + k)), min(k, self.B.n - 1 - b1)) if self.B.n - 1 - b1 >= 4 else 0.0)
+        return sc.drift(fr[z0 - 1], fr[z1], self.get_a(a0), self.get_a(a1), self.raw_b(b0), self.raw_b(b1), z1 - z0 + 1, q)
 
     def decide_family(self, cand, opts=None, method="opencv", fit=None):
         """같은 자를 지점에서 모핑·디졸브·바로 붙이기 셋을 한 번의 계산으로 (decide를 셋 부른 것과 같은 결과).
@@ -883,7 +904,7 @@ def methods(sj, result, method="opencv"):
 
 
 VARIANT_NAMES = {"morph": "모핑", "dissolve": "디졸브", "cut": "바로 붙이기", "overlap": "멈춘 구간 겹치기",
-                 "hardcut": "하드컷 (색감만)", "plain": "그냥 붙이기"}
+                 "hardcut": "하드컷 (색감만)", "plain": "그냥 붙이기", "shot": "장면이 바뀌는 자리에서 잇기"}
 
 
 def variants(result, top=2):
@@ -891,6 +912,10 @@ def variants(result, top=2):
     멈춘 구간 겹치기 후보, 하드컷(색감만), 그냥 붙이기."""
     cands = result["cands"]
     out = []
+    for t in (result.get("shots") or [])[:1]:      # 되풀이된 앞(끝)부분을 빼고 영상 안의 장면 전환에서 잇기 (중간본 58-1)
+        i = next((i for i, c in enumerate(cands) if c["kind"] == "cut"), None)
+        out.append({"key": "shot", "pick": i, "opts": {}, "rank": 0, "shot": dict(t), "spoken": bool(t.get("spoken")), "label": VARIANT_NAMES["shot"],
+                    "where": f"{'뒤 영상 앞' if t['side'] == 'b' else '앞 영상 끝'} {round(t['drop'] / FPS, 2)}초(되풀이된 부분)를 뺌"})
     skip = {int(k) for k, v in (result.get("sync") or {}).items() if v.get("repeat")}
     cuts = [i for i, c in enumerate(cands) if c["kind"] == "cut" and not c.get("sync")][:top]
     for r, i in enumerate(cuts):

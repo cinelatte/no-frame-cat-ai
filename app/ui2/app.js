@@ -118,7 +118,9 @@ function renderTop() {
   $("bSeamTable").title = v.cl_open ? "컷 체크리스트 창 닫기" : "컷 체크리스트 창 열기";
   $("bSeamTable").classList.toggle("warnbtn", !!pend);
   $("seamBanner").hidden = !pend;
-  $("sbText").innerHTML = v.seam_ready
+  $("sbText").innerHTML = v.seam_wait
+    ? `<b>컷 연결 ${pend}곳 판단이 끝났고, 정지 구간을 찾는 중입니다.</b> 끝나면 컷 체크리스트가 열립니다.`
+    : v.seam_ready
     ? `<b>컷 연결 ${pend}곳 판단이 끝났습니다</b>${amb ? ` · <span class="ambTxt">❓ 애매한 곳 ${amb}곳</span>` : ""} — 작업 전에 컷 체크리스트에서 확인해 주세요. 확인하기 전에는 아무것도 자르거나 바꾸지 않습니다.`
     : `<b>컷 연결 ${pend}곳을 살펴보는 중…</b> 끝나면 컷 체크리스트가 열립니다.`;
   $("sbOpen").disabled = !v.seam_ready;
@@ -263,7 +265,7 @@ function loadNfc() {
     S.nfcD = r.seam; renderInspector();
   });
 }
-const NFC_METHOD = { morph: "모핑", dissolve: "디졸브", cut: "바로 붙이기", overlap: "멈춘 구간 겹치기", hardcut: "하드컷 (색감만)", plain: "그냥 붙이기" };
+const NFC_METHOD = { morph: "모핑", dissolve: "디졸브", cut: "바로 붙이기", overlap: "멈춘 구간 겹치기", hardcut: "하드컷 (색감만)", plain: "그냥 붙이기", shot: "장면이 바뀌는 자리에서 잇기" };
 function nfcInspector(body) {
   const d = S.nfcD;
   $("insTitle").textContent = "컷 연결";
@@ -315,11 +317,13 @@ function nfcInspector(body) {
     return `<button class="nfcm${on ? " on" : ""}" data-nfc="method" data-m="${m.key}" data-pick="${m.pick == null ? "" : m.pick}" data-vi="${m.vi ?? ""}">
       <span class="t">${i === 0 ? '<span class="rec">추천</span>' : `${i + 1}.`} ${esc(m.label || NFC_METHOD[m.key] || m.key)}${on ? " · 지금" : ""}<span class="sc">${m.pinned ? "서로 다른 숏" : m.score != null ? "점수 " + m.score.toFixed(2) : ""}</span></span>
       <span class="w">${esc(m.why)}</span></button>`;
-  }).join("") + `</div><div class="note">점수는 컷 연결 부분이 그 영상의 평소 모습보다 얼마나 어색한지입니다 (낮을수록 매끄러움). 화면이 갑자기 바뀜·모양이 흐물흐물 일그러짐·움직임이 멈칫하거나 빨라짐·두 화면이 겹쳐 흐려 보임·밝기가 갑자기 바뀜을 재고, 정도는 조금·눈에 띔·심함으로 보여 줍니다. 점수가 비슷하면 화면을 덜 건드리는 바로 붙이기를 먼저 둡니다.</div>`;
+  }).join("") + `</div><div class="note">점수는 컷 연결 부분이 그 영상의 평소 모습보다 얼마나 어색한지입니다 (낮을수록 매끄러움). 화면이 갑자기 바뀜·모양이 흐물흐물 일그러짐·움직임이 멈칫하거나 빨라짐·두 화면이 겹쳐 흐려 보임·밝기가 갑자기 바뀜·카메라가 저절로 움직임을 재고, 정도는 조금·눈에 띔·심함으로 보여 줍니다. 점수가 비슷하면 화면을 덜 건드리는 바로 붙이기를 먼저 둡니다.</div>`;
   if (skipped.length) h += `<div class="note">${d.skip_why === "override"
       ? `앱은 다른 숏으로 봤는데 컷 체크리스트에서 '이어짐'으로 고른 자리라, 섞는 방법(${esc(skipped.join(", "))})은 자동으로 쓰지 않았습니다.`
       : d.skip_why === "follow_ok"
       ? `카메라 따라가기 겹치기가 검사를 통과하고 매끄러워 다른 방법(${esc(skipped.join(", "))})은 시험하지 않았습니다.`
+      : d.skip_why === "shot_ok"
+      ? `영상 안에서 화면이 바뀌는 자리에서 섞지 않고 이을 수 있어 섞는 방법(${esc(skipped.join(", "))})은 시험하지 않았습니다.`
       : `바로 붙이기가 검사를 통과해 섞는 방법(${esc(skipped.join(", "))})은 시험하지 않았습니다 — 깔끔하게 자를 수 있으면 섞지 않습니다.`}</div>
     <div class="btnCol"><button data-nfc="more">다른 방법도 시험해 보기</button></div>`;
   const o = (cur && cur.opts) || {};
@@ -1512,6 +1516,8 @@ window.nfc = {
     else if (e.type === "ailimit") toast(e.text, { buttons: [{ label: "한도 올리기", fn: () => aiDialog(e.pv, { focus: "limit" }) }] });
     else if (e.type === "aieval") { if (e.ok) aiEvalResult(); else toast("AI 검사 시험: " + e.text, { err: true, long: true }); }
     else if (e.type === "seam_still") stillToast(e);
+    else if (e.type === "again") toast(e.names.length > 1 ? `이미 미디어 목록에 있는 영상 ${e.names.length}개입니다. 타임라인 끝에 한 번 더 넣을까요?` : `${e.names[0]}은(는) 이미 미디어 목록에 있습니다. 타임라인 끝에 한 번 더 넣을까요?`,
+      { sticky: true, buttons: [{ label: "타임라인에 넣기", fn: () => api.add_to_timeline(e.ids, null).then(apply) }, { label: "그대로 두기", fn: () => {} }] });
     else if (e.type === "seam_table") openChecklistSoon();        // 분석이 끝나면 체크리스트 창을 저절로 (첫 확인 전 줄을 골라)
     else if (e.type === "cl") { if (S.v) { S.v.cl_open = !!e.open; renderTop(); } }
     else if (e.type === "goto") { seek(e.t, true); follow(); if (e.text) status(e.text); }   // 타임라인도 그 자리로 (재생 바가 화면 안에)

@@ -26,7 +26,9 @@ NEAR = 0.4               # 이만큼 안의 점수 차이는 '비슷함'
 GAP = 0.8                # 검사는 못 넘었지만 점수는 이만큼 넘게 더 좋으면 '서로 다름'
 PEAK, SPIKE = 2.2, 6.0   # 그런 후보라도 컷 순간 변화가 이보다 크면 보여 주지 않는다 (눈에 띄게 튐)
 KEEP = 400               # 남겨 둘 기록 영상 묶음 수
-EASY = {"cut": "바로 붙이기", "dissolve": "짧게 섞기", "morph": "모양을 옮겨 잇기", "overlap": "천천히 겹치기", "plain": "그냥 붙이기", "hardcut": "색만 맞춰 붙이기"}
+EASY = {"cut": "바로 붙이기", "dissolve": "짧게 섞기", "morph": "모양을 옮겨 잇기", "overlap": "천천히 겹치기", "plain": "그냥 붙이기", "hardcut": "색만 맞춰 붙이기", "shot": "장면이 바뀌는 자리에서 잇기"}
+
+MIX = ("shot", "cut", "dissolve", "morph", "overlap")
 
 
 class Tape:
@@ -93,12 +95,12 @@ def judge(variants, methods, kind=None):
         return "", []
     vs = [(m["vi"], variants[m["vi"]]) for m in methods]
     top_i, top = vs[0]
-    mix = [(i, v) for i, v in vs if v["key"] in ("cut", "dissolve", "morph", "overlap")]
+    mix = [(i, v) for i, v in vs if v["key"] in MIX]
     s = lambda v: v["score"]["total"]      # noqa: E731
     good = [(i, v) for i, v in mix if _ok(v)]
     soft = sorted([(i, v) for i, v in mix if not _ok(v) and _soft(v)], key=lambda x: s(x[1]))
     why = ""
-    if _ok(top) and top["key"] in ("cut", "dissolve", "morph", "overlap"):
+    if _ok(top) and top["key"] in MIX:
         if soft and s(soft[0][1]) <= s(top) - GAP:
             why = "differ"
         elif top.get("more") and any(not v.get("more") and s(v) <= s(top) + 0.3 for _, v in soft):
@@ -123,6 +125,25 @@ def judge(variants, methods, kind=None):
     return why, out
 
 
+def fill(show, variants, methods, has, kind=None):
+    """사용자가 직접 눌러 볼 때: 보여 줄 것이 3개가 안 되면 시험한 다른 방법으로 채운다 (못한 까닭은 note가 붙인다)."""
+    if (kind or {}).get("hardcut"):
+        return show
+    out = list(show)
+    for strict in (True, False):               # 방법이 다른 것부터, 모자라면 자르는 자리가 다른 것
+        for m in methods:
+            i = m["vi"]
+            v = variants[i]
+            if len(out) >= MAX or i in out or not has(i):
+                continue
+            if any((variants[j]["key"] == v["key"]) if strict else (variants[j]["key"], _spot(variants[j])) == (v["key"], _spot(v)) for j in out):
+                continue
+            if v["key"] == "plain" and any(variants[j]["key"] == "hardcut" for j in out):
+                continue                       # 색만 맞춘 것과 거의 같은 화면
+            out.append(i)
+    return out
+
+
 SAY = {"differ": "점수로는 뚜렷이 갈리지 않는 자리입니다. 이어 보고 더 자연스러운 쪽을 골라 주세요.",
        "close": "비슷하게 나온 방법이 있는 자리입니다. 이어 보고 더 자연스러운 쪽을 골라 주세요.",
        "almost": "완전히 깔끔한 방법은 찾지 못해 지금은 그냥 붙여 두었습니다. 아래에서 괜찮은 것이 있으면 골라 주세요.",
@@ -136,19 +157,27 @@ def where(v, ar, br):
     return ", ".join(x for x in t if x) + "를 자름" if any(t) else "자르지 않음"
 
 
-def note(v):
-    """후보 한 줄 설명 (사용자 말로)."""
+def note(v, best=None):
+    """후보 한 줄 설명 (사용자 말로). best: 추천한 것 (많이 못하면 그렇다고 적는다)."""
     f = v["dec"]
     n = (v.get("ghost") or {}).get("n") or 0
     c = v.get("check") or {}
-    t = {"cut": "섞지 않고 이 자리에서 잘라 붙임", "dissolve": f"{max(n, 2)}장 동안 살짝 섞음", "morph": f"{max(n, 2)}장 동안 모양을 옮김",
+    t = {"shot": "되풀이된 부분을 빼고 화면이 바뀌는 자리에서 이음 (섞지 않음)", "hardcut": "자르지 않고 색만 맞춰 붙임", "plain": "아무 처리 없이 붙임",
+         "cut": "섞지 않고 이 자리에서 잘라 붙임", "dissolve": f"{max(n, 2)}장 동안 살짝 섞음", "morph": f"{max(n, 2)}장 동안 모양을 옮김",
          "overlap": f"{f['pre'] // sw.FRAME + 1 if not n else n}장 동안 겹쳐 넘김"}.get(v["key"], "")
-    if c.get("ghost"):
+    if v["key"] == "shot":
+        if not (v.get("shot") or {}).get("still", True):
+            t += " · 빼는 부분에 새로운 동작이 있음"
+    elif c.get("ghost"):
         t += " · 두 겹으로 비침"
     elif not _ok(v):
-        t += " · 컷 순간이 조금 튈 수 있음"
+        t += " · 컷 순간이 튀어 보임" if c.get("peak", 0) > PEAK or c.get("spike", 0) > SPIKE or v["score"]["total"] > 5 else " · 컷 순간이 조금 튈 수 있음"
+    if (v.get("drift") or {}).get("pen", 0) >= .5:
+        t += " · 카메라가 저절로 움직이는 것처럼 보임"
     if v.get("spoken"):
-        t += " · 말소리가 조금 잘림"
+        t += " · 말소리가 잘림" if v["key"] == "shot" else " · 말소리가 조금 잘림"
+    if best and best is not v and _ok(best) and v["score"]["total"] > best["score"]["total"] + 2:
+        t += " · 추천보다 많이 어색함"
     return t
 
 
@@ -156,10 +185,9 @@ def note(v):
 def method_rows(res):
     """시험한 방법마다 남길 것: 점수·검사·두 겹·한 군데 튐·자른 자리."""
     return [{"vi": i, "key": v["key"], "pick": v.get("pick"), "label": v["label"], "score": v["score"], "check": v.get("check"),
-             "ghost": v.get("ghost"), "jump": v.get("jump"), "spoken": bool(v.get("spoken")), "a_end": v["dec"]["a_end"], "b_start": v["dec"]["b_start"], "pre": v["dec"]["pre"], "post": v["dec"]["post"],
+             "ghost": v.get("ghost"), "jump": v.get("jump"), "drift": v.get("drift"), "spoken": bool(v.get("spoken")), "a_end": v["dec"]["a_end"], "b_start": v["dec"]["b_start"], "pre": v["dec"]["pre"], "post": v["dec"]["post"],
              "at": v.get("at"), "info": {k: (v["dec"].get("info") or {}).get(k) for k in ("shape_px", "ghost_px", "move_px", "speed", "follow", "sharp")}}
             for i, v in enumerate(res.get("variants") or [])]
-
 
 
 class Notes:
