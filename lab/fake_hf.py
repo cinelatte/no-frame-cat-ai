@@ -1,5 +1,5 @@
 """가짜 Higgsfield CLI (시험용). 공식 문서(1.2.5)에 적힌 명령과 답의 모양을 흉내 낸다. 상태는 NFC_FAKE_HF 폴더에.
-    환경: NFC_FAKE_HF=폴더 · NFC_FAKE_HF_VIDEO=돌려줄 영상들(|로 나눔) · mode.txt에 login|workspace|poor|nsfw2|net|slow (여러 개는 쉼표)"""
+    환경: NFC_FAKE_HF=폴더 · NFC_FAKE_HF_VIDEO=돌려줄 영상들(|로 나눔) · mode.txt에 login|workspace|poor|nsfw2|blood|deny|net|slow (여러 개는 쉼표)"""
 import json, os, sys, time, uuid
 D = os.environ["NFC_FAKE_HF"]; os.makedirs(D, exist_ok=True); F = os.path.join(D, "s.json")
 try: S = json.load(open(F, encoding="utf-8"))
@@ -43,6 +43,7 @@ if a[0] == "generate" and a[1] in ("cost", "create"):
     c = {"480p": 3, "720p": 8, "1080p": 16, "4k": 28}[f["resolution"][0]] * int(f.get("duration", ["4"])[0])
     if a[1] == "cost": end({"credits": c, "credits_exact": float(c)})
     if "poor" in M: end(rc=1, err="Error: Higgsfield API error (HTTP 402): insufficient credits")
+    if "deny" in M: end(rc=1, err="Error: Higgsfield API error (HTTP 422): prompt flagged by content moderation")
     if "net" in M: end(rc=1, err="Error: higgsfield: request failed (no response received)")
     j = str(uuid.uuid4()); n = len(S["jobs"]); S["credits"] -= c
     S["jobs"][j] = {"at": time.time(), "n": n, "args": a, "wait": 1.0 + .8 * (n % 4) + (30 if "slow" in M else 0)}; end([j])
@@ -51,7 +52,7 @@ if a[:2] == ["generate", "get"]:
     if not j: end(rc=1, err="Error: job not found")
     o = {"id": a[2], "job_type": "seedance_2_5", "status": "in_progress", "params": {}}
     if time.time() - j["at"] > j["wait"]:
-        if "nsfw2" in M and j["n"] % 4 == 1: o["status"] = "nsfw"
+        if "nsfw2" in M and j["n"] % 4 == 1 or "blood" in M and "blood" in " ".join(j["args"]): o["status"] = "nsfw"
         else:
             vs = os.environ["NFC_FAKE_HF_VIDEO"].split("|"); o.update(status="completed", result_url=f"http://127.0.0.1:{os.environ['NFC_FAKE_HF_PORT']}/" + os.path.basename(vs[j["n"] % len(vs)]))
     end(o)

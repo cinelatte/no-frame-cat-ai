@@ -108,11 +108,14 @@ if os.environ.get("NFC_DEV_FAKE_AI"):            # 시험: 진짜 API 대신 가
             elif _json.dumps("마지막으로 읽는 검사원입니다")[1:-1] in s:
                 t = os.environ.get("NFC_DEV_READ") or '{"problems": []}'
             elif _json.dumps("무엇을 찾을지 정하는 사람입니다")[1:-1] in s:              # 사전에서 찾을 말 (59)
-                t = os.environ.get("NFC_DEV_PLAN") or '{"els": [{"name": "주먹 내리기", "ko": ["주먹", "연설"], "en": ["fist", "lowers his hand"]}], "leave": ["표정"], "scene": ["연설"], "topics": ["body"], "form": "실사"}'
+                t = os.environ.get("NFC_DEV_PLAN") or '{"els": [{"name": "주먹 내리기", "words": [{"ko": "주먹", "en": ["fist"]}, {"ko": "연설", "en": ["speech", "lowers his hand"]}]}], "must": [{"name": "이마의 피", "words": [{"ko": "이마", "en": ["forehead"]}, {"ko": "피", "en": ["blood"]}]}, {"name": "carousel", "words": [{"ko": "회전목마", "en": ["carousel", "merry-go-round"]}]}], "leave": ["표정"], "scene": ["연설"], "topics": ["body"], "form": "실사"}'
             elif _json.dumps("참고할 항목을 고르는 사람입니다")[1:-1] in s:
                 ids = __import__("re").findall(r"\\n(\d\d [^|\\]{1,12}?) \|", _json.dumps(_json.loads(s), ensure_ascii=False))
                 _tn["ids"] = ids[:2]
                 t = _json.dumps({"pick": [{"id": i, "el": "주먹 내리기"} for i in ids[:2]]}, ensure_ascii=False)
+            elif _json.dumps("생성이 거부된 '지금 프롬프트'에서")[1:-1] in s:             # 거부된 글을 중립적인 말로 (59-1)
+                p = next(x["text"] for m in body["messages"] for x in m["content"] if x.get("text", "").startswith("지금 프롬프트 (내용")) if pv == "claude" else ""
+                t = _json.dumps({"prompt": p.split("\n", 1)[1].replace("A line of blood runs down his forehead", "A thin dark line runs down his forehead"), "about": "피를 어두운 줄로 바꿨습니다.", "ask": [], "lines": [], "used": [], "fresh": []}, ensure_ascii=False)
             elif "FAIL TEST" in s:                       # 연결 컷 생성: 처음 답에는 없는 첨부 번호가 있고, 지적받으면 고친다
                 _tn["o"] = _tn.get("o", 0) + 1
                 shot = "THE SHOT\\nHe lowers his right hand, on the left side of the frame, out of sight behind the lectern at 2 seconds." + (" He looks at @이미지 9." if _tn["o"] % 2 else "")

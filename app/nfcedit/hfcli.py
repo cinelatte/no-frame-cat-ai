@@ -90,6 +90,8 @@ def explain(rc, text):
         return HfError("Higgsfield가 잠시 요청을 막았습니다. 30초쯤 뒤에 다시 해 주세요", "busy")
     if re.search(r"no response received|timed? ?out|connection|dial tcp|no such host|network|tls|eof", low):
         return HfError("Higgsfield에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요", "net")
+    if re.search(r"nsfw|moderat|content policy|policy violation|sensitive content|inappropriate|flagged", low):
+        return HfError(STOPPED["nsfw"], "refused")
     if "unknown model" in low:
         return HfError("이 CLI에는 아직 이 모델이 없습니다", "missing")
     t = re.sub(r"^Error:\s*", "", t).split(" Hint:")[0].strip()
@@ -246,6 +248,11 @@ def create(args, log=None):
     if not m:
         raise HfError("요청은 보냈지만 작업 번호를 받지 못했습니다", "net")
     return m[0]
+
+
+def refused(r):
+    """내용 때문에 거부된 영상인지 (저작권·일반 실패는 아님)."""
+    return r.get("st") == "stop" and str(r.get("why") or "").startswith(STOPPED["nsfw"])
 
 
 def get(job, log=None):

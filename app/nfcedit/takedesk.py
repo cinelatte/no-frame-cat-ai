@@ -90,7 +90,7 @@ class TakeDesk:
         for i, r in enumerate(self.of(root), 1):
             st = "gone" if r["st"] == "done" and not os.path.exists(r["path"]) else r["st"]
             left = DRAFT_DAYS - (now - r["at"]) / 86400
-            out.append({"id": r["id"], "n": r.get("n") or i, "st": st, "why": r.get("why", ""), "name": os.path.basename(r.get("path") or ""), "dur": r.get("dur"), "size": r.get("size"), "res": r.get("res", ""), "src": r["src"],
+            out.append({"id": r["id"], "n": r.get("n") or i, "st": st, "why": r.get("why", ""), "refused": hfcli.refused(r), "name": os.path.basename(r.get("path") or ""), "dur": r.get("dur"), "size": r.get("size"), "res": r.get("res", ""), "src": r["src"],
                         "min": int((now - r["at"]) / 60), "placed": bool(r.get("placed")), "img": self.poster(r) if st == "done" else "", "final": bool(r.get("from")),
                         "draft": st == "done" and r["src"] == "cli" and bool(r.get("draft")) and left > 0, "left": max(0, int(left)),
                         "hd": any(x.get("from") == r["id"] and x["st"] in ("run", "done") for x in self._rows())})
@@ -104,6 +104,11 @@ class TakeDesk:
             except (ValueError, OSError, cv2.error):
                 self._poster[k] = ""
         return self._poster[k]
+
+    def denied(self, root, text):
+        """이 글(보낸 표기)로 만들다가 내용 때문에 거부된 영상 수."""
+        t = text.strip()
+        return sum(1 for r in self.of(root) if hfcli.refused(r) and not r.get("from") and t in [str(a).strip() for a in r.get("args") or []])
 
     def drafts(self):
         """고화질로 완성할 수 있는 초안 파일들 (클립 메뉴에 쓴다)."""
@@ -304,6 +309,8 @@ class TakeDesk:
         self.api._log.info("생성 요청: %s · %s · %d초 · %s · %d개 중 %d개 받아들여짐 · 한 개 %.1f크레딧", q.what["model"], q.what["res"], q.what["sec"], "초안 완성" if q.what["from"] else "새로", count, made, q.each)
         if made:
             self._watch()
+        if err and err.code == "refused" and not q.what["from"]:
+            desk.refuse()
         if err and not made and err.code != "net":
             q.used = False                                       # 하나도 받아들여지지 않았으면 같은 비용표로 다시 누를 수 있다
             raise err

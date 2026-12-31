@@ -2190,6 +2190,12 @@ class Api:
         return {"order": r, "usd": r.pop("usd", 0), "lines": r.pop("lines", 0)}
 
     @safe
+    def order_soften(self):
+        """내용 때문에 거부된 글에서 직접적인 표현만 중립적인 말로 (중간본 59-1)."""
+        r = self._order.soften()
+        return {"order": r, "usd": r.pop("usd", 0), "lines": r.pop("lines", 0)}
+
+    @safe
     def order_back(self):
         return {"order": self._order.back()}
 

@@ -92,7 +92,7 @@ try:
         ck(f'[data-odswap="{x}"]').select_option(v["items"][0]["token"]); idle(); wait(300)
     v = od(); check("고르면 이번 번호로 바뀌고 고칠 것이 없음", not v["left"] and not [c for c in v["check"] if c["lv"] == "bad"], [c for c in v["check"] if c["lv"] == "bad"])
     ck("#odText").fill(v["text"] + "\nHe walks toward the wall at 9 seconds with blood."); wait(1200)
-    lv = [(c["lv"], c["hit"]) for c in od()["check"] if c["lv"] != "ok"]; check("직접 고치면 바로 검사: 시간·거부될 말·주의할 말", ("bad", "9") in lv and ("bad", "blood") in lv and ("warn", "toward") in lv, lv)
+    lv = [(c["lv"], c["hit"]) for c in od()["check"] if c["lv"] != "ok"]; check("직접 고치면 바로 검사: 시간·직접적인 말·주의할 말", ("bad", "9") in lv and ("ok", "blood") in [(c["lv"], c["hit"]) for c in od()["check"]] and ("warn", "toward") in lv, lv)
     page.screenshot(path=OUT + "/5_check.png"); ck("#odText").fill(v["text"]); wait(1200)
     page.click("#odCopy"); wait(500); c = ev("navigator.clipboard.readText()"); check("복사", c.strip() == v["text"].strip())
     page.click("#odMcp"); wait(500); c = ev("navigator.clipboard.readText()"); check("MCP 표기로 복사", "<<<video_1>>>" in c and "@동영상" not in c)

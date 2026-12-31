@@ -313,29 +313,44 @@ def stems(w):
     return [x for x in dict.fromkeys(out) if x != w.lower()]
 
 
+def _ideas(c, e):
+    """한 요소의 말들을 뜻이 같은 것끼리 묶는다 (피·blood는 하나, 이마는 따로). → [[말, …], …]"""
+    groups = []
+    for w in dict.fromkeys([*e.get("ko", []), *e.get("en", [])]):
+        ko, en, _m = c.expand(w)
+        me = {norm(x).lower() for x in (w, *ko, *en, *(stems(w) if re.search("[A-Za-z]", w) else ()))}
+        me |= {norm(x).lower() for p in e.get("pairs", []) if w in p for x in p}                  # AI가 준 한국어·영어 짝은 한 뜻
+        same = [g for g in groups if g[1] & me]
+        for g in same:
+            groups.remove(g)
+        groups.append(([x for g in same for x in g[0]] + [w, *(stems(w) if re.search("[A-Za-z]", w) else ())], me.union(*(g[1] for g in same))))
+    return [list(dict.fromkeys(g[0])) for g in groups]
+
+
 def gather(c, elements, model="seedance", form="실사", scene=(), top=20):
-    """요소들 [{name, ko, en}] → [{name, words, n(걸린 항목 수), more(다른 형태), ids[앞에서부터], hits}].
-    같은 모델에서 성공한 것 → 장면의 다른 요소도 함께 걸리는 것 → 찾기.py의 차례."""
+    """요소들 [{name, ko, en, must}] → [{name, must, ko, en, n(걸린 항목 수), more(다른 형태), ids[앞에서부터], snip, both(여러 뜻이 함께 맞은 수)}].
+    차례: 요소의 여러 뜻이 함께 맞는 것 → 같은 모델에서 성공한 것 → 제목에 나오는지·다른 요소와 비슷한 장면도 걸리는지.
+    59에서는 낱말마다 점수를 더하기만 해서, '피'가 제목에 있는 항목이 '피'와 '이마'가 함께 나오는 항목보다 앞에 왔다 (59-1에서 고침)."""
     found = []
     for e in elements:
         en = e.get("en", [])
         base = [y for w in en for y in stems(w)]
         hits, ko, more = c.find(list(dict.fromkeys([*e.get("ko", []), *en, *base])))
         known = {x.lower() for w in (*e.get("ko", []), *en) for x in c.expand(w)[1]}
-        found.append((e, hits, ko, [x for x in more if x.lower() in known or x not in base]))
+        found.append((e, hits, ko, [x for x in more if x.lower() in known or x not in base], [c.find(g)[0] for g in _ideas(c, e)]))
     near = c.scene(list(scene), form) if scene else {}
-    out = []
-    for k, (e, hits, ko, en) in enumerate(found):
+    good, out = MODELS.get(model, ()), []
+    for k, (e, hits, ko, en, ideas) in enumerate(found):
         ids = [i for i in hits if form_ok(c.info(i)[4], form)]
-        others = [h for j, (_e, h, _k, _n) in enumerate(found) if j != k]
+        others = [f[1] for j, f in enumerate(found) if j != k]
 
-        def score(i, hits=hits, others=others):
-            kind, s, _t = hits[i]
-            both = sum(1 for h in others if i in h and h[i][0] < 2)
-            return s + 4 * both + min(3, near.get(i, 0)) * 2 - (0 if len(c.items[i]) > 160 else 6)
-        good = MODELS.get(model, ())
-        ids.sort(key=lambda i: (hits[i][0] > 1, not any(m in c.info(i)[2].split("/") for m in good), -(score(i) + (3 if hits[i][0] == 0 else 0)), sortkey(i)))
-        out.append({"name": e["name"], "ko": ko, "en": en, "n": len(ids), "more": len(hits) - len(ids), "ids": ids[:top], "snip": {i: hits[i][2] for i in ids[:top]}})
+        def rank(i, hits=hits, others=others, ideas=ideas):
+            has = [h[i][0] for h in ideas if i in h and h[i][0] < 2]
+            s = sum(1.0 if x == 0 else .6 for x in has) + .15 * sum(1 for h in others if i in h and h[i][0] < 2) + .1 * min(3, near.get(i, 0)) - (0 if len(c.items[i]) > 160 else .5)
+            return len(has) == 0, -(len(has) > 1), not any(m in c.info(i)[2].split("/") for m in good), -round(s, 3), -hits[i][1], sortkey(i)
+        ids.sort(key=rank)
+        both = sum(1 for i in ids if sum(1 for h in ideas if i in h and h[i][0] < 2) > 1)
+        out.append({"name": e["name"], "must": bool(e.get("must")), "ko": ko, "en": en, "n": len(ids), "more": len(hits) - len(ids), "ids": ids[:top], "both": both, "snip": {i: hits[i][2] for i in ids[:top]}})
     return out
 
 

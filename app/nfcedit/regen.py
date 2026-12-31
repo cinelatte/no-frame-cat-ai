@@ -176,6 +176,13 @@ CLI_MODEL = {"seedance": "seedance_2_5", "kling": "kling4_0"}
 _FRAME = {"prevlast": "the start frame", "first": "the start frame", "nextfirst": "the end frame"}
 
 
+def sent(o):
+    """Higgsfield에 실제로 보내는 프롬프트 글."""
+    from collections import defaultdict
+    a = cli_args(o, defaultdict(str))
+    return a[a.index("--prompt") + 1].strip()
+
+
 def cli_args(o, up):
     """Higgsfield CLI에 줄 것 [모델, --이름, 값, …]. up: 첨부 번호 → 올린 번호. 프롬프트의 첨부는 <<<image_1>>>로 부른다."""
     m, its = method(o), items(o)
@@ -391,14 +398,14 @@ WORDS = [   # (찾을 말, 부를 수 있는 결과, 바꾸는 방법) — 사�
     (r"\breference images?\b", "어느 첨부인지 알 수 없습니다", "@이미지 1처럼 번호로 부르기"),
     (r"\bunretouched photograph\b", "이미지 생성용 문구입니다", "영상 프롬프트에서는 빼기"),
 ]
-BLOCK = [   # 거부될 수 있는 말 → 중립 표현
+BLOCK = [   # 직접적인 말 → 거부되었을 때 바꿀 중립 표현 (중간본 59-1: 처음부터 막지 않고, 거부된 뒤에만 바꾼다)
     (r"\b(kill(s|ed|ing)?|murder(s|ed|ing)?|slaughter(ed)?|massacred?|execut(e|ed|ion))\b", "쓰러짐, 제압함 같은 결과로 쓰기 (falls, is overpowered)"),
     (r"\b(blood(y|ied|stained)?|gore|gory|bleed(s|ing)?)\b", "어두운 얼룩, 젖은 자국으로 쓰기 (a dark stain)"),
     (r"\b(corpses?|dead bod(y|ies))\b", "움직이지 않는 사람으로 쓰기 (a motionless figure)"),
     (r"\b(stab(s|bed|bing)?|behead(s|ed|ing)?|decapitat\w*|dismember\w*|tortur\w*)\b", "닿는 순간은 화면 밖으로, 앞뒤 동작만 쓰기"),
-    (r"\b(suicide|nude|naked)\b", "이 말은 빼기"),
     (r"(살해|살인|시체|시신|피투성이|유혈|참수|고문)", "중립적인 말로 바꾸기"),
 ]
+NEVER = [(r"\b(suicide|nude|naked)\b", "이 말은 빼기")]                    # 거부되기 전에도 알리는 말
 _SIDE = re.compile(r"\b(?:his|her|their|the)\s+(?:[\w-]+\s+){0,2}?(left|right)\s+(?:[\w-]+\s+)?(hand|arm|eye|shoulder|leg|foot|hip|cheek|eyebrow|fist|ear|knee)s?\b", re.I)
 _TURN = re.compile(r"\b(arcs?|orbits?|circles?|pans?|trucks?|tracks?)\s+(?:to\s+(?:the|its)\s+)?(left|right)\b", re.I)
 _SCAR = re.compile(r"\b(red|pink|white|pale|dark|brown|purple)\s+(?:[\w-]+\s+)?scars?\b", re.I)
@@ -466,12 +473,16 @@ def check(text, o, words=()):
         row("bad", "Kling 4.0에는 이어 만들기(extend)가 없습니다", "extend")
     if not (o.get("action", "").strip() or o.get("prompt", "").strip()) and o["kind"] == "redo":
         row("warn", "이 컷에서 무슨 일이 일어나는지 적혀 있지 않습니다. '이 컷에서 일어날 일'이나 원래 프롬프트를 넣으면 나아집니다")
-    hit = [w for p, w in BLOCK if re.search(p, t, re.I)]
-    for p, w in BLOCK:
-        g = re.search(p, t, re.I)
-        if g:
-            row("bad", f"거부될 수 있는 표현입니다 → {w}", g[0])
-    if not hit:
+    hit = [(g[0], w) for p, w in BLOCK if (g := re.search(p, t, re.I))]
+    never = [(g[0], w) for p, w in NEVER if (g := re.search(p, t, re.I))]
+    for x, w in never:
+        row("bad", f"거부될 수 있는 표현입니다 → {w}", x)
+    if hit and o.get("softer"):
+        for x, w in hit:
+            row("bad", f"거부된 적이 있는 컷입니다 → {w}", x)
+    elif hit:
+        row("ok", "직접적인 표현을 그대로 씁니다. 거부되면 그때 중립적인 말로 바꿀 수 있습니다", ", ".join(dict.fromkeys(x for x, _w in hit)))
+    elif not never:
         row("ok", "거부될 만한 표현이 없습니다")
     n = len(out)
     for s in re.split(r"(?<=[.!?;])\s+|\n", t):
@@ -513,7 +524,7 @@ RULES = f"""1. 맨 위의 머리줄과 REFERENCES 묶음은 아래에 준 그대
 9. 빛과 색은 시작 화면(이어 만들기면 @동영상 1의 마지막 화면)과 같게 유지한다고 쓴다. 밝기를 더 써야 하면 수치 대신 ① 빛이 화면의 어느 쪽에서 오는지(화면 밖의 빛은 위치로) ② 얼굴과 몸의 어느 쪽이 밝고 어느 쪽이 그늘인지 ③ 화면의 얼마가 어두운지를 쓴다.
 10. 이어 만들기면 첫 화면이 @동영상 1의 마지막 화면과 크기와 위치까지 같아야 한다고 쓴다. 끝 화면이 있으면 마지막 초에 거기에 닿게 한다.
 11. 고칠 결함은 결함이 없는 상태로 한 줄씩 쓴다. 맨 끝에는 {HOLD}라는 제목으로 2~3줄만 둔다: 정확한 사람 수, 누가 화면의 어느 쪽에서 무엇을 지니는지, 가장 틀리기 쉬운 것 하나. 본문과 같은 단어로 쓰고 새로운 내용은 넣지 않는다. FAIL TEST와 AVOID 목록은 쓰지 않는다.
-12. 생성이 거부될 수 있는 과격한 말은 처음부터 중립적인 표현으로 쓴다. 사진용 문구(unretouched photograph 등)는 넣지 않는다.
+12. 피, 상처, 쓰러짐 같은 장면은 사용자가 적은 뜻 그대로 직접적인 말로 써도 된다(blood, wound). 돌려 말하거나 약하게 바꾸지 않되, 적지 않은 잔혹한 묘사를 더하지도 않는다. 다만 '내용 때문에 거부된 적이 있는 컷'이라고 적혀 있으면 처음부터 중립적인 표현으로 쓴다(a dark stain, a motionless figure). 사진용 문구(unretouched photograph 등)는 넣지 않는다.
 13. 프롬프트는 영어로, 제목이 있는 짧은 묶음(THE SHOT, CAMERA, STYLE, LIGHT AND COLOUR, FACES, SOUND, {HOLD})으로 쓴다. 같은 규칙을 두 번 다른 말로 쓰지 않는다.
 14. 첨부마다 '가져올 것'이 정해져 있다. 본문에서는 그 용도로만 부르고(장소는 장소로, 소품은 그 물건으로, 동작 영상은 움직임으로, 소리는 SOUND 묶음에서) '가져오지 않을 것'은 끌어오지 않는다.
 15. '만들기 전에 정한 것'이 있으면 모두 본문에 넣는다. 영어 문장이 있으면 뜻과 좌우를 바꾸지 않는다. 시작 화면과 끝 화면에 같은 종류의 물건이 서로 다르게 생겼으면 하나의 물건으로 잇지 않는다. 앞의 것은 화면 밖으로 나가고 끝 화면의 것은 따로 들어온다고 쓴다.
@@ -531,7 +542,17 @@ FIXUP = """지금 할 일은 새로 쓰는 것이 아니라, 아래 '지금 프�
 - 답과 관련된 문장만 고치거나 더한다. 나머지 문장은 글자 하나 바꾸지 않고 그대로 둔다. 순서도 그대로 둔다.
 - '(답 없음)'인 질문은 화면과 재료를 보고 가장 자연스러운 쪽으로 정해 한 문장으로 넣는다.
 - 새로 묻지 않는다 (ask는 빈 목록). about에는 무엇을 고쳤는지만 1~2문장으로 쓴다."""
+SOFTEN = """지금 할 일은 새로 쓰는 것이 아니라, 내용 때문에 생성이 거부된 '지금 프롬프트'에서 직접적인 표현만 중립적으로 고치는 것이다.
+- 피, 상처, 무기, 죽음, 해치는 동작을 직접 가리키는 문장만 고친다. 나머지 문장은 글자 하나 바꾸지 않고, 순서도 그대로 둔다.
+- 낱말만 갈아 끼우지 말고 영어 문장이 자연스럽게 고친다. 상처와 피는 눈에 보이는 색과 자국으로 약하게(a thin dark line on his forehead), 해치는 동작은 닿는 순간을 빼고 앞뒤의 자세로, 죽음은 움직이지 않는 상태로 쓴다.
+- 무슨 일이 일어나는지, 인물, 자리, 시간, 카메라는 바꾸지 않는다.
+- 새로 묻지 않는다 (ask는 빈 목록). about에는 무엇을 어떻게 바꿨는지만 1~2문장으로 쓴다."""
 SIZE = (8000, 1700)
+
+
+def blunt(t):
+    """글에 있는 직접적인 말들 → [(말, 바꾸는 방법)]."""
+    return [(g[0], w) for p, w in BLOCK if (g := re.search(p, web(t), re.I))]
 
 
 def brief(o, need=None):
@@ -553,6 +574,8 @@ def brief(o, need=None):
     ls += ["", "이 컷에서 일어날 일 (사용자가 적음)", o.get("action", "").strip() or "(비어 있음 — 원래 프롬프트와 화면을 따를 것)"]
     if o.get("talk"):
         ls.append(o["talk"])
+    if o.get("softer"):
+        ls += ["", "내용 때문에 거부된 적이 있는 컷입니다. 피, 상처, 해치는 동작을 가리키는 말은 중립적인 표현으로 쓸 것"]
     if o.get("fixes"):
         ls += ["", "만들기 전에 정한 것 (반드시 이대로)", *regenscan.told(o["fixes"])]
     if o.get("qa"):

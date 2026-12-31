@@ -1810,7 +1810,9 @@ class OrderSheet(unittest.TestCase):
         self.assertIn(("bad", "@이미지 7"), lv("See @이미지 7."))
         self.assertIn(("bad", "7"), lv("He stands at 7 seconds."))
         self.assertIn(("bad", "0:09"), lv("0:09 he stands."))
-        self.assertIn(("bad", "blood"), lv("with blood on it"))
+        self.assertNotIn("blood", {h for _k, h in lv("with blood on it")})                           # 직접적인 말은 막지 않는다 (59-1)
+        self.assertIn(("bad", "blood"), lv("with blood on it", softer=True))                         # 거부된 뒤에는 바꾸라고 알린다
+        self.assertIn(("bad", "naked"), lv("a naked man"))
         self.assertIn(("warn", "slowly"), lv("He slowly rises."))
         self.assertTrue(any(k == "warn" and "left hand" in h for k, h in lv("He lifts his left hand.")))
         self.assertFalse(any("left hand" in h for _k, h in lv("He lifts his left hand, on the right side of the frame.")))
@@ -1914,7 +1916,7 @@ class OrderSheet(unittest.TestCase):
         good, bad = ("THE SHOT\nHe sits on the chair and looks ahead, calm and quiet, until the end of the clip." + x for x in ("", " @이미지 9"))
         ans = lambda p: js.dumps({"prompt": p, "about": "", "ask": []})                                       # noqa: E731
         dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x"), ai_use=lambda: "claude", _dict=SimpleNamespace(why=lambda: "끔", cfg=lambda: {"on": False}, words=lambda t: [])))
-        dk.o = self.o(study=None, used=[], fresh=[], text="", how="", about="", ask=[], answers=[], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None)
+        dk.o = self.o(must="", softer=False, denied="", study=None, used=[], fresh=[], text="", how="", about="", ask=[], answers=[], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None)
         with mock.patch.object(dk, "_say"), mock.patch.object(dk, "_reread", return_value=([], 0)) as rd, mock.patch.object(dk, "_study_sig", return_value="s"), mock.patch.object(dk, "ai_info", return_value={"on": True}), mock.patch.object(dk, "parts", return_value=["x"]), mock.patch.object(dk, "_store"), mock.patch.object(dk, "view", return_value={}):
             for first, again, n in ((good, None, 1), (bad, good, 2), (bad, bad, 2)):
                 rs = [[{"who": "claude", "text": ans(first), "usd": .01}]] + ([[{"who": "claude", "text": ans(again), "usd": .01}]] if again else [])
@@ -2232,6 +2234,38 @@ class PromptDict(unittest.TestCase):
         self.assertIn("drags his left leg", t)
         self.assertEqual(dictfind.words(c, "a sway")[0][0], "sway")
 
+    def test_rank(self):
+        """여러 뜻이 함께 맞는 항목이 먼저 (59-1). 59에서는 제목에 한 낱말이 있는 항목이 앞을 채웠다."""
+        from nfcedit import dictfind
+        long = " 장면을 설명하는 글이 이어진다." * 12
+        items = {f"06 가-{n}": f"가-{n}. 피 한 방울 {n}번째\n- 쓰는 법: \"blood\" 피가 떨어진다.{long}" for n in range(1, 41)}
+        items["06 나-9"] = f"나-9. 작은 상처와 한 줄\n- 쓰는 법: \"a thin line of blood on the forehead\" 이마에서 피가 흐른다.{long}"
+        items["06 나-10"] = f"나-10. 얼굴 가까이\n- 쓰는 법: 이마에 피가 있다.{long}"
+        lst = {i: (t.split("\n")[0].split(". ", 1)[1], "", "S2.5" if i != "06 나-10" else "K4.0", [], "실사") for i, t in items.items()}
+        c = dictfind.Content(items, lst, [], {"한영": [["피", "blood", ""], ["이마", "forehead", ""]]})
+        g = dictfind.gather(c, [{"name": "이마의 피", "ko": ["피", "이마"], "en": ["blood"]}])[0]
+        self.assertEqual((g["ids"][:2], g["both"], g["n"], len(g["ids"])), (["06 나-9", "06 나-10"], 2, 42, 20))
+        self.assertEqual(len(dictfind._ideas(c, {"ko": ["피", "이마"], "en": ["blood", "forehead"]})), 2)       # 피와 blood는 한 뜻
+
+    def test_must(self):
+        from nfcedit import dictfind, dictmake, regenplan as rp
+        c = dictmake.read_folder(self.d)
+        self.assertEqual([(e["name"], e["ko"], e["en"]) for e in rp.must("이마의 피, blood on the snow, , 이마의 피")],
+                         [("이마의 피", ["이마의 피", "이마", "피"], []), ("blood on the snow", [], ["blood on the snow", "blood", "snow"])])
+        self.assertEqual(rp.must("손에 든 카메라", c)[0]["ko"], ["손에 든 카메라"])                        # 표에 있는 말은 나누지 않는다
+        self.assertEqual(len(rp.must("가, 나, 다, 라, 마")), rp.MUST)
+        # 어느 언어로 적어도 두 언어로 찾는다: AI가 붙인 짝(표에 없는 말도), AI가 빠뜨리면 한영 표
+        p = rp.read_plan('{"els": [], "must": [{"name": "kneeling", "words": [{"ko": "무릎 꿇기", "en": ["kneeling", "on his knees"]}]}, {"name": "회전목마", "words": [{"ko": "회전목마", "en": ["carousel"]}]}], "leave": [], "scene": [], "topics": [], "form": "실사"}')
+        w = rp.join(rp.must("Kneeling, 회전목마, limping", c), p["must"])
+        self.assertEqual([(set(e["ko"]), {x.lower() for x in e["en"]}) for e in w[:2]], [({"무릎 꿇기"}, {"kneeling", "on his knees"}), ({"회전목마"}, {"carousel"})])
+        self.assertEqual(len(dictfind._ideas(c, w[1])), 1)                                              # 짝은 한 뜻으로 센다
+        g = dictfind.gather(c, w)[2]
+        self.assertTrue("절뚝임" in g["ko"] and "01 가-1" in g["ids"])                                      # limping → 절뚝임
+        got = [{"name": "피", "must": True, "ko": ["피"], "en": [], "n": 1, "ids": ["01 가-1"], "snip": {}}]
+        self.assertIn("■ ★ 피", rp.table(c, got))
+        self.assertEqual(rp.read_pick('{"pick": [{"id": "01 가-1", "el": "★ 피"}]}', got), [{"id": "01 가-1", "el": "피"}])
+        self.assertIn("꼭 찾으라고 한 말\n피", rp.ask_plan("x", {}, rp.must("피")))
+
     def test_pack(self):
         from nfcedit import dictmake, dictpack
         c, key, p = dictmake.read_folder(self.d), bytes(range(32)), os.path.join(self.d, "a.nfcdict")
@@ -2303,13 +2337,57 @@ class PromptDict(unittest.TestCase):
     def test_plan(self):
         from nfcedit import dictfind, dictmake, regenplan as rp
         c = dictmake.read_folder(self.d)
-        p = rp.read_plan('{"els": [{"name": "걷기", "ko": ["절뚝임"], "en": ["limping", "절뚝"]}, {"name": "", "ko": ["x"]}], "leave": ["입김"], "scene": ["눈밭"], "topics": ["body"], "form": "만화"}')
+        p = rp.read_plan('{"els": [{"name": "걷기", "words": [{"ko": "절뚝임", "en": ["limping", "절뚝"]}]}, {"name": "", "words": [{"ko": "x", "en": []}]}], "must": [{"name": "Snow", "words": [{"ko": "눈(날씨)", "en": ["snow"]}]}], "leave": ["입김"], "scene": ["눈밭"], "topics": ["body"], "form": "만화"}')
         self.assertEqual((len(p["els"]), p["els"][0]["en"], p["form"]), (1, ["limping"], "실사"))
         g = dictfind.gather(c, p["els"], "seedance", p["form"], p["scene"])
         self.assertIn("01 가-1 | ", rp.table(c, g))
         self.assertEqual(rp.read_pick('{"pick": [{"id": "사전 01 가-1", "el": "걷기"}, {"id": "99 가-9", "el": "걷기"}]}', g), [{"id": "01 가-1", "el": "걷기"}])      # 없는 번호는 버린다
         t = rp.sheet(c, {"els": [{"name": "걷기"}, {"name": "넘어짐"}], "leave": ["입김"], "pick": [{"id": "01 가-1", "el": "걷기"}]})
         self.assertTrue("drags his left leg" in t and "넘어짐" in t and "입김" in t and "조심해서 씀" in t)
+
+
+class Refused(unittest.TestCase):
+    """직접적인 말은 그대로 쓰고, 거부된 뒤에만 바꾼다 (중간본 59-1)."""
+
+    def test_rules(self):
+        from nfcedit import hfcli, regen as r
+        o = OrderSheet().o(text="", action="이마에서 피가 흐른다")
+        self.assertNotIn("거부된 적이 있는 컷입니다", r.brief(o))
+        self.assertIn("거부된 적이 있는 컷입니다", r.brief(dict(o, softer=True)))
+        self.assertEqual([w for w, _h in r.blunt("A line of blood, a corpse.")], ["blood", "corpse"])
+        self.assertEqual(hfcli.explain(1, "Error: prompt flagged by content moderation").code, "refused")
+        self.assertTrue(hfcli.refused({"st": "stop", "why": hfcli.STOPPED["nsfw"] + " (x)"}))
+        self.assertFalse(hfcli.refused({"st": "stop", "why": hfcli.STOPPED["failed"]}))
+        self.assertFalse(hfcli.refused({"st": "stop", "why": hfcli.STOPPED["ip_detected"]}))
+
+    def test_soften(self):
+        import json as js
+        import logging
+        from types import SimpleNamespace
+        from unittest import mock
+        from nfcedit import regen as r
+        from nfcedit.regendesk import OrderDesk
+        body = "THE SHOT\nA line of blood runs down his forehead at 2 seconds while he looks ahead.\nHe breathes.\nNo music, no music effects, only SFX."
+        n = {"v": 0}
+        dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x"), ai_use=lambda: "claude", _takes=SimpleNamespace(denied=lambda root, t: n["v"]), _dict=SimpleNamespace(why=lambda: "끔", cfg=lambda: {"on": False}, words=lambda t: [])))
+        dk.o = OrderSheet().o(root="r", study=None, used=[], fresh=[], must="", softer=False, denied="", text="", how="claude", about="", ask=["어디를 보나요?"], answers=["앞"], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None)
+        dk.o["text"] = r.refit(body, dk.o)
+        self.assertIsNone(dk._denied(dk.o))
+        n["v"] = 1
+        self.assertEqual([x["w"] for x in dk._denied(dk.o)["words"]], ["blood"])
+        was = dk.o["text"]
+        ans = js.dumps({"prompt": was.replace("A line of blood", "A thin dark line"), "about": "바꿈", "ask": [], "lines": [], "used": [], "fresh": []})
+        with mock.patch.object(dk, "ai_info", return_value={"on": True}), mock.patch.object(dk, "parts", return_value=["x"]), mock.patch.object(dk, "view", side_effect=dict), mock.patch.object(dk, "_sync"), mock.patch.object(dk, "_store"), \
+                mock.patch.object(dk, "_basis", return_value="b"), mock.patch.object(dk, "_ask", return_value=[{"who": "claude", "text": ans, "usd": .01}]) as q:
+            got = dk.soften()
+            self.assertEqual((q.call_count, got["lines"], dk.o["softer"], dk.o["ask"], dk.o["answers"]), (1, 1, True, ["어디를 보나요?"], ["앞"]))
+            self.assertIn("A thin dark line", dk.o["text"])
+            dk.back()                                                                   # 되돌리면 직접적인 말을 다시 쓸 수 있다
+            self.assertEqual((dk.o["text"], dk.o["softer"]), (was, False))
+        with mock.patch.object(dk, "ai_info", return_value={"on": True}), mock.patch.object(dk, "parts", return_value=["x"]), mock.patch.object(dk, "_ask", side_effect=ValueError("끊김")):
+            with self.assertRaises(ValueError):
+                dk.soften()
+        self.assertFalse(dk.o["softer"])
 
 
 class PromptKit(unittest.TestCase):
