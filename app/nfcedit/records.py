@@ -197,7 +197,7 @@ class Desk:
         good = self.api._order._good()
         return {"seam": {"on": self.on("seam"), "n": len(ss), "size": sum(_size(self._p(f)) for f in ("picks.jsonl", "final.jsonl") if os.path.exists(self._p(f))), **n},
                 "clips": {"on": self.on("clips"), "n": len(os.listdir(cd)) if os.path.isdir(cd) else 0, "size": _size(cd) if os.path.isdir(cd) else 0, "max": seampick.KEEP},
-                "prompt": {"on": self.on("prompt"), "n": len(gs), "size": _size(good) if os.path.exists(good) else 0}}
+                "prompt": {"on": self.on("prompt"), "n": len(gs), "size": _size(good) if os.path.exists(good) else 0, "tries": len(self.api._order.tries())}}
 
     def list(self, what):
         if what == "prompt":
@@ -229,6 +229,8 @@ class Desk:
         if what == "prompt":
             o = self.api._order
             o._write([x for x in o.goods() if self._gkey(x) != key] if key else [])
+            if not key:
+                o.clear_tries()
         elif what == "clips":
             with self.notes.lock:
                 shutil.rmtree(self._p("seams"), ignore_errors=True)

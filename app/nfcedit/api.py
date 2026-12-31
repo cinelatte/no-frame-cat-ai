@@ -2326,6 +2326,18 @@ class Api:
         return {"dict": self._dict.view(), **r}
 
     @safe
+    def lesson_add(self, word, what, how="", src="", good=False):
+        """내 교훈 한 줄 (중간본 59-2). 사전 원본이 아니라 NFC_교훈.txt에만 더한다."""
+        p = self._dict.lessons.add(word, what, how, src, bool(good))
+        self._log.info("교훈 더함: %s", os.path.basename(p))
+        return {"dict": self._dict.view()}
+
+    @safe
+    def lesson_drop(self, key):
+        self._dict.lessons.drop(key)
+        return {"dict": self._dict.view()}
+
+    @safe
     def dict_make(self, version, scope):
         path = self._save_dialog(self._settings.get("export_dir") or self._settings.get("last_dir", ""), "NFC_사전_" + re.sub(r'[\\/:*?"<>|\s]+', "_", str(version))[:40], "nfcdict")
         if not path:

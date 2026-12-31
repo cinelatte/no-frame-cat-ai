@@ -39,6 +39,7 @@ _W = {"type": "array", "items": _obj(name=_S, words={"type": "array", "items": _
 PLAN_SCHEMA = _obj(els=_W, must=_W, leave=_L, scene=_L, topics=_L, form=_S)
 
 CHOOSE = f"""당신은 성공한 영상 프롬프트를 모은 사전에서, 이번 컷에 참고할 항목을 고르는 사람입니다. 요소마다 찾은 항목의 번호와 제목, 맞은 구절을 모두 훑고, 본문을 읽어 볼 항목을 최대 {PICK}개 고릅니다.
+- 이번 컷의 요소를 실제로 보여 주는 것만 고른다. 두 말이 한 항목 안에 따로 흩어져 있을 뿐이면 고르지 않는다 (뺨의 피를 찾는데 뺨에 입맞추는 장면).
 - 이번 컷과 동작의 단계, 카메라의 거리와 움직임, 분위기가 비슷한 것을 고른다. 낱말만 같고 상황이 다른 것은 고르지 않는다.
 - 이름 앞에 ★이 있는 요소는 사용자가 꼭 찾으라고 한 것이다. 이 컷에 쓸 수 있는 항목이 있으면 반드시 하나 이상 고른다.
 - 방식이 같은 항목은 하나만 고른다. 서로 다른 방식이 있으면 이 컷에 맞는 쪽을 고른다.
@@ -70,7 +71,7 @@ def must(text, c=None):
         for x in w.split(" ") if " " in w and not known else []:
             if x.lower() in LINK:
                 continue
-            j = next((j for j in sorted(JOSA, key=len, reverse=True) if re.search("[가-힣]", x) and x.endswith(j) and len(x) - len(j) >= 2), "")
+            j = next((j for j in sorted(JOSA, key=len, reverse=True) if re.search("[가-힣]", x) and x.endswith(j) and (len(x) - len(j) >= 2 or j == "에")), "")
             ws.append(x[:len(x) - len(j)] if j else x)
         en = [x for x in dict.fromkeys(ws) if re.fullmatch(r"[A-Za-z][A-Za-z \-']*", x)]
         out.append({"name": w, "ko": [x for x in dict.fromkeys(ws) if x not in en], "en": en, "must": True})

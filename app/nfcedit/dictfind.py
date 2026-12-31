@@ -320,11 +320,33 @@ def _ideas(c, e):
         ko, en, _m = c.expand(w)
         me = {norm(x).lower() for x in (w, *ko, *en, *(stems(w) if re.search("[A-Za-z]", w) else ()))}
         me |= {norm(x).lower() for p in e.get("pairs", []) if w in p for x in p}                  # AI가 준 한국어·영어 짝은 한 뜻
+        if re.fullmatch("[가-힣]+", w):                              # 조사만 붙은 말(뺨에 · 피가)은 그 말(뺨 · 피)과 한 뜻
+            me |= {x for x in (norm(y).lower() for y in (*e.get("ko", []),)) if x != w and w.startswith(x) and w[len(x):] in JOSA}
         same = [g for g in groups if g[1] & me]
         for g in same:
             groups.remove(g)
         groups.append(([x for g in same for x in g[0]] + [w, *(stems(w) if re.search("[A-Za-z]", w) else ())], me.union(*(g[1] for g in same))))
     return [list(dict.fromkeys(g[0])) for g in groups]
+
+
+def _close(c, e, ids):
+    """여러 뜻이 한 문장 안팎에서 함께 나오는지 → {번호: 더할 점수}. 긴 항목에 두 말이 따로 흩어져 있으면 그 장면이 아니다."""
+    pats = []
+    for g in _ideas(c, e):
+        ko, en = [], []
+        for w in g:
+            a, b, _m = ([w], [], ()) if c.loose(w) else c.expand(w)          # 뺨처럼 '같은 말'로만 적힌 말은 넓히지 않는다 (얼굴, 타격)
+            ko += [x for x in a if x not in ko]
+            en += [x for x in b if x not in en]
+        pats.append(Pat(ko, en, c._ex))
+    out = {}
+    for i in ids:
+        t, low = c.text(i)
+        at = [[m.start() for m in p.hits(t, low)] for p in pats]
+        at = [x for x in at if x]
+        gap = min((abs(a - b) for j, x in enumerate(at) for y in at[j + 1:] for a in x for b in y), default=9999)
+        out[i] = .9 if gap <= 40 else .5 if gap <= 110 else 0 if gap <= 300 else None
+    return out
 
 
 def gather(c, elements, model="seedance", form="실사", scene=(), top=20):
@@ -342,15 +364,17 @@ def gather(c, elements, model="seedance", form="실사", scene=(), top=20):
     good, out = MODELS.get(model, ()), []
     for k, (e, hits, ko, en, ideas) in enumerate(found):
         ids = [i for i in hits if form_ok(c.info(i)[4], form)]
+        near_by = {i: x for i, x in _close(c, e, [i for i in ids if sum(1 for h in ideas if i in h and h[i][0] < 2) > 1]).items() if x is not None}
         others = [f[1] for j, f in enumerate(found) if j != k]
 
-        def rank(i, hits=hits, others=others, ideas=ideas):
+        def rank(i, hits=hits, others=others, ideas=ideas, near_by=near_by):
             has = [h[i][0] for h in ideas if i in h and h[i][0] < 2]
-            s = sum(1.0 if x == 0 else .6 for x in has) + .15 * sum(1 for h in others if i in h and h[i][0] < 2) + .1 * min(3, near.get(i, 0)) - (0 if len(c.items[i]) > 160 else .5)
-            return len(has) == 0, -(len(has) > 1), not any(m in c.info(i)[2].split("/") for m in good), -round(s, 3), -hits[i][1], sortkey(i)
+            s = sum(1.0 if x == 0 else .6 for x in has) + near_by.get(i, 0) + .15 * sum(1 for h in others if i in h and h[i][0] < 2) + .1 * min(3, near.get(i, 0)) - (0 if len(c.items[i]) > 160 else .5)
+            if len(has) > 1 and i not in near_by:              # 두 말이 멀리 흩어져 있으면 한 말이 나온 것으로 친다
+                s -= .6 * (len(has) - 1)
+            return len(has) == 0, i not in near_by, not any(m in c.info(i)[2].split("/") for m in good), -round(s, 3), -hits[i][1], sortkey(i)
         ids.sort(key=rank)
-        both = sum(1 for i in ids if sum(1 for h in ideas if i in h and h[i][0] < 2) > 1)
-        out.append({"name": e["name"], "must": bool(e.get("must")), "ko": ko, "en": en, "n": len(ids), "more": len(hits) - len(ids), "ids": ids[:top], "both": both, "snip": {i: hits[i][2] for i in ids[:top]}})
+        out.append({"name": e["name"], "must": bool(e.get("must")), "ko": ko, "en": en, "n": sum(1 for i in ids if hits[i][0] < 2), "more": len(hits) - len(ids), "ids": [i for i in ids if hits[i][0] < 2][:top] or ids[:top // 2], "both": len(near_by), "snip": {i: hits[i][2] for i in ids[:top]}})
     return out
 
 
@@ -394,6 +418,11 @@ def auto(c, text, most=6):
     return [{"name": w, "ko": [w], "en": []} for w, _n in out[:most]]
 
 
+ONLY = (("입김", r"\bvisible breath|breath (?:is|shows|fogs|mists|clouds)|vapou?r|exhal|\bfog of\b|(?:white|cold|warm) breath"),
+        ("별명", r"mannequin|placeholder|previs|\b(?:the|a) (?:orange|yellow|red|purple|blue|green) (?:man|soldier|figure|one|person)\b"),
+        ("수면", r"\b(?:water|lake|pond|river|sea|surface|bubble)"), ("오디오를", r"@오디오"), ("이전 버전의 금지", r"\b(?:run|running|cap)\b(?=.*\b(?:runs?|jog|cap)\b)"))
+
+
 def words(c, text):
     """주의 단어 표와 대조 → [(걸린 말, 부를 수 있는 결과, 대신 쓰는 방식)]."""
     out = []
@@ -402,8 +431,8 @@ def words(c, text):
             p = re.compile(r"(?<![A-Za-z])" + re.escape(term[1:]) + r"(?![A-Za-z])") if term.startswith("=") else \
                 re.compile(r"(?<![A-Za-z])" + r"[\s\-]+".join(map(re.escape, re.split(r"[\s\-]+", term))) + r"(?![A-Za-z])", re.I)
             m = p.search(text)
-            if m and re.search("입김(?:을 원|·숨을)", r[1] if len(r) > 1 else "") and not re.search(r"(?i)\bvisible breath|breath (?:is|shows|fogs|mists|clouds)|vapou?r|exhal|\bfog of\b|white breath", text):
-                continue                                    # 입김이 보이는 컷에서만 맞는 주의
+            if m and any(k in " ".join(r[1:3]) and not re.search(p, text, re.I) for k, p in ONLY):
+                continue                                    # 그런 것이 나오는 컷에서만 맞는 주의
             if m:
                 out.append((m[0], r[1] if len(r) > 1 else "", r[2] if len(r) > 2 else ""))
     return out

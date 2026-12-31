@@ -105,6 +105,12 @@ class TakeDesk:
                 self._poster[k] = ""
         return self._poster[k]
 
+    def passed(self, root, pick):
+        """하나를 골라 넣었을 때, 완성됐지만 고르지 않은 나머지를 기록한다."""
+        n = [self.api._order.note_try(r, "other") for r in self.of(root) if r["id"] != pick and r["st"] == "done" and not r.get("placed")]
+        if any(n):
+            self._save()
+
     def denied(self, root, text):
         """이 글(보낸 표기)로 만들다가 내용 때문에 거부된 영상 수."""
         t = text.strip()
@@ -285,13 +291,13 @@ class TakeDesk:
         q.used = True
         lot, made, err = f"{time.time():.3f}", 0, None
         n = max([r.get("n") or 0 for r in self.of(o["root"])] + [0])
-        name = desk.short()
+        name, trace = desk.short(), desk.trace()
         for i in range(count):
             if count > 1:
                 self._say(f"요청 보내는 중 {i + 1} / {count}")
             n += 1
             row = {"id": f"t{int(time.time() * 1000):x}{i}", "n": n, "root": o["root"], "lot": lot, "src": "cli", "st": "run", "job": "", "at": time.time(), "args": q.args, "sec": q.what["sec"], "res": q.what["res"], "model": q.what["model"],
-                   "draft": q.what["draft"], "from": q.what["from"], "label": name, "open": desk.reopen(), "path": os.path.join(self.home(), f"{clean(name)} {n}{' 고화질' if q.what['from'] else ''}.mp4"), "credits": q.each}
+                   "draft": q.what["draft"], "from": q.what["from"], "label": name, "open": desk.reopen(), "path": os.path.join(self.home(), f"{clean(name)} {n}{' 고화질' if q.what['from'] else ''}.mp4"), "credits": q.each, "trace": None if q.what["from"] else trace}
             try:
                 row["job"] = hfcli.create(q.args, self.api._log)
                 made += 1
@@ -387,6 +393,8 @@ class TakeDesk:
     def _end(self, r, st, why):
         with self._lock:
             r.update(st=st, why=why, end=time.time())
+            if hfcli.refused(r):
+                self.api._order.note_try(r, "refused")
         self._save()
         mates = [x for x in self._rows() if x["lot"] == r["lot"]]
         left = sum(x["st"] == "run" for x in mates)
@@ -437,6 +445,8 @@ class TakeDesk:
             raise ValueError("만드는 중인 영상은 뺄 수 없습니다")
         with self._lock:
             self._rows().remove(r)
+        if hfcli.refused(r) or r["st"] == "done" and not r.get("placed"):
+            self.api._order.note_try(r, "refused" if hfcli.refused(r) else "drop")
         self._save()
 
     # ── 이어서 재생 ──

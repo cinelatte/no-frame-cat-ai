@@ -4578,7 +4578,7 @@ const rcHomeHtml = v => {
       <div class="note">고르거나 바꾸거나 되돌리신 자리의 짧은 영상입니다. ${v.clips.max}곳까지 두고 오래된 것부터 지웁니다.</div>
       <div class="rcB"><button class="small" data-rcgo="del|clips" ${v.clips.n ? "" : "disabled"}>화면만 지우기</button></div></div>
     <div class="rcS"><div class="rcH"><b>성공한 프롬프트</b>${sw("prompt", "성공한 프롬프트 기록")}</div>
-      <div class="rcN">${v.prompt.n}개 <span>${rcSize(v.prompt.size)}</span></div>${bt("prompt", v.prompt.n)}</div>
+      <div class="rcN">${v.prompt.n}개 <span>${rcSize(v.prompt.size)}</span></div>${v.prompt.tries ? `<div class="note">넣지 않았거나 거부된 영상의 프롬프트 ${v.prompt.tries}개도 함께 보관합니다. 파일로 꺼내기에는 들어가지 않고, 모두 지우면 함께 지워집니다.</div>` : ""}${bt("prompt", v.prompt.n)}${!v.prompt.n && v.prompt.tries ? `<div class="rcB"><button class="small" data-rcgo="del|prompt">모두 지우기</button></div>` : ""}</div>
     <div class="note">모두 이 PC에만 있습니다. 밖으로 보내지 않습니다.</div>`;
 };
 function rcListHtml(R) {
@@ -4638,14 +4638,14 @@ function rcRender() {
   });
 }
 // ── 프롬프트 사전 (중간본 59): 켜고 끄기 · 읽을 곳 · 사전 팩 넣기와 만들기 ──
-async function openDict(back) {                // back: 연결 컷 생성 창에서 열었으면 닫을 때 그 창으로 돌아간다
+async function openDict(back, src) {                // back: 연결 컷 생성 창에서 열었으면 닫을 때 그 창으로 돌아간다
   if (S.modal && !back) return;
   if (back) await odFlush();
   if (back) { S.order.view = "dict"; $("modal").classList.remove("order"); }
-  S.dic = { v: null, back, busy: "", scope: "full", ver: "" }; S.modal = true; sendLayout(); $("modal").classList.add("recm"); $("modal").hidden = false;
+  S.dic = { v: null, back, busy: "", scope: "full", ver: "", add: src !== undefined, les: { good: false, word: "", what: "", how: "", src: src || "" } }; S.modal = true; sendLayout(); $("modal").classList.add("recm"); $("modal").hidden = false;
   $("mBody").innerHTML = '<h3>프롬프트 사전</h3><div class="note">사전을 여는 중…</div>'; outBtns([["닫기", closeDict]]);
   const D = S.dic, r = await api.dict_view(); if (S.dic !== D) return; if (!r.ok) { toast(r.error, { err: true }); return closeDict(); }
-  D.v = r.dict; D.ver = r.dict.today || ""; dicRender();
+  D.v = r.dict; D.ver = r.dict.today || ""; dicRender(); if (D.add) { const el = $("lsWord"); if (el) { el.scrollIntoView({ block: "center" }); el.focus(); } }
 }
 async function closeDict() {
   const back = S.dic && S.dic.back; S.dic = null; $("modal").classList.remove("recm");
@@ -4657,6 +4657,16 @@ async function dicDo(busy, call, done) {
   const r = await call(); if (S.dic !== D) return; D.busy = "";
   if (!r.ok) toast(r.error, { err: true }); else if (!r.cancel) { D.v = r.dict; if (done) done(r); } dicRender();
 }
+function dicLessons(D, dis) {                  // 내 교훈 (중간본 59-2): 사전 원본은 그대로 두고 따로 적는다
+  const v = D.v, L = D.les, inp = (k, t, ph, n) => `<label>${t}<input type="text" id="ls${k[0].toUpperCase() + k.slice(1)}" data-ls="${k}" value="${esc(L[k])}" maxlength="${n}" placeholder="${esc(ph)}" ${dis}></label>`;
+  return `<div class="rcS"><div class="rcH"><b>내 교훈 <span class="dim">${v.lessons.length}개</span></b>${D.add ? "" : `<button class="small" id="lsOpen" ${dis}>교훈 적기</button>`}</div>
+    ${D.add ? `<div class="lsF"><div class="rcF dicF"><button class="small" data-lsgood="0" aria-pressed="${!L.good}" ${dis}>피할 것</button><button class="small" data-lsgood="1" aria-pressed="${L.good}" ${dis}>잘 된 것</button></div>
+      ${inp("word", "어떤 말이나 상황", L.good ? "예: 피가 뺨을 따라 흐름" : "예: rises fast, 빠른 상승", 80)}${inp("what", "무슨 일이 있었나", L.good ? "예: 세 번 모두 자연스럽게 나옴" : "예: 카메라가 오르지 않고 화면만 넓어짐", 200)}
+      ${inp("how", L.good ? "쓴 문장" : "대신 쓸 방법", L.good ? "예: a thin line of blood runs down his left cheek" : "예: 몇 초에 화면에 무엇이 보이는지로 쓰기", 240)}${inp("src", "어느 컷에서", "예: scene10 컷2-1", 60)}
+      <div class="rcB"><button class="small" id="lsAdd" ${dis}>${D.busy === "les" ? "저장하는 중…" : "교훈 더하기"}</button><button class="small" id="lsNo" ${dis}>취소</button></div></div>` : ""}
+    ${v.lessons.map(x => `<div class="lsI"><b class="${x.good ? "ok" : "no"}">${x.good ? "잘 됨" : "피함"}</b><div><u>${esc(x.word)}</u> ${esc(x.what)}${x.how ? ` → ${esc(x.how)}` : ""}${x.src ? ` <em>${esc(x.src)}</em>` : ""}</div><button class="mini" data-lsdrop="${x.key}" title="이 교훈을 파일에서 지웁니다" ${dis}>✕</button></div>`).join("")}
+    <div class="dicT">적으신 교훈은 다음 프롬프트부터 사전보다 먼저 따르고, 검사에도 쓰입니다. 사전 원본은 바꾸지 않고 <span title="${esc(v.lesson_at)}">NFC_교훈.txt</span>에만 더합니다.</div></div>`;
+}
 function dicRender() {
   const D = S.dic, v = D.v, b = D.busy, dis = b ? "disabled" : "", pk = v.packs[0], n = x => Number(x).toLocaleString();
   const now = v.on && !v.why ? `<div class="rcN">${n(v.count)}개 항목 <span>${v.src === "folder" ? "txt 폴더에서 바로 읽음" : `사전 팩 ${esc(v.version)}`}</span></div>${v.fell ? `<div class="note">${esc(v.fell)}</div>` : ""}` : `<div class="note">${esc(v.why || "")}</div>`;
@@ -4664,6 +4674,7 @@ function dicRender() {
   $("mBody").innerHTML = `<h3>프롬프트 사전</h3>
     <div class="rcS"><div class="rcH"><b>프롬프트를 쓸 때 사전 참고</b><button class="rcSw" role="switch" id="dicSw" aria-checked="${v.on}" aria-label="사전 참고" ${dis}></button></div>${now}
       <div class="dicT">이 PC에서 찾고, 이번 컷에 맞는 항목 몇 개만 AI에게 보냅니다.</div></div>
+    ${dicLessons(D, dis)}
     ${v.owner ? `<div class="rcS"><div class="rcH"><b>읽을 곳</b></div><div class="rcF dicF"><button class="small" data-dicsrc="folder" aria-pressed="${v.src === "folder"}" ${dis}>txt 폴더</button><button class="small" data-dicsrc="pack" aria-pressed="${v.src === "pack"}" ${dis}>사전 팩</button></div>
       ${v.src === "folder" ? `<div class="rcT dim">${esc(v.folder || "고른 폴더가 없습니다")}</div><div class="rcB"><button class="small" id="dicFolder" ${dis}>${b === "folder" ? "읽는 중…" : "폴더 고르기…"}</button></div>` : '<div class="dicT">다른 사용자와 같은 상태로 시험할 때 씁니다.</div>'}</div>` : ""}
     <div class="rcS"><div class="rcH"><b>사전 팩</b></div>${pack}<div class="rcB"><button class="small" id="dicPack" ${dis}>${b === "pack" ? "확인하는 중…" : pk ? "새 팩으로 바꾸기…" : "사전 팩 넣기…"}</button></div>
@@ -4672,6 +4683,12 @@ function dicRender() {
       <div class="rcB"><button class="small" id="dicMake" ${v.folder && !b ? "" : "disabled"}>${b === "make" ? "만드는 중…" : "팩 만들기…"}</button></div>
       <div class="dicT">암호를 걸어 파일 하나로 만듭니다. 여는 열쇠는 이 PC의 자료 폴더에만 있습니다${v.key ? "" : " (처음 만들 때 생깁니다)"}. 다른 사용자용 프로그램을 만들 때 필요하니 지우지 마세요.</div></div>` : ""}`;
   outBtns([[D.back ? "돌아가기" : "닫기", closeDict]]);
+  const L = D.les, act = (id, f) => { if ($(id)) $(id).onclick = f; };
+  act("lsOpen", () => { D.add = true; dicRender(); $("lsWord").focus(); }); act("lsNo", () => { D.add = false; Object.assign(L, { word: "", what: "", how: "" }); dicRender(); });
+  act("lsAdd", () => dicDo("les", () => api.lesson_add(L.word, L.what, L.how, L.src, L.good), () => { D.add = false; Object.assign(L, { word: "", what: "", how: "" }); status("교훈을 더했습니다. 다음 프롬프트부터 씁니다"); }));
+  for (const x of $("mBody").querySelectorAll("[data-ls]")) x.oninput = () => { L[x.dataset.ls] = x.value; };
+  for (const x of $("mBody").querySelectorAll("[data-lsgood]")) x.onclick = () => { L.good = x.dataset.lsgood === "1"; dicRender(); };
+  for (const x of $("mBody").querySelectorAll("[data-lsdrop]")) x.onclick = () => dicDo("les", () => api.lesson_drop(x.dataset.lsdrop));
   $("dicSw").onclick = () => dicDo("set", () => api.dict_set(!v.on));
   for (const x of $("mBody").querySelectorAll("[data-dicsrc]")) x.onclick = () => x.dataset.dicsrc !== v.src && dicDo("set", () => api.dict_set(null, x.dataset.dicsrc));
   if ($("dicFolder")) $("dicFolder").onclick = () => dicDo("folder", () => api.dict_folder(), r => status(`사전을 읽었습니다 (${n(r.dict.count)}개 항목)`));
@@ -4689,15 +4706,25 @@ async function odJoined() {                    // 두 컷이 이미 이어져 �
 function odPre(v) {                            // 프로그램이 직접 잰 것: 대사가 잘림 · 이미 이어진 컷
   return v.pre.map(x => `<div class="odX ${x.lv}"><div class="q"><i>${x.lv === "bad" ? "!" : "?"}</i><div><b>${esc(x.say)}</b><p>${esc(x.bad)}</p></div></div><div class="a">${x.opts.map(([k, t], i) => `<button class="${i ? "" : "best"}" data-odpre="${x.id}" data-act="${k}">${esc(t)}</button>`).join("")}</div></div>`).join("");
 }
-const odScanOpen = v => v.scan.length && (S.order.reopenScan || !v.text || v.check.some(c => c.again));      // 다 쓰고 나면 접어서 프롬프트가 바로 보이게
+const odFar = v => v.apart && !v.apart.ok;
+function odApart(v) {                          // 두 화면이 한 컷으로 이어지기 무리일 때 (중간본 59-2). 단추는 모두 실제로 바뀌는 것만
+  const a = v.apart, b = S.order.busy; if (!a) return "";
+  if (a.ok) return '<div class="odOk">한 컷으로 잇기 무리라고 알려 드렸고, 그대로 만들기로 하셨습니다.<button class="mini" data-odfar="undo">바꾸기</button></div>';
+  return `<div class="odDn"><b>이 두 화면은 ${a.now}초 한 컷으로 잇기 무리일 수 있습니다</b><p>${esc(a.why)}</p><div class="odB">
+    ${a.shot ? `<button data-odfar="shot" ${b ? "disabled" : ""} title="① 첨부와 설정의 '뒤 컷과'를 '다른 장면'으로 바꿉니다. 끝 화면을 첨부하지 않고, 뒤 컷과는 컷이 바뀌며 이어집니다">끝 화면 없이 만들기 (뒤 컷은 다른 장면)</button>` : ""}
+    ${a.sec ? `<button data-odfar="${a.sec}" ${b ? "disabled" : ""} title="생성 길이를 늘립니다. 비용도 늘어납니다">길이를 ${a.sec}초로</button>` : ""}
+    <button data-odfar="ok" ${b ? "disabled" : ""}>그대로 만들기</button></div></div>`;
+}
+const odScanOpen = v => (v.scan.length || odFar(v)) && (S.order.reopenScan || !v.text || v.check.some(c => c.again));      // 다 쓰고 나면 접어서 프롬프트가 바로 보이게
 function odScan(v) {                           // AI가 두 화면을 견주어 찾은 것과 해결 방법
-  if (!v.scan.length) return v.looked ? '<div class="odOk"><i>✓</i>앞 컷의 끝과 뒤 컷의 처음을 견주었고, 문제가 될 차이는 찾지 못했습니다.</div>' : "";
-  if (!odScanOpen(v)) return `<div class="odXd"><div class="ofh"><b>만들기 전에 정한 것</b><span>프롬프트에 들어갔습니다</span><button class="mini" id="odRescan">바꾸기</button></div>${v.scan.map(x => { const own = x.pick === "own", f = own ? null : x.fixes[x.pick]; return `<div><b>${esc(x.name)}</b>${esc(f ? f.do : own && x.own ? x.own : "그대로 두기")}</div>`; }).join("")}</div>`;
-  const b = S.order.busy, at = x => v.items.find(q => q.id === x), pic = [["앞 컷의 끝", at("prev") || at("prevlast") || at("first")], ["뒤 컷의 처음", at("nextfirst")]].filter(p => p[1]);
-  return `<div class="odXs"><div class="ofh"><b>만들기 전에 확인할 것 ${v.scan.length}가지</b><span>해결 방법을 고르시면 프롬프트에 들어갑니다</span></div>
+  if (!v.scan.length && !v.apart) return v.looked ? '<div class="odOk"><i>✓</i>앞 컷의 끝과 뒤 컷의 처음을 견주었고, 문제가 될 차이는 찾지 못했습니다.</div>' : "";
+  if (!odScanOpen(v)) return `<div class="odXd"><div class="ofh"><b>만들기 전에 정한 것</b><span>프롬프트에 들어갔습니다</span><button class="mini" id="odRescan">바꾸기</button></div>${v.apart ? odApart(v) : ""}${v.scan.map(x => { const own = x.pick === "own", f = own ? null : x.fixes[x.pick]; return `<div><b>${esc(x.name)}</b>${esc(f ? f.do : own && x.own ? x.own : "그대로 두기")}</div>`; }).join("")}</div>`;
+  const b = S.order.busy, at = x => v.items.find(q => q.id === x), pic = [[at("prev") || at("prevlast") ? "앞 컷의 끝" : "지금 컷의 처음", at("prev") || at("prevlast") || at("first")], ["뒤 컷의 처음", at("nextfirst")]].filter(p => p[1]);
+  return `<div class="odXs"><div class="ofh"><b>만들기 전에 확인할 것 ${v.scan.length + (v.apart ? 1 : 0)}가지</b><span>고르신 방법은 프롬프트에 문장으로 들어갑니다. 첨부 화면 자체는 바뀌지 않습니다</span></div>
     <div class="odX2">${pic.map(([t, x]) => `<div><div class="ofi" data-odpic="${x.id}">화면 준비 중…</div><span>${t}</span></div>`).join("")}</div>
+    ${odApart(v)}
     ${v.scan.map((x, i) => { const f = x.pick === "own" ? null : x.fixes[x.pick], opt = (k, t, tip) => `<button class="${String(x.pick) === String(k) ? "on" : ""}" data-odfix="${i}" data-k="${k}" title="${esc(tip || "")}" ${b ? "disabled" : ""}>${esc(t)}</button>`;
-      return `<div class="odX warn"><div class="q"><i>!</i><div><b>${esc(x.say)}</b><p>${esc(x.bad)}</p></div></div><div class="a">${x.fixes.map((q, k) => opt(k, q.label, q.do)).join("")}${opt("own", "직접 적기")}${opt(-1, "그대로 두기")}</div>
+      return `<div class="odX warn"><div class="q"><i>!</i><div><b>${esc(x.say)}</b><p>${esc(x.bad)}${x.fixes.length ? "" : " 프롬프트만으로 풀 방법을 찾지 못했습니다."}</p></div></div><div class="a">${x.fixes.map((q, k) => opt(k, q.label, q.do)).join("")}${opt("own", "직접 적기")}${opt(-1, "그대로 두기")}</div>
         ${x.pick === "own" ? `<input data-odown="${i}" value="${esc(x.own)}" maxlength="300" placeholder="예: 마이크는 처음부터 화면에 없다">` : f ? `<div class="r">→ ${esc(f.do)}</div>` : ""}</div>`; }).join("")}
     <button class="primary" id="odWrite" ${b || !v.ai.on ? "disabled" : ""}>${b === "ai" ? `<i class="spin"></i> <span id="odSay">${esc(S.order.say)}</span>…` : `${v.text ? "고른 대로 다시 쓰기" : "고른 대로 프롬프트 쓰기"}${v.ai.on ? ` (약 ${usd(v.ai.usd)})` : ""}`}</button></div>`;
 }
@@ -4708,7 +4735,7 @@ async function odAiWrite() {                   // 견주기 → (찾은 것이 �
   let spent = 0;
   if (O.v.ai.scan) {
     O.say = "두 컷을 견주는 중"; const r = await odDo(() => api.order_scan(), "ai"); if (!r || S.order !== O) return; spent = r.usd;
-    if (O.v.scan.length) { const el = document.querySelector("#mBody .odScroll"); if (el) el.scrollTop = 0; return status(`두 컷에서 확인할 것 ${O.v.scan.length}가지를 찾았습니다 (약 ${usd(spent)})`); }
+    if (O.v.scan.length || odFar(O.v)) { const el = document.querySelector("#mBody .odScroll"); if (el) el.scrollTop = 0; return status(`두 컷에서 확인할 것 ${O.v.scan.length + (O.v.apart ? 1 : 0)}가지를 찾았습니다 (약 ${usd(spent)})`); }
   }
   O.say = "프롬프트를 쓰는 중"; const r = await odDo(() => api.order_ai(), "ai"); if (r && S.order === O) { O.reopenScan = false; odRender(); } if (r) status(`AI가 프롬프트를 쓰고 다시 읽어 확인했습니다 (약 ${usd(spent + r.usd)})`);
 }
@@ -4749,7 +4776,7 @@ function odStep2(v) {
       <div class="odB"><button class="primary" id="odAi" ${odScanOpen(v) ? "hidden" : ""} ${ai.on && !b ? "" : "disabled"} title="${esc(ai.on ? "두 컷을 먼저 견주어 문제를 찾고, 프롬프트를 쓴 뒤 다시 읽어 확인합니다. 작은 정지 화면 몇 장과 붙여 넣은 프롬프트를 보냅니다" : ai.why)}">${b === "ai" && !odScanOpen(v) ? `<i class="spin"></i> <span id="odSay">${esc(O.say)}</span>…` : `${odAiLabel(v)}`}</button>
         <button id="odBase" ${b ? "disabled" : ""} title="AI 없이 정해진 틀로 채웁니다">기본 틀로 채우기</button>
         <button id="odAsk" ${b ? "disabled" : ""} title="만들 내용과 규칙을 복사하고 Claude를 엽니다. 폴더의 첨부 파일을 함께 올리시면 됩니다">AI에게 넘기기 · Claude</button><button id="odAskG" ${b ? "disabled" : ""} title="만들 내용과 규칙을 복사하고 ChatGPT를 엽니다">ChatGPT</button></div>
-      <div class="odDic"><button class="rcSw" role="switch" id="odDicSw" aria-checked="${v.refs.on}" aria-label="사전 참고" title="${v.refs.on ? "끄면 사전을 찾지 않고 씁니다" : "켜면 성공한 프롬프트를 모은 사전에서 비슷한 예를 찾아 참고합니다"}" ${b ? "disabled" : ""}></button><span>사전 참고</span>${v.refs.on && v.refs.why ? `<em>${esc(v.refs.why)}</em>` : ""}<button class="mini" id="odDic" ${b ? "disabled" : ""}>${v.refs.on && v.refs.why ? "사전 고르기" : "설정"}</button>${v.refs.on && !v.refs.why ? `<label>꼭 찾을 말<input type="text" id="odMust" maxlength="120" value="${esc(v.refs.must)}" placeholder="예: 이마의 피, limping (비우면 AI가 정합니다)" title="쉼표로 나눠 네 개까지, 한글이나 영어로. 어느 쪽으로 적으셔도 두 언어로 모두 찾습니다. 적으신 말은 AI의 판단과 상관없이 사전에서 반드시 찾습니다" ${b ? "disabled" : ""}></label>` : ""}</div>
+      <div class="odDic"><button class="rcSw" role="switch" id="odDicSw" aria-checked="${v.refs.on}" aria-label="사전 참고" title="${v.refs.on ? "끄면 사전을 찾지 않고 씁니다" : "켜면 성공한 프롬프트를 모은 사전에서 비슷한 예를 찾아 참고합니다"}" ${b ? "disabled" : ""}></button><span>사전 참고</span>${v.refs.on && v.refs.why ? `<em>${esc(v.refs.why)}</em>` : ""}<button class="mini" id="odDic" ${b ? "disabled" : ""}>${v.refs.on && v.refs.why ? "사전 고르기" : "설정"}</button></div>${v.refs.on && !v.refs.why ? `<label class="odMu"><span>꼭 찾을 말</span><input type="text" id="odMust" maxlength="120" value="${esc(v.refs.must)}" placeholder="예: 이마의 피, limping (비우면 AI가 정합니다)" title="쉼표로 나눠 네 개까지, 한글이나 영어로. 어느 쪽으로 적으셔도 두 언어로 모두 찾습니다. 적으신 말은 AI의 판단과 상관없이 사전에서 반드시 찾습니다" ${b ? "disabled" : ""}></label>` : ""}
       ${ai.on ? "" : `<div class="note">${esc(ai.why)} — 기본 틀이나 AI에게 넘기기는 그대로 쓰실 수 있습니다.</div>`}
       ${v.drafts.length > 1 ? `<div class="odR"><span>고르기</span>${odSeg("draft", v.drafts.map((w, i) => [i, { claude: "Claude", openai: "ChatGPT" }[w] || w]), v.drafts.indexOf(v.how))}</div>` : ""}
       ${v.back ? '<div class="odB bk"><button class="small" id="odBack" title="AI나 기본 틀로 바꾸기 전에 있던 글로 돌아갑니다. 한 번 더 누르면 다시 지금 글로 옵니다">이전 글로 바꾸기</button></div>' : ""}
@@ -4763,7 +4790,7 @@ function odStep2(v) {
         <button class="primary" id="odAns" ${ai.on && !b && v.answers.some(x => x.trim()) ? "" : "disabled"} title="지금 글은 그대로 두고, 답과 관련된 문장만 고칩니다">${b === "answer" ? "고쳐 쓰는 중…" : `답을 넣어 고쳐 쓰기${ai.on ? ` (약 ${usd(ai.fix)})` : ""}`}</button></div>` : ""}
       ${v.qa.length ? `<div class="ofh sp"><b>답하신 것</b><span>AI로 다시 쓸 때도 지킵니다</span></div>${v.qa.map((x, i) => `<div class="odS qa"><span>${esc(x.q)}<br><b>${esc(x.a)}</b></span><button class="mini" data-odunqa="${i}">빼기</button></div>`).join("")}` : ""}
       ${odRefs(v.refs)}
-      <div class="ofh sp"><b>내기 전 검사</b></div><div id="odCheck"></div></div></div>`;
+      <div class="ofh sp"><b>내기 전 검사</b><button class="mini" id="odLes" title="만들어 보고 알게 된 것을 한 줄 적어 두면 다음 프롬프트부터 씁니다" ${b ? "disabled" : ""}>교훈 적기</button></div><div id="odCheck"></div></div></div>`;
 }
 function odDenied(v) {                          // 내용 때문에 거부된 글 (중간본 59-1)
   const d = v.denied, O = S.order; if (!d) return "";
@@ -4774,11 +4801,12 @@ function odDenied(v) {                          // 내용 때문에 거부된 �
 function odRefs(r) {                           // 프롬프트를 쓸 때 참고한 것 (중간본 59)
   if (!r.ready) return "";
   const got = r.items.filter(x => x.used), left = r.items.filter(x => !x.used), row = (t, h) => h ? `<div class="odRf"><b>${t}</b><div>${h}</div></div>` : "";
-  const found = r.els.map(e => `<span class="${e.must ? "must" : ""}" title="${e.must ? "직접 적으신 말 · " : ""}찾은 말: ${esc([...(e.ko || []), ...(e.en || [])].join(", "))}${e.both ? ` · 여러 말이 함께 맞은 항목 ${e.both}개를 먼저 봅니다` : ""}">${e.must ? "★ " : ""}${esc(e.name)} <i>${e.n}</i></span>`).join("");
-  return `<div class="ofh sp"><b>참고한 것</b></div>` + row("사전에서 가져옴", got.map(x => `<p title="${esc(x.title)}"><u>${esc(x.id)}</u> ${esc(x.how || x.title)}</p>`).join("")) +
+  const chip = e => `<span class="${e.must ? "must" : ""}" title="찾은 말: ${esc([...(e.ko || []), ...(e.en || [])].join(", "))} · 그 말이 나오는 항목 ${e.n.toLocaleString()}개${e.both ? ` · 여러 말이 함께 나오는 항목 ${e.both}개를 먼저 봅니다` : ""}">${esc(e.name)} <i>${e.read ? `${e.read}개 읽음` : e.n ? "읽은 것 없음" : "사전에 없음"}</i></span>`;
+  const mine = r.els.filter(e => e.must).map(chip).join(""), ais = r.els.filter(e => !e.must).map(chip).join("");
+  return `<div class="ofh sp"><b>참고한 것</b>${S.order.v.how === "hand" ? "<span>AI가 쓸 때 참고한 것입니다</span>" : ""}</div>` + row("사전에서 가져옴", got.map(x => `<p title="${esc(x.title)}"><u>${esc(x.id)}</u> ${esc(x.how || x.title)}</p>`).join("")) +
     row("읽었지만 뺌", left.map(x => `<p title="${esc(x.title)}"><u>${esc(x.id)}</u> ${esc(x.title.split(" — ")[0])}</p>`).join("")) +
     row("새로 정함", r.fresh.map(x => `<span>${esc(x)}</span>`).join("")) + row("모델에 맡김", r.leave.map(x => `<span>${esc(x)}</span>`).join("")) +
-    row("워크숍 자료", r.topics.map(x => `<span>${esc(x)}</span>`).join("")) + (r.els.length ? row("찾아본 것", found) : r.said ? `<div class="note">${esc(r.said)} — 사전 없이 썼습니다.</div>` : "");
+    row("워크숍 자료", r.topics.map(x => `<span>${esc(x)}</span>`).join("")) + row("직접 적으신 말로 찾음", mine) + row("AI가 이 컷에 필요하다고 보고 찾음", ais) + (r.els.length ? "" : r.said ? `<div class="note">${esc(r.said)} — 사전 없이 썼습니다.</div>` : "");
 }
 function odMade(m) {
   return `<div class="odF"><div class="t"><b>${m.beside ? "프로젝트 옆" : "원본 영상 옆"} 폴더에 모았습니다</b><button class="small" id="odOpen">폴더 열기</button></div>
@@ -4788,7 +4816,7 @@ function odMade(m) {
 function odCheck() {
   const v = S.order.v, el = $("odCheck"); if (!el) return;
   const mark = { bad: "!", warn: "?", ok: "✓" }, bad = v.check.some(c => c.refit);
-  el.innerHTML = (v.check.length ? "" : '<div class="note">프롬프트를 채우면 바로 검사합니다.</div>') + v.check.map(c => `<div class="odK ${c.lv}"><i>${mark[c.lv]}</i><span>${esc(c.t)}${c.hit ? `<em>${esc(c.hit)}</em>` : ""}${c.again && v.ai.on ? '<button class="small" data-odagain="1">지금 설정으로 다시 쓰기</button>' : ""}</span></div>`).join("") +
+  el.innerHTML = (v.check.length ? "" : '<div class="note">프롬프트를 채우면 바로 검사합니다.</div>') + v.check.map(c => `<div class="odK ${c.lv}"><i>${mark[c.lv]}</i><span>${esc(c.t)}${c.hit ? `<em ${c.more ? `title="${esc(c.more.join("\n"))}"` : ""}>${esc(c.hit)}</em>` : ""}${c.again && v.ai.on ? '<button class="small" data-odagain="1">지금 설정으로 다시 쓰기</button>' : ""}</span></div>`).join("") +
     v.left.map(x => `<div class="odR"><span class="odL">${esc(x)}</span><select data-odswap="${esc(x)}"><option value="">이번 번호로 바꾸기…</option>${v.items.map(q => `<option value="${esc(q.token)}">${esc(q.token)} ${esc(q.title)}</option>`).join("")}</select></div>`).join("") +
     (bad ? '<button class="small" id="odRefit" title="머리줄과 REFERENCES 묶음만 지금 설정과 첨부 목록으로 바꿉니다">머리줄·첨부 설명을 지금 설정으로</button>' : "");
   for (const id of ["odCopy", "odMcp", "odMake"]) if ($(id)) $(id).disabled = !v.text.trim() || !!S.order.busy;
@@ -4839,6 +4867,7 @@ $("modal").addEventListener("click", async e => {
   if (d.oddrop !== undefined) { O.pics = {}; return odSet({ drop: +d.oddrop }); }
   if (d.odunqa !== undefined) return odSet({ unqa: +d.odunqa });
   if (b.id === "odDic") return openDict(true);
+  if (b.id === "odLes") return openDict(true, O.v.name);
   if (b.id === "odDicSw") { const on = b.getAttribute("aria-checked") !== "true"; return odDo(async () => { const r = await api.dict_set(on); return r.ok ? api.order_view() : r; }); }
   if (b.id === "odAdd") { O.adding = !O.adding; return odRender(); }
   if (d.odtype) { O.adding = false; await odDo(() => api.order_attach(d.odtype)); const t = [...document.querySelectorAll('[data-odadd][data-k="who"]')].pop(); if (t) t.focus({ preventScroll: true }); return; }
@@ -4847,6 +4876,7 @@ $("modal").addEventListener("click", async e => {
   if (b.id === "odBase") { O.made = null; return odDo(() => api.order_base()); }
   if (b.id === "odRefit") return odDo(() => api.order_refit());
   if (b.id === "odAi" || b.id === "odWrite" || d.odagain) return odAiWrite();
+  if (d.odfar) return odSet(d.odfar === "shot" ? { after: "shot" } : d.odfar === "ok" || d.odfar === "undo" ? { apart: d.odfar === "ok" } : { sec: +d.odfar });
   if (b.id === "odRescan") { O.reopenScan = true; return odRender(); }
   if (d.odpre) return d.act === "close" ? closeOrder() : odSet(d.act === "room" ? { room: "add" } : { skip: d.odpre });
   if (d.odfix !== undefined) { await odSet({ fix: [+d.odfix, d.k === "own" ? "own" : +d.k] }); if (d.k === "own") { const t = document.querySelector(`[data-odown="${d.odfix}"]`); if (t) t.focus({ preventScroll: true }); } return; }

@@ -119,6 +119,7 @@ if os.environ.get("NFC_DEV_FAKE_AI"):            # 시험: 진짜 API 대신 가
             elif "FAIL TEST" in s:                       # 연결 컷 생성: 처음 답에는 없는 첨부 번호가 있고, 지적받으면 고친다
                 _tn["o"] = _tn.get("o", 0) + 1
                 shot = "THE SHOT\\nHe lowers his right hand, on the left side of the frame, out of sight behind the lectern at 2 seconds." + (" He looks at @이미지 9." if _tn["o"] % 2 else "")
+                shot += os.environ.get("NFC_DEV_LINE", "")
                 t = '{"prompt": "REFERENCES\\n@동영상 1 — x\\n\\n' + shot + '\\n\\nSTYLE\\nNo music, no music effects, only SFX.", "used": USED, "fresh": ["손끝의 떨림"], "about": "손을 내리는 동작을 앞 컷에서 그대로 잇습니다.", "ask": ["손을 내린 뒤 시선은 어디인가요?", "카메라는 가만히 있나요?"], "lines": [{"token": "@이미지 2", "line": "the meeting hall only: its walls, floor and light. Do not take any person from it."}]}'
                 t = t.replace("USED", _json.dumps([{"id": i, "how": "손이 멈추는 순간을 먼저 적은 순서"} for i in _tn.get("ids", [])[:1]], ensure_ascii=False))
                 if _json.dumps("지금 할 일은 새로 쓰는 것이 아니라")[1:-1] in s:      # 답을 넣어 고쳐 쓰기: 지금 글에서 한 줄만 더한다

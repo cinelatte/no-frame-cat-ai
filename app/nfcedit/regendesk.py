@@ -34,11 +34,11 @@ PREV_MAX = 10.0          # 이어 만들 원본으로 넣는 앞 컷의 길이 (
 SEND_MAX = 9             # 더 넣은 첨부에서 AI에 보내는 화면 수
 SHOW = 2.0               # 이어 볼 때 앞뒤 컷에서 보여 주는 길이 (초)
 KEEP_MIN = 1.0           # 연결 컷 자리를 내느라 자를 때 컷마다 남길 길이 (초)
-SAVE = ("model", "sec", "res", "sound", "before", "after", "prompt", "action", "adds", "off", "room", "text", "how", "about", "ask", "answers", "qa", "back", "drafts", "folder", "room_by", "scan", "skip", "made", "review", "study", "used", "fresh", "must", "softer", "denied")
+SAVE = ("model", "sec", "res", "sound", "before", "after", "prompt", "action", "adds", "off", "room", "text", "how", "about", "ask", "answers", "qa", "back", "drafts", "folder", "room_by", "scan", "skip", "made", "review", "study", "used", "fresh", "must", "softer", "denied", "calm")
 FIT_W = 640
 FIT_OK = (.008, .006)    # 맞음: 크기 ±0.8%, 위치 0.6%(화면 너비)
 FIT_SEARCH = 1.5         # 튀면 앞에서 이만큼 안에서 맞는 자리를 찾는다 (초)
-BACK = ("text", "how", "about", "ask", "answers", "qa", "made", "review", "used", "fresh", "softer")            # '이전 글로' 돌아갈 때 함께 돌아가는 것
+BACK = ("text", "how", "about", "ask", "answers", "qa", "made", "review", "used", "fresh", "softer", "calm")            # '이전 글로' 돌아갈 때 함께 돌아가는 것
 _LIST = "첨부 목록.txt"
 _PROMPT = "프롬프트.txt"
 DONE = "연결 컷 넣기"       # 되돌리기 목록의 이름 (되돌리면 성공 기록도 뺀다)
@@ -314,7 +314,7 @@ class OrderDesk:
         o = {"kind": kind, "key": key, "ratio": ratio, "need": need, "now": now, "prev": P, "next": N, "auto": [before, after], "before": before, "after": after,
              "model": "seedance", "res": "480p", "sound": True, "prompt": (now or P)["prompt"] or "", "action": "", "adds": [], "off": [], "room": "keep", "mid": mid, "root": origin.get("root") or key,
              "text": "", "how": "", "about": "", "ask": [], "answers": [], "qa": [], "back": "", "drafts": [], "cuts": 0, "new": None, "pick": "", "looks": {}, "folder": "",
-             "room_by": "", "scan": None, "skip": [], "made": None, "review": None, "fixes": [], "talk": "", "study": None, "used": [], "fresh": [], "must": "", "softer": False, "denied": ""}
+             "room_by": "", "scan": None, "skip": [], "made": None, "review": None, "fixes": [], "talk": "", "study": None, "used": [], "fresh": [], "must": "", "softer": False, "denied": "", "calm": []}
         o["sec"] = regen.ask_sec("seedance", need or 4)
         o["defects"] = self._defects(ids[0]) if now else []
         d = self._load(key)
@@ -528,22 +528,31 @@ class OrderDesk:
             f = cv2.imdecode(np.fromfile(x["path"], np.uint8), cv2.IMREAD_COLOR)
             if f is not None:
                 parts += ["캐릭터 시트" + (f" ({x['who']})" if x.get("who") else ""), aiapi.make_image(f, 768)]
-        sig, usd, rows = self._sig(o), 0.0, None
+        sig, usd, rows, far = self._sig(o), 0.0, None, None
         only = "claude" if self.api.ai_use() == "both" else None
         for r in self._ask(parts, only, regenscan.SYS, regenscan.SCHEMA, 3500):
             usd += r.get("usd") or 0
             try:
-                rows = regenscan.read(r["text"]) if rows is None else rows
+                if rows is None:
+                    rows, far = regenscan.read(r["text"]), regenscan.apart(r["text"])
             except aiapi.AIError:
                 self.api._log.warning("만들기 전 확인: 답을 읽지 못함 (%s)", r["who"])
         if self.o is not o:
             raise ValueError("창을 닫아 답을 쓰지 않았습니다")
         if rows is None:
             raise ValueError("AI의 답을 읽지 못했습니다. 한 번 더 눌러 주세요")
-        o["scan"] = {"sig": sig, "rows": rows}
+        o["scan"] = {"sig": sig, "rows": rows, "apart": far}
         self._store()
-        self.api._log.info("만들기 전 확인: %d가지 (%s) · 약 $%.3f", len(rows), ", ".join(x["kind"] for x in rows), usd)
+        self.api._log.info("만들기 전 확인: %d가지 (%s)%s · 약 $%.3f", len(rows), ", ".join(x["kind"] for x in rows), f" · 한 컷으로 무리(필요한 길이 {far['sec']}초)" if far else "", usd)
         return dict(self.view(), usd=round(usd, 4))
+
+    def _apart(self, o):
+        """두 화면이 한 컷으로 이어지기 무리일 때 창에 보일 것. 길이를 늘려 풀렸으면 보이지 않는다."""
+        far = (o["scan"] or {}).get("apart") if o["scan"] and o["scan"]["sig"] == self._sig(o) else None
+        if not far or (far["sec"] and o["sec"] >= far["sec"]):
+            return None
+        most = regen.MODELS[o["model"]]["max"]
+        return {"why": far["why"], "sec": far["sec"] if o["sec"] < far["sec"] <= most else 0, "now": o["sec"], "shot": o["kind"] == "redo", "ok": bool(far.get("ok"))}
 
     # ── 사전과 워크숍 자료 (중간본 59) ──
     def _topic(self, o):
@@ -622,6 +631,9 @@ class OrderDesk:
     def _extra(self, o, st):
         """프롬프트 쓰는 AI에게 더 줄 글: 사전 항목 본문과 워크숍 자료."""
         out, end = [], any(x["id"] == "nextfirst" for x in regen.items(o))
+        mine = self.api._dict.lessons.sheet(self._topic(o) + "\n" + regen.web(o["text"]))
+        if mine:
+            out.append(mine)
         kit, used = promptkit.text(st["topics"], end)
         st["topics"] = used
         if kit:
@@ -636,22 +648,27 @@ class OrderDesk:
         st, d = o["study"], self.api._dict
         why = d.why()
         out = {"on": d.cfg()["on"], "why": why, "ready": False, "must": o["must"]}
-        if not st or not o["text"].strip() or o["how"] not in ("claude", "openai"):
+        if not st or not o["text"].strip() or o["how"] == "base" or not (o["how"] in ("claude", "openai") or o["used"] or o["fresh"] or o["about"]):
             return out
         how = {x["id"]: x["how"] for x in o["used"]}
-        return out | {"ready": True, "by": st["by"], "els": [{k: e.get(k) for k in ("name", "n", "ko", "en", "must", "both")} for e in st["els"]], "leave": st["leave"], "fresh": o["fresh"], "topics": [promptkit.TOPICS[k][0] for k in st["topics"] if k in promptkit.TOPICS],
+        return out | {"ready": True, "by": st["by"], "els": [{k: e.get(k) for k in ("name", "n", "ko", "en", "must", "both")} | {"read": sum(p["el"] == e["name"] for p in st["pick"])} for e in st["els"]], "leave": st["leave"], "fresh": o["fresh"], "topics": [promptkit.TOPICS[k][0] for k in st["topics"] if k in promptkit.TOPICS],
                       "items": [{"id": p["id"], "el": p["el"], "title": p.get("title", ""), "used": p["id"] in how, "how": how.get(p["id"], "")} for p in st["pick"]], "said": st.get("why", "")}
 
-    def _reread(self, parts, g):
-        """다 쓴 프롬프트를 화면과 함께 다시 읽는다 → ([어긋난 곳], 쓴 돈). 읽지 못하면 빈 목록이 아니라 None."""
-        usd, got = 0.0, None
+    def _reread(self, parts, g, warns=()):
+        """다 쓴 프롬프트를 화면과 함께 다시 읽는다 → ([어긋난 곳], 쓴 돈, 이 컷에 해당하는 주의의 번호들). 읽지 못하면 빈 목록이 아니라 None."""
+        usd, got, keep = 0.0, None, None
+        ask = parts + ["완성된 프롬프트\n" + g["prompt"]] + (["프로그램이 찾은 주의\n" + "\n".join(f"{i}. \"{c['hit']}\" — {c['t']}" for i, c in enumerate(warns, 1))] if warns else [])
         try:
-            for r in self._ask(parts + ["완성된 프롬프트\n" + g["prompt"]], g["who"], regenscan.READ, regenscan.READ_SCHEMA, 1500):
+            for r in self._ask(ask, g["who"], regenscan.READ, regenscan.READ_SCHEMA, 1500):
                 usd += r.get("usd") or 0
-                got = regenscan.problems(r["text"])
+                got, keep = regenscan.problems(r["text"]), regenscan.keep(r["text"], len(warns))
         except (ValueError, aiapi.AIError):                         # 프롬프트는 이미 있으므로 멈추지 않는다
             self.api._log.warning("프롬프트 다시 읽기를 하지 못했습니다")
-        return got, usd
+        return got, usd, keep
+
+    def _warns(self, text, o):
+        """이 컷에 해당하는지 따져 볼 주의들."""
+        return [c for c in regen.check(text, o, self.api._dict.words(text)) if c["lv"] == "warn" and c["hit"]]
 
     def _shot(self, o, iid):
         """첨부 하나가 가리키는 화면 → (영상 정보, 초)."""
@@ -720,7 +737,7 @@ class OrderDesk:
         return {"kind": o["kind"], "name": name, "prev": o["prev"] and o["prev"]["name"], "next": o["next"] and o["next"]["name"], "need": o["need"],
                 "models": [[k, v["name"]] for k, v in regen.MODELS.items()], "model": o["model"], "res": o["res"], "ress": md["res"], "secs": [md["min"], md["max"]], "sec": o["sec"],
                 "can_sound": md["sound"], "sound": o["sound"], "ratio": o["ratio"], "before": o["before"], "after": o["after"], "auto": o["auto"], "room": o["room"], "place": place, "cut": [ca, cb],
-                "room_by": o["room_by"], "keep": list(self._room(o)) if o["kind"] == "link" and not o["mid"] else [0, 0], "pre": self.pre(), "scan": [dict(r, name=regenscan.KIND[r["kind"]]) for r in o["fixes"]], "looked": looked and bool(self._ends(o)),
+                "room_by": o["room_by"], "keep": list(self._room(o)) if o["kind"] == "link" and not o["mid"] else [0, 0], "pre": self.pre(), "scan": [dict(r, name=regenscan.KIND[r["kind"]]) for r in o["fixes"]], "looked": looked and bool(self._ends(o)), "apart": self._apart(o),
                 "method": regen.METHODS[m][0], "method_why": regen.METHODS[m][1] if m != "frames" or regen.cont(o, "before") else "이 컷의 첫 화면에서 시작합니다.",
                 "items": its, "add_ok": m != "frames", "add_types": [[k, v[0], v[2] or "무엇을 가져올지 직접 씁니다"] for k, v in regen.ADD.items()], "notes": notes, "mid": bool(o["mid"]),
                 "defects": o["defects"], "prompt": o["prompt"], "action": o["action"], "text": o["text"], "how": o["how"], "about": o["about"], "ask": o["ask"], "answers": o["answers"], "qa": o["qa"], "back": bool(o["back"]),
@@ -732,6 +749,11 @@ class OrderDesk:
         out = regen.check(o["text"], o, self.api._dict.words(o["text"]))
         if not out:
             return out
+        off = {tuple(x) for x in o["calm"]}                          # AI가 이 컷과 상관없다고 본 주의는 한 줄로 접는다
+        calm = [c for c in out if c["lv"] == "warn" and (c["t"], c["hit"]) in off]
+        if calm:
+            out = [c for c in out if c not in calm]
+            out.append({"lv": "ok", "t": f"이 컷과 상관없는 주의 {len(calm)}개는 접어 두었습니다", "hit": ", ".join(dict.fromkeys(c["hit"] for c in calm)), "more": [f"{c['hit']} — {c['t']}" for c in calm]})
         old = self._stale(o)
         if old:
             out.insert(0, {"lv": "bad", "t": f"프롬프트를 쓴 뒤에 바뀐 것이 있습니다: {', '.join(old)}. 지금 설정으로 다시 써야 합니다", "hit": "", "again": True})
@@ -876,6 +898,8 @@ class OrderDesk:
                 r["pick"] = "own" if k == "own" else max(-1, min(int(k), len(r["fixes"]) - 1))
                 if w is not None:
                     r["own"] = " ".join(str(w).split())[:300]
+            if "apart" in vals and o["scan"] and o["scan"].get("apart"):      # 무리라고 알렸지만 그대로 만들기
+                o["scan"]["apart"]["ok"] = bool(vals["apart"])
             if "must" in vals:                                        # 사전에서 꼭 찾을 말 (중간본 59-1)
                 o["must"] = " ".join(str(vals["must"]).split())[:120]
             for k in ("prompt", "action"):
@@ -949,7 +973,10 @@ class OrderDesk:
         o = self._need()
         o["drafts"] = []
         self._sync()
-        return self._put(regen.base(o), "base")
+        r = self._put(regen.base(o), "base")
+        o["used"], o["fresh"], o["calm"] = [], [], []               # 틀로 채운 글은 사전을 참고한 글이 아니다
+        self._store()
+        return dict(r, refs=self._refs(o), check=self.checks())
 
     def refit(self):
         o = self._need()
@@ -971,7 +998,8 @@ class OrderDesk:
         o = self._need()
         d, made = o["drafts"][int(i)], o["made"]
         self._put(d["prompt"], d["who"], d["about"], d["ask"])
-        o["made"], o["review"], o["used"], o["fresh"] = made, d.get("review"), d.get("used") or [], d.get("fresh") or []              # 두 안은 같은 바탕에서 썼다
+        o["made"], o["review"], o["used"], o["fresh"] = made, d.get("review"), d.get("used") or [], d.get("fresh") or []
+        o["calm"] = d.get("calm") or []              # 두 안은 같은 바탕에서 썼다
         self._store()
         return self.view()
 
@@ -1035,32 +1063,36 @@ class OrderDesk:
         for g in got:
             self._finish(g)
             self._say("다 쓴 프롬프트를 다시 읽는 중")
-            wrong, u = self._reread(parts, g)
+            warns = self._warns(g["prompt"], o)
+            wrong, u, keep = self._reread(parts, g, warns)
+            real = [c for i, c in enumerate(warns) if keep is not None and i in keep]                  # 이 컷에 맞는 주의는 고치고
+            g["calm"] = [[c["t"], c["hit"]] for i, c in enumerate(warns) if keep is not None and i not in keep]      # 상관없는 주의는 접어 둔다
             usd += u
             g["used"] = [x for x in g["used"] if x["id"] in {p["id"] for p in st["pick"]}]
             bad = [c for c in regen.check(g["prompt"], o) if c["lv"] == "bad"]
             fixed, left = [], list(wrong or [])
-            if bad or wrong:
+            if bad or wrong or real:
                 self._say("어긋난 곳을 고치는 중")
-                say = [f"- {c['t']}" + (f" ({c['hit']})" if c["hit"] else "") for c in bad] + [f"- {x['why']}" + (f" (\"{x['hit']}\")" if x["hit"] else "") + (f" → {x['fix']}" if x["fix"] else "") for x in wrong or []]
+                say = [f"- {c['t']}" + (f" ({c['hit']})" if c["hit"] else "") for c in bad + real] + [f"- {x['why']}" + (f" (\"{x['hit']}\")" if x["hit"] else "") + (f" → {x['fix']}" if x["fix"] else "") for x in wrong or []]
                 more = parts + ["방금 쓴 프롬프트\n" + g["prompt"], "다시 읽어 찾은 고칠 점\n" + "\n".join(say) + "\n이것만 고쳐 같은 형식으로 다시 답해 주세요. 나머지 문장은 그대로 둡니다."]
                 for r in self._ask(more, g["who"]):
                     usd += r.get("usd") or 0
                     try:
                         n = self._finish(regen.read(r["text"]))
                         k = len([c for c in regen.check(n["prompt"], o) if c["lv"] == "bad"])
-                        if k < len(bad) or (k == len(bad) and wrong):
+                        if k < len(bad) or (k == len(bad) and (wrong or real)):
                             g.update({k: v for k, v in n.items() if v or k not in ("used", "fresh", "about", "ask")})
                             fixed, left = left, []
                     except aiapi.AIError:
                         pass
-            g["review"] = {"of": _of(g["prompt"]), "fixed": fixed, "left": left} if wrong is not None else None
+            g["review"] = {"of": _of(g["prompt"]), "fixed": fixed + ([{"why": c["t"].split(" → ")[0], "hit": c["hit"], "fix": ""} for c in real if (c["t"], c["hit"]) not in {(x["t"], x["hit"]) for x in self._warns(g["prompt"], o)}]), "left": left} if wrong is not None else None
         if self.o is not o:
             raise ValueError("창을 닫아 답을 쓰지 않았습니다")
         o["drafts"] = got if len(got) > 1 else []
         api._log.info("연결 컷 생성 AI: %s · %s초 · 정한 것 %d · 다시 읽고 고친 곳 %d · 약 $%.3f", regen.method(o), o["sec"], len(o["fixes"]), sum(len((g["review"] or {}).get("fixed") or []) for g in got), usd)
         self._put(got[0]["prompt"], got[0]["who"], got[0]["about"], got[0]["ask"])
         o["made"], o["review"], o["used"], o["fresh"] = made, got[0]["review"], got[0]["used"], got[0]["fresh"]
+        o["calm"] = got[0]["calm"]
         self._store()
         return dict(self.view(), usd=round(usd, 4))
 
@@ -1589,12 +1621,59 @@ class OrderDesk:
             return
         row = {"at": time.strftime("%Y-%m-%d %H:%M"), "id": o["root"], "kind": o["kind"], "model": regen.MODELS[o["model"]]["name"], "method": regen.METHODS[regen.method(o)][0], "sec": o["sec"], "res": o["res"], "ratio": o["ratio"],
                "how": o["how"], "refs": [f"{x['token']} {x['title']}" for x in regen.items(o)], "defects": sorted({d["code"] for d in o["defects"] if d["on"]}), "action": o["action"], "qa": o["qa"],
-               "join": {k: j[k] for k in ("st", "s", "dx", "dy", "cut") if k in j} or None, "prompt": regen.web(o["text"])}
+               "join": {k: j[k] for k in ("st", "s", "dx", "dy", "cut") if k in j} or None, "dict": o["used"], "must": o["must"], "prompt": regen.web(o["text"])}
+        desk = getattr(self.api, "_takes", None)
+        if desk:
+            desk.passed(o["root"], o["pick"])
         rows, x = self.goods(), None
         if self.api._records.on("prompt"):
             x = {"row": row, "old": next((r for r in rows if r.get("id") == row["id"]), None), "hit": True}
             self._write([r for r in rows if r.get("id") != row["id"]] + [row])
         self.past, self.next_ = self.past + [x], []
+
+    # ── 넣지 않은 영상의 기록 (중간본 59-2, 내 PC에만): 무엇이 통하지 않았는지도 남겨야 다음에 나아진다 ──
+    TRIES = 500
+
+    def _try_p(self):
+        return os.path.join(self._dir(), "tries.jsonl")
+
+    def tries(self):
+        out = []
+        try:
+            with open(self._try_p(), encoding="utf-8") as f:
+                for ln in f:
+                    try:
+                        out.append(json.loads(ln))
+                    except ValueError:
+                        continue
+        except OSError:
+            pass
+        return out
+
+    def clear_tries(self):
+        if os.path.exists(self._try_p()):
+            os.remove(self._try_p())
+
+    def trace(self):
+        """영상을 만들 때의 바탕 (파일 이름·경로 없음): 어떤 글로, 사전의 무엇을 참고해 만들었는지."""
+        o = self._need()
+        return {"kind": o["kind"], "model": regen.MODELS[o["model"]]["name"], "method": regen.METHODS[regen.method(o)][0], "sec": o["sec"], "res": o["res"], "how": o["how"], "action": o["action"],
+                "fixes": regenscan.lines(o["fixes"]), "dict": o["used"], "must": o["must"], "prompt": regen.web(o["text"])}
+
+    def note_try(self, r, st):
+        """넣지 않은 영상 하나. st: other(다른 것을 골라 넣음) · drop(목록에서 뺌) · refused(내용 때문에 거부됨). → 적었는지"""
+        if not r.get("trace") or r.get("logged") or not self.api._records.on("prompt"):
+            return False
+        r["logged"] = st
+        try:
+            os.makedirs(self._dir(), exist_ok=True)
+            rows = self.tries()[-(self.TRIES - 1):] + [{"at": time.strftime("%Y-%m-%d %H:%M"), "id": r["root"], "st": st, **r["trace"]}]
+            with open(self._try_p() + ".tmp", "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(x, ensure_ascii=False) + "\n" for x in rows)
+            os.replace(self._try_p() + ".tmp", self._try_p())
+        except OSError:
+            self.api._log.warning("넣지 않은 영상의 기록을 저장하지 못했습니다")
+        return True
 
     def after_undo(self, label, redo=False):
         """'연결 컷 넣기'를 되돌리면 그 프롬프트를 성공 목록에서 빼고, 다시 하면 되돌려 놓는다. 그사이 사용자가 지운 것은 되살리지 않는다."""

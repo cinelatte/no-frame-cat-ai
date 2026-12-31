@@ -14,7 +14,7 @@ import shutil
 import threading
 import time
 
-from . import dictfind, dictpack
+from . import dictfind, dictpack, lessons
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OWNER = importlib.util.find_spec(__package__ + ".dictmake") is not None
@@ -24,11 +24,25 @@ class DictDesk:
     def __init__(self, api, data):
         self.api, self.root = api, os.path.join(data, "dict")
         self.lock, self.c, self.sig, self.fell = threading.RLock(), None, None, ""
+        self.lessons = lessons.Lessons(self._places, api._log)
 
     # ── 설정 ──
     def cfg(self):
         d = {"on": True, "src": "folder" if OWNER else "pack", "folder": ""} | (self.api._settings.get("dict") or {})
         return d if OWNER else dict(d, src="pack", folder="")
+
+    def _places(self):
+        """교훈 파일을 둘 자리: 고른 사전 폴더의 옆(본문 폴더의 바깥) → 자료 폴더."""
+        out, d = [], self.cfg()
+        if d["folder"]:
+            from . import dictmake
+            try:
+                b = os.path.abspath(dictmake.folder(d["folder"]))
+                up = os.path.dirname(b)
+                out.append(up if os.path.basename(b) == "사전" and up != os.path.dirname(up) else b)
+            except ValueError:
+                pass
+        return out + [self.root]
 
     def _packs(self):
         """읽어 볼 차례의 팩들."""
@@ -101,7 +115,7 @@ class DictDesk:
     def words(self, text):
         """주의 단어 표와 대조 (읽어 둔 사전이 있을 때만)."""
         c = self.c
-        return dictfind.words(c, text) if c is not None and self.cfg()["on"] else []
+        return self.lessons.words(text) + (dictfind.words(c, text) if c is not None and self.cfg()["on"] else [])
 
     # ── 창 ──
     def view(self, full=True):
@@ -114,6 +128,8 @@ class DictDesk:
                     out.update(count=len(c.items), version=c.meta.get("version", ""), made=c.meta.get("made", ""), fell=self.fell)
             except ValueError as e:
                 out["why"] = str(e)
+        ls = self.lessons.files()
+        out.update(lessons=self.lessons.rows(), lesson_at=next((p for p in ls if os.path.exists(p)), ls[0]))
         if OWNER:
             from . import dictmake
             out.update(scopes=list(dictmake.SCOPES.items()), key=dictpack.key_of(self.root) is not None, today=time.strftime("%Y.%m.%d"))
