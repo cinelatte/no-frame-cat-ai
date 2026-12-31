@@ -1,5 +1,7 @@
 #!/bin/sh
 # 편집 미리보기 묶음:  sh lab/editor_preview/make_zip.sh  → dist/NoFrameCat_편집미리보기.zip
+# 다른 사용자에게 줄 묶음:  sh lab/editor_preview/make_zip.sh 배포 팩열쇠.key 사전팩.nfcdict  → dist/NoFrameCat_배포.zip
+#   사전 폴더 읽기와 팩 만들기를 빼고, 팩을 여는 열쇠와 기본 사전 팩을 넣는다. 열쇠와 팩은 저장소에 두지 않는다
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -20,9 +22,23 @@ cp -r "$ROOT/app/ui/fonts" "$S/app/ui/"
 [ -d "$ROOT/app/assets/icon" ] && mkdir -p "$S/app/assets" && cp -r "$ROOT/app/assets/icon" "$S/app/assets/"
 mkdir -p "$S/app/assets" && cp -r "$ROOT/app/assets/models" "$S/app/assets/"          # 얼굴 찾기 (옷 색만 맞추기)
 cp "$HERE/편집 미리보기 시작.bat" "$HERE/읽어보기.txt" "$S/"
+NAME=NoFrameCat_편집미리보기
+rm -f "$S/app/nfcedit/packkey.py"
+if [ "$1" = "배포" ]; then
+  [ -f "$2" ] && [ -f "$3" ] || { echo "쓰는 법: make_zip.sh 배포 팩열쇠.key 사전팩.nfcdict"; exit 1; }
+  NAME=NoFrameCat_배포
+  rm -f "$S/app/nfcedit/dictmake.py"
+  python3 - "$2" "$S/app/nfcedit/packkey.py" <<'PY'
+import sys
+k = open(sys.argv[1], encoding="ascii").read().strip()
+assert len(bytes.fromhex(k)) == 32, "열쇠 파일이 올바르지 않습니다"
+open(sys.argv[2], "w", encoding="ascii").write(f'KEY = "{k}"\n')
+PY
+  mkdir -p "$S/app/assets/dict" && cp "$3" "$S/app/assets/dict/기본.nfcdict"
+fi
 find "$S" -name __pycache__ -type d -prune -exec rm -rf {} +
 mkdir -p "$ROOT/dist"
-OUT="$ROOT/dist/NoFrameCat_편집미리보기.zip"
+OUT="$ROOT/dist/$NAME.zip"
 rm -f "$OUT"
 (cd "$(dirname "$S")" && python3 -c "
 import os, sys, zipfile

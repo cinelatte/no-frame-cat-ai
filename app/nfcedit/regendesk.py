@@ -26,7 +26,7 @@ from nfcore import ops
 from nfcore.model import Clip, new_id
 from nfcore.time import TPS
 
-from . import aiapi, gencheck, media, prep, recycle, regen, regenscan, seamfit, seamkind
+from . import aiapi, dictfind, gencheck, media, prep, promptkit, recycle, regen, regenplan, regenscan, seamfit, seamkind
 
 LABEL = "연결 컷 프롬프트"
 FPS = 24
@@ -34,11 +34,11 @@ PREV_MAX = 10.0          # 이어 만들 원본으로 넣는 앞 컷의 길이 (
 SEND_MAX = 9             # 더 넣은 첨부에서 AI에 보내는 화면 수
 SHOW = 2.0               # 이어 볼 때 앞뒤 컷에서 보여 주는 길이 (초)
 KEEP_MIN = 1.0           # 연결 컷 자리를 내느라 자를 때 컷마다 남길 길이 (초)
-SAVE = ("model", "sec", "res", "sound", "before", "after", "prompt", "action", "adds", "off", "room", "text", "how", "about", "ask", "answers", "qa", "back", "drafts", "folder", "room_by", "scan", "skip", "made", "review")
+SAVE = ("model", "sec", "res", "sound", "before", "after", "prompt", "action", "adds", "off", "room", "text", "how", "about", "ask", "answers", "qa", "back", "drafts", "folder", "room_by", "scan", "skip", "made", "review", "study", "used", "fresh")
 FIT_W = 640
 FIT_OK = (.008, .006)    # 맞음: 크기 ±0.8%, 위치 0.6%(화면 너비)
 FIT_SEARCH = 1.5         # 튀면 앞에서 이만큼 안에서 맞는 자리를 찾는다 (초)
-BACK = ("text", "how", "about", "ask", "answers", "qa", "made", "review")            # '이전 글로' 돌아갈 때 함께 돌아가는 것
+BACK = ("text", "how", "about", "ask", "answers", "qa", "made", "review", "used", "fresh")            # '이전 글로' 돌아갈 때 함께 돌아가는 것
 _LIST = "첨부 목록.txt"
 _PROMPT = "프롬프트.txt"
 DONE = "연결 컷 넣기"       # 되돌리기 목록의 이름 (되돌리면 성공 기록도 뺀다)
@@ -314,7 +314,7 @@ class OrderDesk:
         o = {"kind": kind, "key": key, "ratio": ratio, "need": need, "now": now, "prev": P, "next": N, "auto": [before, after], "before": before, "after": after,
              "model": "seedance", "res": "480p", "sound": True, "prompt": (now or P)["prompt"] or "", "action": "", "adds": [], "off": [], "room": "keep", "mid": mid, "root": origin.get("root") or key,
              "text": "", "how": "", "about": "", "ask": [], "answers": [], "qa": [], "back": "", "drafts": [], "cuts": 0, "new": None, "pick": "", "looks": {}, "folder": "",
-             "room_by": "", "scan": None, "skip": [], "made": None, "review": None, "fixes": [], "talk": ""}
+             "room_by": "", "scan": None, "skip": [], "made": None, "review": None, "fixes": [], "talk": "", "study": None, "used": [], "fresh": []}
         o["sec"] = regen.ask_sec("seedance", need or 4)
         o["defects"] = self._defects(ids[0]) if now else []
         d = self._load(key)
@@ -340,6 +340,7 @@ class OrderDesk:
             o["made"] = self._basis(o)
         with self._lock:
             self.o = o
+        self.api._dict.ready()                                      # 사전을 뒤에서 미리 읽어 둔다
         self.api._log.info("연결 컷 생성 열기: %s · 앞 %s · 뒤 %s · 결함 %d", kind, before, after, len(o["defects"]))
         return self.view()
 
@@ -400,6 +401,7 @@ class OrderDesk:
 
     def close(self):
         self.o = None
+        self.api._dict.free()                                       # 풀어 둔 사전을 메모리에서 비운다
 
     # ── 자리 ──
     def _cuts(self, o):
@@ -543,6 +545,100 @@ class OrderDesk:
         self.api._log.info("만들기 전 확인: %d가지 (%s) · 약 $%.3f", len(rows), ", ".join(x["kind"] for x in rows), usd)
         return dict(self.view(), usd=round(usd, 4))
 
+    # ── 사전과 워크숍 자료 (중간본 59) ──
+    def _topic(self, o):
+        """무엇을 만들지 드러나는 글 (찾을 말을 고르는 바탕)."""
+        return "\n".join([o["action"], *regen.carry(o["prompt"]).splitlines(), *(c for c in regenscan.lines(o["fixes"]))])
+
+    def _study_sig(self, o, d):
+        ends = [[self._shot(o, i)[0]["sig"], round(self._shot(o, i)[1], 2)] for i in ("prev", "prevlast", "first", "nextfirst") if i in {x["id"] for x in regen.items(o)}]
+        return hashlib.sha1(json.dumps([self._topic(o), o["model"], o["sec"], o["cuts"], ends, d]).encode()).hexdigest()[:12]
+
+    def _dict_mark(self):
+        """지금 쓸 사전의 표시 (쓰지 않으면 빈 글)."""
+        d = self.api._dict
+        return "" if d.why() else json.dumps(d.sig or d.cfg()["src"])
+
+    def _study(self, o, ai=True):
+        """참고할 것 고르기: 요소로 나눔 → 사전 전체에서 찾음 → 제목을 훑어 고름. → (정한 것, 쓴 돈). ai=False면 적어 둔 글에서 프로그램이 고른다."""
+        c, usd, why = None, 0.0, self.api._dict.why()
+        if not why:
+            try:
+                c = self.api._dict.load()
+            except ValueError as e:
+                why = str(e)
+        sig = self._study_sig(o, self._dict_mark() if c else "")
+        old = o["study"]
+        if old and old["sig"] == sig and (old["by"] == "ai" or not ai):
+            return old, 0.0
+        only = "claude" if self.api.ai_use() == "both" else None
+        st = {"sig": sig, "by": "auto", "els": [], "leave": [], "scene": [], "form": "실사", "topics": promptkit.guess(self._topic(o), o["model"], o["cuts"]), "pick": [], "why": why, "version": c.meta.get("version", "") if c else ""}
+        if c is None:
+            if ai:
+                o["study"] = st
+            return st, 0.0
+        got = []
+        if ai:
+            self._say("사전에서 찾을 말을 고르는 중")
+            try:
+                parts = [regenplan.ask_plan(regen.brief(o, o["need"]), promptkit.menu(o["model"], o["cuts"]))]
+                for t, i in (("시작 화면", next((i for i in ("prev", "prevlast", "first") if i in {x["id"] for x in regen.items(o)}), None)), ("끝 화면", "nextfirst" if "nextfirst" in {x["id"] for x in regen.items(o)} else None)):
+                    if i:
+                        s, at = self._shot(o, i)
+                        parts += [t, aiapi.make_image(still(s["path"], s["size"], at, min(1280, s["size"][0]) // 2 * 2), 640)]
+                r = self._ask(parts, only, regenplan.PLAN, regenplan.PLAN_SCHEMA, 1200)[0]
+                usd += r.get("usd") or 0
+                p = regenplan.read_plan(r["text"])
+                st.update(by="ai", els=p["els"], leave=p["leave"], scene=p["scene"], form=p["form"], topics=promptkit.tidy((["cuts"] if o["cuts"] else []) + p["topics"], o["model"], o["cuts"]) or st["topics"])
+            except (ValueError, aiapi.AIError, IndexError) as e:
+                self.api._log.warning("사전에서 찾을 말을 AI가 고르지 못함: %s", e)
+        if st["by"] == "auto":
+            st["els"] = dictfind.auto(c, self._topic(o))
+        if st["els"]:
+            self._say("사전 전체에서 찾는 중")
+            got = dictfind.gather(c, st["els"], o["model"], st["form"], st["scene"])
+            st["els"] = [{"name": g["name"], "ko": g["ko"], "en": g["en"], "n": g["n"], "more": g["more"]} for g in got]
+        if st["by"] == "ai" and any(g["ids"] for g in got):
+            self._say("찾은 항목을 고르는 중")
+            try:
+                r = self._ask([regen.brief(o, o["need"]), "찾은 항목들 (번호 | 제목 | 맞은 구절)\n" + regenplan.table(c, got)], only, regenplan.CHOOSE, regenplan.CHOOSE_SCHEMA, 900)[0]
+                usd += r.get("usd") or 0
+                st["pick"] = regenplan.read_pick(r["text"], got)
+            except (ValueError, aiapi.AIError, IndexError) as e:
+                self.api._log.warning("사전 항목을 AI가 고르지 못함: %s", e)
+                st["pick"] = regenplan.first(got)
+        elif got:
+            st["pick"] = regenplan.first(got)
+        st["pick"] = [dict(p, title=c.title(p["id"])[:120], note=bool(c.notes.get(p["id"]))) for p in st["pick"]]
+        if self.o is o and ai:                                      # AI에게 넘기기에서 고른 것은 창에 보이는 '참고한 것'과 섞지 않는다
+            o["study"] = st
+            self._store()
+        self.api._log.info("프롬프트 사전에서 찾음(%s): %s → 읽을 항목 %d개 · 자료 %s · 약 $%.3f", st["by"], ", ".join(f"{e['name']} {e['n']}" for e in st["els"]) or "없음", len(st["pick"]), "·".join(st["topics"]) or "없음", usd)
+        return st, usd
+
+    def _extra(self, o, st):
+        """프롬프트 쓰는 AI에게 더 줄 글: 사전 항목 본문과 워크숍 자료."""
+        out, end = [], any(x["id"] == "nextfirst" for x in regen.items(o))
+        kit, used = promptkit.text(st["topics"], end)
+        st["topics"] = used
+        if kit:
+            out.append(kit)
+        c = self.api._dict.load() if (st["pick"] or st["els"]) and not self.api._dict.why() else None
+        if c is not None:
+            out.append(regenplan.sheet(c, st))
+        return out
+
+    def _refs(self, o):
+        """창에 보일 '참고한 것'."""
+        st, d = o["study"], self.api._dict
+        why = d.why()
+        out = {"on": d.cfg()["on"], "why": why, "ready": False}
+        if not st or not o["text"].strip() or o["how"] not in ("claude", "openai"):
+            return out
+        how = {x["id"]: x["how"] for x in o["used"]}
+        return out | {"ready": True, "by": st["by"], "els": [{k: e.get(k) for k in ("name", "n", "ko", "en")} for e in st["els"]], "leave": st["leave"], "fresh": o["fresh"], "topics": [promptkit.TOPICS[k][0] for k in st["topics"] if k in promptkit.TOPICS],
+                      "items": [{"id": p["id"], "el": p["el"], "title": p.get("title", ""), "used": p["id"] in how, "how": how.get(p["id"], "")} for p in st["pick"]], "said": st.get("why", "")}
+
     def _reread(self, parts, g):
         """다 쓴 프롬프트를 화면과 함께 다시 읽는다 → ([어긋난 곳], 쓴 돈). 읽지 못하면 빈 목록이 아니라 None."""
         usd, got = 0.0, None
@@ -584,7 +680,11 @@ class OrderDesk:
         pvs = [pv for pv in (["claude", "openai"] if use == "both" else [use]) if (api._settings.get(pv) or {}).get("on")]
         cost = lambda pv, size, more=0: aiapi.price(pv, api._feat_model("order", pv), size[0] + more, size[1]) or 0                         # noqa: E731
         fix = sum(cost(pv, regen.SIZE, n * 750) for pv in pvs)
-        usd = fix * 1.5 + sum(cost(pv, regenscan.SIZE_READ, n * 750) for pv in pvs)                                                    # 쓰기 + 다시 읽기 + 절반은 한 번 더 고친다
+        d = not api._dict.why()
+        more = sum(cost(pv, (regenplan.SIZE_MORE if d else regenplan.SIZE_KIT, 200 if d else 0)) for pv in pvs) if self.o else 0
+        if d and pvs and self.o and not (self.o["study"] and self.o["study"]["by"] == "ai" and self.o["study"]["sig"] == self._study_sig(self.o, self._dict_mark())):
+            more += cost(pvs[0], regenplan.SIZE_PLAN) + cost(pvs[0], regenplan.SIZE_CHOOSE)                                             # 찾을 말 고르기 + 찾은 항목 고르기
+        usd = more + fix * 1.5 + sum(cost(pv, regenscan.SIZE_READ, n * 750) for pv in pvs)                                                    # 쓰기 + 다시 읽기 + 절반은 한 번 더 고친다
         return {"on": True, "why": "", "usd": round(usd + (cost(pvs[0], regenscan.SIZE) if look and pvs else 0), 3), "fix": round(fix, 3), "scan": look}
 
     def view(self):
@@ -621,12 +721,12 @@ class OrderDesk:
                 "method": regen.METHODS[m][0], "method_why": regen.METHODS[m][1] if m != "frames" or regen.cont(o, "before") else "이 컷의 첫 화면에서 시작합니다.",
                 "items": its, "add_ok": m != "frames", "add_types": [[k, v[0], v[2] or "무엇을 가져올지 직접 씁니다"] for k, v in regen.ADD.items()], "notes": notes, "mid": bool(o["mid"]),
                 "defects": o["defects"], "prompt": o["prompt"], "action": o["action"], "text": o["text"], "how": o["how"], "about": o["about"], "ask": o["ask"], "answers": o["answers"], "qa": o["qa"], "back": bool(o["back"]),
-                "drafts": [d["who"] for d in o["drafts"]], "check": self.checks(), "left": regen.leftovers(o["text"]), "ai": self.ai_info(), "new": o["new"], "pick": o["pick"], "takes": self._takes(), "folder": o["folder"], "saved": bool(self.api._ed.path)}
+                "drafts": [d["who"] for d in o["drafts"]], "check": self.checks(), "left": regen.leftovers(o["text"]), "ai": self.ai_info(), "refs": self._refs(o), "new": o["new"], "pick": o["pick"], "takes": self._takes(), "folder": o["folder"], "saved": bool(self.api._ed.path)}
 
     def checks(self):
         """내기 전 검사: 글 자체 + ①을 바꾼 뒤 다시 쓰지 않은 것 + AI가 다시 읽은 결과."""
         o = self._need()
-        out = regen.check(o["text"], o)
+        out = regen.check(o["text"], o, self.api._dict.words(o["text"]))
         if not out:
             return out
         old = self._stale(o)
@@ -866,7 +966,7 @@ class OrderDesk:
         o = self._need()
         d, made = o["drafts"][int(i)], o["made"]
         self._put(d["prompt"], d["who"], d["about"], d["ask"])
-        o["made"], o["review"] = made, d.get("review")              # 두 안은 같은 바탕에서 썼다
+        o["made"], o["review"], o["used"], o["fresh"] = made, d.get("review"), d.get("used") or [], d.get("fresh") or []              # 두 안은 같은 바탕에서 썼다
         self._store()
         return self.view()
 
@@ -914,10 +1014,12 @@ class OrderDesk:
         i = self.ai_info()
         if not i["on"]:
             raise ValueError(i["why"])
-        parts, usd, got = self.parts(), 0.0, []
+        parts, got = self.parts(), []
         api, made = self.api, self._basis(o)
+        st, usd = self._study(o)
+        more = self._extra(o, st)
         self._say("프롬프트를 쓰는 중")
-        for r in self._ask(parts):
+        for r in self._ask([parts[0], *more, *parts[1:]], room=4200):
             usd += r.get("usd") or 0
             try:
                 got.append(dict(regen.read(r["text"]), who=r["who"]))
@@ -930,6 +1032,7 @@ class OrderDesk:
             self._say("다 쓴 프롬프트를 다시 읽는 중")
             wrong, u = self._reread(parts, g)
             usd += u
+            g["used"] = [x for x in g["used"] if x["id"] in {p["id"] for p in st["pick"]}]
             bad = [c for c in regen.check(g["prompt"], o) if c["lv"] == "bad"]
             fixed, left = [], list(wrong or [])
             if bad or wrong:
@@ -942,7 +1045,7 @@ class OrderDesk:
                         n = self._finish(regen.read(r["text"]))
                         k = len([c for c in regen.check(n["prompt"], o) if c["lv"] == "bad"])
                         if k < len(bad) or (k == len(bad) and wrong):
-                            g.update(n)
+                            g.update({k: v for k, v in n.items() if v or k not in ("used", "fresh", "about", "ask")})
                             fixed, left = left, []
                     except aiapi.AIError:
                         pass
@@ -952,7 +1055,7 @@ class OrderDesk:
         o["drafts"] = got if len(got) > 1 else []
         api._log.info("연결 컷 생성 AI: %s · %s초 · 정한 것 %d · 다시 읽고 고친 곳 %d · 약 $%.3f", regen.method(o), o["sec"], len(o["fixes"]), sum(len((g["review"] or {}).get("fixed") or []) for g in got), usd)
         self._put(got[0]["prompt"], got[0]["who"], got[0]["about"], got[0]["ask"])
-        o["made"], o["review"] = made, got[0]["review"]
+        o["made"], o["review"], o["used"], o["fresh"] = made, got[0]["review"], got[0]["used"], got[0]["fresh"]
         self._store()
         return dict(self.view(), usd=round(usd, 4))
 
@@ -1028,7 +1131,9 @@ class OrderDesk:
         """복사할 글: web = @이미지 1 · mcp = <<<image_1>>> · ask = AI에게 넘길 글."""
         o = self._need()
         self._sync()
-        return regen.handoff(o, o["need"]) if form == "ask" else (regen.mcp if form == "mcp" else regen.web)(o["text"])
+        if form == "ask":
+            return regen.handoff(o, o["need"], self._extra(o, self._study(o, ai=False)[0]))
+        return (regen.mcp if form == "mcp" else regen.web)(o["text"])
 
     # ── 폴더 만들기 ──
     def _root(self):

@@ -34,7 +34,7 @@ from .leveldesk import LevelDesk
 from .seams import SeamDesk
 from .sound import SoundDesk
 from .tasks import Tasks
-from . import records
+from . import dictdesk, records
 from .export import Export, nbc_name
 from .diag import DiagDesk
 from .compare import RefDesk, BA_LABEL
@@ -111,6 +111,7 @@ class Api:
         self._levels = LevelDesk(self)
         self._punch = PunchDesk(self)
         self._gen = GenDesk(self)
+        self._dict = dictdesk.DictDesk(self, self._data)
         self._order = OrderDesk(self)
         self._records = records.Desk(self)
         self._takes = None                   # 만든 영상들 (아래에서 — 껐다 켜도 이어서 받으므로 잠금이 준비된 뒤에)
@@ -669,7 +670,13 @@ class Api:
             paths = self._dialogs.open_files(self._settings.get("last_dir", ""))
             if not paths:
                 return {"view": self._view(), "added": 0}
-        paths = sorted({os.path.abspath(p) for p in paths}, key=_natural)
+        packs = [p for p in paths if p.lower().endswith(".nfcdict")]
+        for p in packs[:1]:                      # 창에 끌어다 놓은 사전 팩 (중간본 59)
+            r = self.dict_install(p)
+            self._notify({"type": "status", "text": f"사전 팩 {r['version']}을 넣었습니다 ({r['count']:,}개 항목)"} if r.get("ok") else {"type": "toast", "text": r.get("error", ""), "err": True})
+        if packs and len(packs) == len(paths):
+            return self._changed({"added": 0, "errors": []})
+        paths = sorted({os.path.abspath(p) for p in paths if p not in packs}, key=_natural)
         have = {m.path for m in self._ed.project.media}
         fps = self._ed.timeline.fps
         new, errors, again = [], [], []
@@ -2284,6 +2291,42 @@ class Api:
             threading.Thread(target=self._make_thumbs, args=([m],), daemon=True).start()
             self._tell_conform([m] if m.conform else [])
         return self._changed(r)
+
+    # ── 프롬프트 사전 (중간본 59) ──
+    @safe
+    def dict_view(self):
+        return {"dict": self._dict.view()}
+
+    @safe
+    def dict_set(self, on=None, src=None):
+        return {"dict": self._dict.set(on, src)}
+
+    @safe
+    def dict_folder(self):
+        """txt 사전 폴더 고르기 (만드는 사람의 프로그램에서만)."""
+        if not dictdesk.OWNER:
+            raise ValueError("이 프로그램에서는 사전 팩만 쓸 수 있습니다")
+        p = self._dialogs.pick_folder(self._dict.cfg()["folder"] or self._settings.get("last_dir", "")) if self._dialogs else None
+        return {"dict": self._dict.set(folder=p)} if p else {"cancel": True}
+
+    @safe
+    def dict_install(self, path=None):
+        """사전 팩 넣기 (파일을 고르거나, 창에 끌어다 놓거나)."""
+        if path is None:
+            path = self._dialogs.open_pack(self._settings.get("last_dir", "")) if self._dialogs else None
+            if not path:
+                return {"cancel": True}
+        r = self._dict.install(path)
+        return {"dict": self._dict.view(), **r}
+
+    @safe
+    def dict_make(self, version, scope):
+        path = self._save_dialog(self._settings.get("export_dir") or self._settings.get("last_dir", ""), "NFC_사전_" + re.sub(r'[\\/:*?"<>|\s]+', "_", str(version))[:40], "nfcdict")
+        if not path:
+            return {"cancel": True}
+        if not path.lower().endswith(".nfcdict"):
+            path += ".nfcdict"
+        return {**self._dict.make(path, version, scope), "path": path, "dict": self._dict.view()}
 
     # ── 기록 관리 (중간본 58) ──
     @safe

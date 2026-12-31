@@ -182,6 +182,10 @@ def main():
                                                file_types=("NO FRAME CAT 프로젝트 (*.nfcp)",))
             return r[0] if r else None
 
+        def open_pack(self, start):
+            r = holder["w"].create_file_dialog(webview.FileDialog.OPEN, directory=start or "", file_types=("NFC 사전 팩 (*.nfcdict)",))
+            return r[0] if r else None
+
         def pick_folder(self, start):
             r = holder["w"].create_file_dialog(webview.FileDialog.FOLDER, directory=start or "")
             return (r[0] if isinstance(r, (list, tuple)) else r) if r else None
@@ -189,7 +193,7 @@ def main():
         def save_file(self, start, name, kind):
             types = {"mp4": "MP4 영상 (*.mp4)", "wav": "WAV 소리 (*.wav)", "mp3": "MP3 소리 (*.mp3)",
                      "mov": "MOV 영상 (*.mov)", "mkv": "MKV 영상 (*.mkv)", "webm": "WebM 영상 (*.webm)", "m4v": "M4V 영상 (*.m4v)",
-                     "txt": "글 파일 (*.txt)"}
+                     "txt": "글 파일 (*.txt)", "nfcdict": "NFC 사전 팩 (*.nfcdict)"}
             r = holder["w"].create_file_dialog(webview.FileDialog.SAVE, directory=start or "",
                                                save_filename=f"{name}.{kind}", file_types=(types.get(kind, "모든 파일 (*.*)"),))
             if not r:

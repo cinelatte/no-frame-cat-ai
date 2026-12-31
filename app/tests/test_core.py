@@ -1913,9 +1913,9 @@ class OrderSheet(unittest.TestCase):
         from nfcedit.regendesk import OrderDesk
         good, bad = ("THE SHOT\nHe sits on the chair and looks ahead, calm and quiet, until the end of the clip." + x for x in ("", " @이미지 9"))
         ans = lambda p: js.dumps({"prompt": p, "about": "", "ask": []})                                       # noqa: E731
-        dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x"), ai_use=lambda: "claude"))
-        dk.o = self.o(text="", how="", about="", ask=[], answers=[], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None)
-        with mock.patch.object(dk, "_say"), mock.patch.object(dk, "_reread", return_value=([], 0)) as rd, mock.patch.object(dk, "ai_info", return_value={"on": True}), mock.patch.object(dk, "parts", return_value=["x"]), mock.patch.object(dk, "_store"), mock.patch.object(dk, "view", return_value={}):
+        dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x"), ai_use=lambda: "claude", _dict=SimpleNamespace(why=lambda: "끔", cfg=lambda: {"on": False}, words=lambda t: [])))
+        dk.o = self.o(study=None, used=[], fresh=[], text="", how="", about="", ask=[], answers=[], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None)
+        with mock.patch.object(dk, "_say"), mock.patch.object(dk, "_reread", return_value=([], 0)) as rd, mock.patch.object(dk, "_study_sig", return_value="s"), mock.patch.object(dk, "ai_info", return_value={"on": True}), mock.patch.object(dk, "parts", return_value=["x"]), mock.patch.object(dk, "_store"), mock.patch.object(dk, "view", return_value={}):
             for first, again, n in ((good, None, 1), (bad, good, 2), (bad, bad, 2)):
                 rs = [[{"who": "claude", "text": ans(first), "usd": .01}]] + ([[{"who": "claude", "text": ans(again), "usd": .01}]] if again else [])
                 with mock.patch.object(dk, "_ask", side_effect=rs) as q:
@@ -2168,6 +2168,173 @@ class PreTrialTest(unittest.TestCase):
         a._user_at = 0
         t.join(2)
         self.assertFalse(t.is_alive())
+
+
+def fake_dict(root, note="조심해서 씀"):
+    """작은 가짜 사전 폴더 (중간본 59)."""
+    base = os.path.join(root, "사전")
+    os.makedirs(os.path.join(base, "도구"), exist_ok=True)
+    f = {
+        "01_일상동작.txt": """사전 01 일상동작
+════════
+가-1. 절뚝이며 걷기 — 다친 다리를 끌고 천천히 걷는다
+- 쓰임: 다친 사람이 걷는 장면
+- 쓰는 법: 끌리는 다리와 짚는 손을 따로 적는다 "He limps, drags his left leg, and his weight falls on the stick."
+- 출처: 가짜영화 (GAZZA #3)
+════════
+가-2. 문을 열고 나가기 — 문고리를 돌리고 나간다
+- 예문: "She turns the handle and walks out."
+════════
+""",
+        "10_카메라.txt": """사전 10 카메라
+════════
+나-1. 손에 든 카메라 — 핸드헬드로 따라간다
+- 예문: "The handheld camera follows him, with a small sway at every step."
+════════
+""",
+        "90_영화별색인_GAZZA.txt": "사전 90\n#3 눈밭 · 부상병이 절뚝이며 걷는다 · 형태 실사 → 사전 01 가-1, 사전 10 나-1\n\n",
+        "97_색인.txt": "절뚝임 (같은 뜻: 절름거림) — 사전 01 가-1\n핸드헬드 — 사전 10 나-1\n",
+        "98_항목목록.txt": """사전 01 가-1 | 절뚝이며 걷기 | GAZZA | 모델 Seedance 2.5 · 실사 | 1 | 검색어: 절뚝임, limp
+사전 01 가-2 | 문을 열고 나가기 | GAZZA | 모델 Seedance 2.5 · 실사 | 1 | 검색어: 문, door
+사전 10 나-1 | 손에 든 카메라 | GAZZA | 모델 Kling 3.0 · 실사 | 1 | 검색어: 핸드헬드, handheld
+""",
+        "도구/한영.txt": "절뚝임 | limp | 절름거림, 절뚝이며\n핸드헬드 | handheld | 손에 든 카메라\n",
+        "도구/다른말.txt": "", "도구/주의.txt": f"01 가-1 | {note}\n", "도구/주의단어.txt": "sway | 화면이 크게 흔들림 | by a few percent of the frame\n",
+    }
+    for n, t in f.items():
+        with open(os.path.join(base, n), "w", encoding="utf-8") as h:
+            h.write(t)
+    return root
+
+
+class PromptDict(unittest.TestCase):
+    """프롬프트 사전과 사전 팩 (중간본 59)."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        fake_dict(self.d)
+        try:
+            import Cryptodome  # noqa: F401
+        except ImportError:
+            self.skipTest("pycryptodomex 없음")
+
+    def test_read_and_find(self):
+        from nfcedit import dictfind, dictmake
+        c = dictmake.read_folder(self.d)
+        self.assertEqual(set(c.items), {"01 가-1", "01 가-2", "10 나-1"})
+        self.assertIn("01 가-1", c.find(["절름거림"])[0])                          # 같은 뜻 → 한영 표로 넓힘
+        self.assertEqual(dictfind.stems("dragging his leg"), ["dragg his leg", "dragge his leg", "drag his leg"])
+        self.assertIn("01 가-1", dictfind.gather(c, [{"name": "x", "ko": [], "en": ["limping"]}])[0]["ids"])       # 영어 변화형
+        self.assertNotIn("01 가-2", c.find(["절뚝임"])[0])
+        g = dictfind.gather(c, [{"name": "걷기", "ko": ["절뚝임"], "en": []}], "seedance", "실사", [])
+        self.assertEqual(g[0]["ids"][0], "01 가-1")
+        t = dictfind.excerpt(c, "01 가-1")
+        self.assertIn("drags his left leg", t)
+        self.assertEqual(dictfind.words(c, "a sway")[0][0], "sway")
+
+    def test_pack(self):
+        from nfcedit import dictmake, dictpack
+        c, key, p = dictmake.read_folder(self.d), bytes(range(32)), os.path.join(self.d, "a.nfcdict")
+        dictmake.write(c, p, key, "시험 1")
+        self.assertEqual(dictpack.read(p, key).items, c.items)
+        raw = open(p, "rb").read()
+        self.assertNotIn("절뚝".encode(), raw)                                           # 본문이 그대로 보이지 않는다
+        self.assertNotIn(b"limps", raw)
+        with self.assertRaises(dictpack.PackError):
+            dictpack.read(p, bytes(32))                                                  # 다른 열쇠
+        for at in (len(raw) - 5, 30, len(raw) // 2):                                    # 한 글자라도 바뀌면 읽지 않는다
+            b = bytearray(raw)
+            b[at] ^= 1
+            open(p, "wb").write(bytes(b))
+            with self.assertRaises(dictpack.PackError):
+                dictpack.read(p, key)
+        open(p, "wb").write(raw[:-40])                                                  # 덜 받은 파일
+        with self.assertRaises(dictpack.PackError):
+            dictpack.read(p, key)
+        dictmake.write(c, p, key, "시험 2", "short")
+        s = dictpack.read(p, key)
+        self.assertFalse(s.scenes)
+        self.assertNotIn("GAZZA", json.dumps(s.raw(), ensure_ascii=False))                 # 줄인 팩에는 영화 이름이 없다
+
+    def desk(self, **kw):
+        import logging
+        from types import SimpleNamespace
+        from nfcedit.dictdesk import DictDesk
+        api = SimpleNamespace(_settings={"dict": dict({"on": True}, **kw)}, _save_settings=lambda: None, _log=logging.getLogger("t"))
+        return DictDesk(api, os.path.join(self.d, "data"))
+
+    def test_desk(self):
+        from nfcedit import dictpack
+        k = self.desk(folder=self.d, src="folder")
+        self.assertEqual(len(k.load().items), 3)
+        self.assertIs(k.load(), k.load())
+        p1, p2 = os.path.join(self.d, "1.nfcdict"), os.path.join(self.d, "2.nfcdict")
+        k.make(p1, "1판", "full")
+        k.make(p2, "2판", "full")
+        k.install(p1)
+        k.install(p2)
+        k.set(src="pack")
+        self.assertEqual((k.load().meta["version"], k.fell), ("2판", ""))
+        mine = os.path.join(k.root, "사전.nfcdict")
+        b = bytearray(open(mine, "rb").read())
+        b[-3] ^= 1
+        open(mine, "wb").write(bytes(b))
+        self.assertEqual(k.load().meta["version"], "1판")                                     # 손상되면 전에 쓰던 팩으로
+        self.assertTrue(k.fell)
+        open(p1, "wb").write(b"NFCDICT1....")
+        with self.assertRaises(dictpack.PackError):
+            k.install(p1)                                                                   # 열 수 없는 파일은 넣지 않는다
+        self.assertEqual(k.load().meta["version"], "1판")
+        k.set(on=False)
+        self.assertTrue(k.why())
+
+    def test_shipped(self):
+        """배포용(만드는 도구 없음)에서는 폴더를 쓰지 않는다."""
+        from unittest import mock
+        from nfcedit import dictdesk
+        k = self.desk(folder=self.d, src="folder")
+        with mock.patch.object(dictdesk, "OWNER", False):
+            self.assertEqual((k.cfg()["src"], k.cfg()["folder"]), ("pack", ""))
+            v = k.view()
+            self.assertFalse(v["owner"] or "key" in v or "scopes" in v)
+            with self.assertRaises(ValueError):
+                k.make(os.path.join(self.d, "x.nfcdict"), "1", "full")
+
+    def test_plan(self):
+        from nfcedit import dictfind, dictmake, regenplan as rp
+        c = dictmake.read_folder(self.d)
+        p = rp.read_plan('{"els": [{"name": "걷기", "ko": ["절뚝임"], "en": ["limping", "절뚝"]}, {"name": "", "ko": ["x"]}], "leave": ["입김"], "scene": ["눈밭"], "topics": ["body"], "form": "만화"}')
+        self.assertEqual((len(p["els"]), p["els"][0]["en"], p["form"]), (1, ["limping"], "실사"))
+        g = dictfind.gather(c, p["els"], "seedance", p["form"], p["scene"])
+        self.assertIn("01 가-1 | ", rp.table(c, g))
+        self.assertEqual(rp.read_pick('{"pick": [{"id": "사전 01 가-1", "el": "걷기"}, {"id": "99 가-9", "el": "걷기"}]}', g), [{"id": "01 가-1", "el": "걷기"}])      # 없는 번호는 버린다
+        t = rp.sheet(c, {"els": [{"name": "걷기"}, {"name": "넘어짐"}], "leave": ["입김"], "pick": [{"id": "01 가-1", "el": "걷기"}]})
+        self.assertTrue("drags his left leg" in t and "넘어짐" in t and "입김" in t and "조심해서 씀" in t)
+
+
+class PromptKit(unittest.TestCase):
+    """워크숍 자료와 예전 방식 검사 (중간본 59)."""
+
+    def test_topics(self):
+        from nfcedit import promptkit as k
+        for t in k.TOPICS:                                                              # 자료의 장 번호가 어긋나면 빈 글이 된다
+            got, used = k.text([t])
+            self.assertTrue(used == [t] and len(got) > 300, t)
+        self.assertLess(len(k.menu("kling", 0)), len(k.menu("seedance", 0)))
+
+    def test_old_ways(self):
+        from nfcedit import regen as r
+        o = dict(kind="redo", model="seedance", before="cont", after="shot", sec=4, res="480p", sound=True, ratio="16:9", cuts=0, adds=[], defects=[], prompt="", action="He sits.", need=4.0)
+        b = r.base(o)
+        self.assertTrue("FAIL TEST" not in b and b.count("No music, no music effects, only SFX.") == 1 and r.HOLD in b)
+        self.assertFalse(r.old_ways(b, o))
+        self.assertEqual(len(r.old_ways(b.replace("No music, no music effects, only SFX.", "") + "\nFAIL TEST: if he runs, it is wrong.", o)), 2)
+        self.assertNotIn("No music", r.base(dict(o, model="kling")))                                    # Kling은 소리를 만들지 않는다
+        k = r.base(dict(o, prompt="THE SHOT\nHe walks.\n\nPOSITIVE CONSTRAINTS\nExactly one man in the film.\n\nLIGHT\nDim."))
+        self.assertEqual((k.count(r.HOLD), k.count("Exactly one man")), (1, 1))
+        self.assertGreater(k.index("Exactly one man"), k.index("Dim."))
+        d = r.read('{"prompt": "' + "x" * 80 + '", "used": [{"id": "사전 01 가-1", "how": "y"}], "fresh": ["z"]}')
+        self.assertEqual((d["used"][0]["id"], d["fresh"]), ("01 가-1", ["z"]))
 
 
 if __name__ == "__main__":

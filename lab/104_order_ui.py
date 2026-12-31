@@ -86,7 +86,7 @@ try:
     # ② 프롬프트
     page.get_by_text("다음: 프롬프트").click(); wait(); check("AI를 끄면 누를 수 없고 이유가 보임", ck("#odAi").is_disabled() and "odAi" and ck(".odG .note").first.is_visible())
     page.click("#odBase"); idle(); wait(); v = od(); t = v["text"]
-    check("기본 틀: 머리줄·첨부·결함·원래 글", t.startswith("SEEDANCE 2.5 · 480p (Draft) · 4 seconds · 16:9") and "@동영상 1 — the shot to extend" in t and "THE GENERAL" in t and "10 seconds" not in t and "FAIL TEST" in t)
+    check("기본 틀: 머리줄·첨부·결함·원래 글", t.startswith("SEEDANCE 2.5 · 480p (Draft) · 4 seconds · 16:9") and "@동영상 1 — the shot to extend" in t and "THE GENERAL" in t and "10 seconds" not in t and "FAIL TEST" not in t and "POSITIVE CONSTRAINTS" in t and "No music, no music effects, only SFX." in t)
     check("원래 첨부를 가리키는 말을 알림", v["left"] == ["이미지 1", "이미지 2"] and any(c["lv"] == "bad" for c in v["check"]), v["left"]); page.screenshot(path=OUT + "/4_base.png")
     for x in v["left"]:
         ck(f'[data-odswap="{x}"]').select_option(v["items"][0]["token"]); idle(); wait(300)
