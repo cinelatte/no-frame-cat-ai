@@ -91,7 +91,7 @@ class TakeDesk:
             st = "gone" if r["st"] == "done" and not os.path.exists(r["path"]) else r["st"]
             left = DRAFT_DAYS - (now - r["at"]) / 86400
             out.append({"id": r["id"], "n": r.get("n") or i, "st": st, "why": r.get("why", ""), "refused": hfcli.refused(r), "name": os.path.basename(r.get("path") or ""), "dur": r.get("dur"), "size": r.get("size"), "res": r.get("res", ""), "src": r["src"],
-                        "min": int((now - r["at"]) / 60), "placed": bool(r.get("placed")), "img": self.poster(r) if st == "done" else "", "final": bool(r.get("from")),
+                        "min": int((now - r["at"]) / 60), "placed": bool(r.get("placed")), "bad": (r.get("why_not") or {}).get("codes") or [], "bad_note": (r.get("why_not") or {}).get("note", ""), "img": self.poster(r) if st == "done" else "", "final": bool(r.get("from")),
                         "draft": st == "done" and r["src"] == "cli" and bool(r.get("draft")) and left > 0, "left": max(0, int(left)),
                         "hd": any(x.get("from") == r["id"] and x["st"] in ("run", "done") for x in self._rows())})
         return out

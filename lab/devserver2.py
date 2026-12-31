@@ -116,6 +116,20 @@ if os.environ.get("NFC_DEV_FAKE_AI"):            # 시험: 진짜 API 대신 가
             elif _json.dumps("생성이 거부된 '지금 프롬프트'에서")[1:-1] in s:             # 거부된 글을 중립적인 말로 (59-1)
                 p = next(x["text"] for m in body["messages"] for x in m["content"] if x.get("text", "").startswith("지금 프롬프트 (내용")) if pv == "claude" else ""
                 t = _json.dumps({"prompt": p.split("\n", 1)[1].replace("A line of blood runs down his forehead", "A thin dark line runs down his forehead"), "about": "피를 어두운 줄로 바꿨습니다.", "ask": [], "lines": [], "used": [], "fresh": []}, ensure_ascii=False)
+            elif _json.dumps("프롬프트와 견주는 검사원입니다")[1:-1] in s:             # 만든 영상과 견주기 (60)
+                p = next(x["text"] for m in body["messages"] for x in m["content"] if "이 영상을 만든 프롬프트" in x.get("text", ""))
+                _tn["j"] = _tn.get("j", 0) + 1
+                ln = [x for x in p.split("이 영상을 만든 프롬프트", 1)[1].splitlines() if x.startswith(("He ", "By 2."))] or ["He breathes."]
+                luck = os.environ.get("NFC_DEV_LUCK") and "color" not in s and _json.dumps("색·빛이 다름")[1:-1] in s
+                t = _json.dumps({"marks": [{"text": ln[0], "got": "no", "why": "손이 내려가지 않고 가슴 높이에 머물러 있습니다."}, {"text": "No music, no music effects, only SFX.", "got": "ok", "why": ""}],
+                                 "cause": "luck" if luck else "prompt", "say": "손을 언제 어디까지 내리는지가 분명하지 않아 중간에서 멈췄습니다." if not luck else "빛에 대한 문장은 분명하게 적혀 있습니다.",
+                                 "fixes": [{"text": ln[0], "how": "2초에 손이 연단 뒤로 완전히 사라진다고 쓴다"}], "lesson": {"word": "lowers his hand", "what": "손이 중간에서 멈춤", "how": "몇 초에 손이 화면에서 사라지는지로 쓰기"},
+                                 "same": 1 if _tn["j"] > 1 else 0}, ensure_ascii=False)
+            elif _json.dumps("만든 영상에서 지켜지지 않은 문장만 고치는")[1:-1] in s:
+                p = next(x["text"] for m in body["messages"] for x in m["content"] if x.get("text", "").startswith("지금 프롬프트\n")).split("\n", 1)[1]
+                ln = next((x for x in p.splitlines() if x.startswith(("He ", "By 2."))), "")
+                _tn["m"] = _tn.get("m", 0) + 1
+                t = _json.dumps({"prompt": p.replace(ln, f"By 2.{_tn['m']} s his right hand is gone behind the lectern, on the left side of the frame."), "about": "손이 사라지는 때를 적었습니다.", "ask": [], "lines": [], "used": [], "fresh": []}, ensure_ascii=False)
             elif "FAIL TEST" in s:                       # 연결 컷 생성: 처음 답에는 없는 첨부 번호가 있고, 지적받으면 고친다
                 _tn["o"] = _tn.get("o", 0) + 1
                 shot = "THE SHOT\\nHe lowers his right hand, on the left side of the frame, out of sight behind the lectern at 2 seconds." + (" He looks at @이미지 9." if _tn["o"] % 2 else "")

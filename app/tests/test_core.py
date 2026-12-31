@@ -2,6 +2,7 @@
 import json
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1916,8 +1917,8 @@ class OrderSheet(unittest.TestCase):
         from nfcedit.regendesk import OrderDesk
         good, bad = ("THE SHOT\nHe sits on the chair and looks ahead, calm and quiet, until the end of the clip." + x for x in ("", " @이미지 9"))
         ans = lambda p: js.dumps({"prompt": p, "about": "", "ask": []})                                       # noqa: E731
-        dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x"), ai_use=lambda: "claude", _dict=SimpleNamespace(why=lambda: "끔", cfg=lambda: {"on": False}, words=lambda t: [], lessons=SimpleNamespace(sheet=lambda t: ""))))
-        dk.o = self.o(must="", softer=False, denied="", calm=[], study=None, used=[], fresh=[], text="", how="", about="", ask=[], answers=[], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None)
+        dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x"), ai_use=lambda: "claude", _dict=SimpleNamespace(why=lambda: "끔", cfg=lambda: {"on": False}, words=lambda t: [], lessons=SimpleNamespace(sheet=lambda *t: ""))))
+        dk.o = self.o(must="", softer=False, denied="", calm=[], why={}, mend=None, study=None, used=[], fresh=[], text="", how="", about="", ask=[], answers=[], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None)
         with mock.patch.object(dk, "_say"), mock.patch.object(dk, "_reread", return_value=([], 0, set())) as rd, mock.patch.object(dk, "_study_sig", return_value="s"), mock.patch.object(dk, "ai_info", return_value={"on": True}), mock.patch.object(dk, "parts", return_value=["x"]), mock.patch.object(dk, "_store"), mock.patch.object(dk, "view", return_value={}):
             for first, again, n in ((good, None, 1), (bad, good, 2), (bad, bad, 2)):
                 rs = [[{"who": "claude", "text": ans(first), "usd": .01}]] + ([[{"who": "claude", "text": ans(again), "usd": .01}]] if again else [])
@@ -2362,6 +2363,132 @@ class PromptDict(unittest.TestCase):
         self.assertTrue("drags his left leg" in t and "넘어짐" in t and "입김" in t and "조심해서 씀" in t)
 
 
+class Why(unittest.TestCase):
+    """중간본 60: 선택 바꾸기 · 이유와 견주기 · 그 부분만 고치기 · 교훈 후보."""
+    SRC = "REFERENCES\n@이미지 1 — x\n\nTHE SHOT\nHe lowers his hand.\nThe camera is still.\n\nSTYLE\nNo music, no music effects, only SFX."
+
+    def ans(self, **kw):
+        return json.dumps({"marks": [{"text": "He lowers his hand.", "got": "no", "why": "손이 멈춰 있습니다."}, {"text": "The camera is still.", "got": "ok", "why": ""}, {"text": "He flies.", "got": "no", "why": "지어낸 문장"}],
+                           "cause": "prompt", "say": "때가 없습니다.", "fixes": [{"text": "He lowers his hand.", "how": "2초에 사라진다고 쓴다"}, {"text": "He flies.", "how": "x"}],
+                           "lesson": {"word": "lowers his hand", "what": "손이 중간에서 멈춤", "how": "몇 초에 사라지는지로 쓰기"}, "same": 0, **kw})
+
+    def test_read(self):
+        from nfcedit import regenwhy as w
+        j = w.read(self.ans(), self.SRC)
+        self.assertEqual(([m["got"] for m in j["marks"]], len(j["fixes"]), j["same"]), (["no", "ok"], 1, 0))      # 프롬프트에 없는 문장은 버린다
+        self.assertIsNone(w.read(self.ans(cause="luck"), self.SRC)["lesson"])
+        self.assertEqual(w.read(self.ans(fixes=[]), self.SRC)["cause"], "luck")                                       # 고칠 곳을 대지 못하면 글 탓이 아니다
+        self.assertEqual((w.read(self.ans(same=3), self.SRC, 2)["same"], w.read(self.ans(same=2), self.SRC, 2)["same"]), (0, 2))
+        self.assertIn("(바꾸지 않는다)\n- The camera is still.", w.fix_text(j))
+        self.assertEqual((w.codes(["zz", "cam", "act"]), w.told([], " ")), (["act", "cam"], ""))
+
+    def drafts(self):
+        import logging
+        from nfcedit import lessondraft, lessons
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        ls = lessons.Lessons(lambda: [d], logging.getLogger("x"))
+        return lessondraft.Drafts(os.path.join(d, "a", "초안.json"), ls, logging.getLogger("x")), ls, d
+
+    def test_drafts(self):
+        d, ls, _ = self.drafts()
+        one = {"word": "lowers his hand", "what": "손이 중간에서 멈춤", "how": "몇 초에"}
+        i = d.note(one, "t1", "scene1 컷1")
+        self.assertEqual((d.note(one, "t1", "scene1 컷1"), d.cands()), (i, []))                          # 같은 영상을 두 번 견주어도 한 번
+        self.assertEqual(d.note({"word": "x", "what": "전혀 다른 말로 적은 같은 일", "how": ""}, "t2", "scene2 컷4", same=i), i)
+        self.assertEqual([len(x["takes"]) for x in d.cands()], [2])
+        d.worked(i)
+        d.take(i, how="2초에 사라진다고 쓰기")
+        r = ls.rows()[0]
+        self.assertEqual((r["word"], r["how"], r["src"], d.cands()), ("lowers his hand", "2초에 사라진다고 쓰기", "scene1 컷1, scene2 컷4 · 2번, 고친 뒤 성공 1번", []))
+        d.note(one, "t3", "", same=i)
+        self.assertEqual(d.doubts(), {})
+        d.note(one, "t4", "", same=i)
+        self.assertEqual((d.doubts(), d.cands()), ({r["key"]: 2}, []))                                     # 승인한 뒤에도 되풀이되면 알린다
+        j = d.note({"word": "carousel", "what": "회전목마가 나옴", "how": "빼기"}, "t5", "")
+        d.note({"word": "carousel", "what": "회전목마가 나옴", "how": "빼기"}, "t6", "")
+        d.drop(j)
+        d.note({"word": "carousel", "what": "회전목마가 나옴", "how": "빼기"}, "t7", "")
+        self.assertEqual(d.cands(), [])                                                                 # 버린 것은 다시 묻지 않는다
+        d.note({"word": "zz", "what": "아직 고르지 않은 일", "how": ""}, "t8", "")
+        d.clear()
+        self.assertEqual(sorted(x["st"] for x in d.rows()), ["done", "no"])
+
+    def test_bring(self):
+        d, ls, tmp = self.drafts()
+        t = "\n\n".join(["[가-1] 줌이 어색함 (추정)\n- 구분: 작성\n- 증상: 빠른 줌이 어색함\n- 원인: \"push in\"\n- 고친 방식: 렌즈를 고정하고 다가감\n- 모델: Seedance 2.5\n- 확인: 확인됨",
+                           "[가-2] 새 양식\n- 구분: 작성\n- 실패한 지시: \"dark gloves\"\n- 실패 결과: 장갑이 남색\n- 바꾼 지시: 색 단어를 뺌\n- 바뀐 결과: 성공",
+                           "[가-3] 해결 못 함\n- 구분: 작성\n- 실패 결과: 고개가 더 돎\n- 바꾼 지시: 각도를 적음\n- 바뀐 결과: 여전히 실패", "[가-4] 이미 있음\n- 구분: 작성\n- 실패한 지시: \"carousel\"\n- 실패 결과: 회전목마\n- 바꾼 지시: 뺌\n- 바뀐 결과: 성공",
+                           "[나-1] 진행\n- 구분: 진행\n- 내용: 하나씩", "[나-2] 그림\n- 구분: 작성\n- 증상: 손\n- 고친 방식: 뺌\n- 모델: Nano Banana 2"])
+        p = os.path.join(tmp, "교훈_모음.txt")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(t)
+        self.assertEqual(d.bring(p, ["Carousel"]), (2, 4))
+        self.assertEqual([(x["word"], x["cuts"]) for x in d.cands()], [("줌이 어색함", ["교훈_모음 가-1"]), ("새 양식", ["교훈_모음 가-2"])])
+        self.assertEqual(ls.rows(), [])                                                                 # 승인하기 전에는 쓰지 않는다
+        d.drop(d.cands()[0]["id"])
+        self.assertEqual((d.bring(p, ["carousel"])[0], len(d.cands())), (0, 1))                        # 다시 가져와도 겹치지 않는다
+        self.assertEqual(d.known(), [])
+
+    def test_only_related(self):
+        _, ls, _ = self.drafts()
+        a = ls.add("입 모양", "대사가 없는데 말함")
+        b = ls.add("얼음판 물기둥", "물이 솟구침")
+        c = ls.add("push in", "거리가 넘침")
+        self.assertEqual([r["key"] for r in ls.pick("The camera will push in")], [c])
+        self.assertEqual([r["key"] for r in ls.pick("The camera will push in", [b], [a, b, c])], [b])    # AI가 골랐으면 그것만
+        self.assertEqual([r["key"] for r in ls.pick("push in", [b], [a, b])], [b, c])                    # AI에게 보여 준 뒤에 더한 것은 낱말로
+        self.assertEqual(ls.sheet("조용한 방"), "")
+
+    def desk(self, **kw):
+        from types import SimpleNamespace
+        d, ls, tmp = self.drafts()
+        dk = Exact.desk(self, **kw)
+        dk.api._dict = SimpleNamespace(drafts=d, lessons=ls, why=lambda: "끔", cfg=lambda: {"on": False}, words=lambda t: [])
+        clip = os.path.join(tmp, "a.mp4")
+        open(clip, "w").close()
+        row = {"id": "t1", "root": "r", "n": 1, "st": "done", "path": clip, "sec": 4, "label": "scene1 컷1", "trace": {"prompt": self.SRC}}
+        dk.api._takes = SimpleNamespace(row=lambda t: row, _save=lambda: None)
+        return dk, row
+
+    def test_mend(self):
+        from unittest import mock
+        dk, row = self.desk(text="지금 글")
+        new = self.SRC.replace("He lowers his hand.", "By 2.0 s his hand is gone.")
+        rs = iter([self.ans(), json.dumps({"prompt": new, "about": "때를 적음", "ask": []})] + [self.ans(cause="luck")])
+        ask = mock.Mock(side_effect=lambda *a, **k: [{"text": next(rs), "usd": .05, "who": "claude"}])
+        with mock.patch.multiple(dk, ai_info=lambda: {"on": True}, parts=lambda: ["b"], _ask=ask, _clip_shots=lambda *a: [], _store=lambda: None, view=lambda: {}, _sync=lambda: True, _basis=lambda o: {}, _finish=lambda g: g, note_try=lambda r, st: None, _say=lambda t: None):
+            with self.assertRaises(ValueError):
+                dk.mend("t1", [], " ")
+            got = dk.mend("t1", ["act"])
+            self.assertEqual((dk.o["text"], got["lines"], got["usd"]), (new, 1, .1))
+            self.assertEqual((dk.o["mend"]["was"], dk.o["mend"]["new"], dk.o["back"]["text"]), (["He lowers his hand."], ["By 2.0 s his hand is gone."], "지금 글"))
+            self.assertEqual((row["why_not"]["codes"], len(dk.api._dict.drafts.rows()), bool(dk.o["mend"]["draft"])), (["act"], 1, True))
+            row.pop("judge")
+            got = dk.mend("t1", ["act"])                                                                  # 글이 문제가 아니면 고치지 않는다
+            self.assertEqual((got["lines"], got["found"]["cause"], dk.o["text"], ask.call_count), (0, "luck", new, 3))
+
+    def test_judge_now(self):
+        from unittest import mock
+        dk, _ = self.desk(prompt=self.SRC, now={"path": "a", "a": 0, "b": 4}, why={"codes": ["act"], "note": ""})
+        with mock.patch.multiple(dk, _ask=mock.Mock(return_value=[{"text": self.ans(), "usd": .05}]), _clip_shots=lambda *a: [], short=lambda: "컷", _say=lambda t: None):
+            self.assertFalse(dk._judged(dk.o))
+            t, see, usd = dk._judge_now(dk.o)
+            self.assertTrue("2초에 사라진다고 쓴다" in t and see["take"] == "now" and usd == .05 and dk._judged(dk.o))
+            self.assertEqual(dk._judge_now(dk.o)[2], 0.0)                                                  # 같은 이유·같은 글이면 다시 묻지 않는다
+            self.assertEqual(dk._judge_now(dict(dk.o, prompt=""))[:2], ("", None))
+
+    def test_switch(self):
+        """고른 것은 언제든 바꿀 수 있고, 앞의 선택은 풀린다."""
+        from unittest import mock
+        dk, _ = self.desk(sec=6, after="cont", next={"x": 1}, prev=None, looks={}, pick="", new=None, scan={"sig": "s", "rows": [{"say": "옷이 다름"}], "apart": {"why": "멉니다", "sec": 12, "was": 6}})
+        with mock.patch.multiple(dk, _sig=lambda o: "" if o["after"] == "shot" else "s", _sync=lambda: True, _store=lambda: None, view=lambda: {}):
+            for k, want in (("sec", (12, "cont")), ("shot", (6, "shot")), ("ok", (6, "cont")), ("sec", (12, "cont")), ("ok", (6, "cont")), ("shot", (6, "shot"))):
+                dk.set({"apart": k})
+                self.assertEqual(((dk.o["sec"], dk.o["after"]), dk._apart(dk.o)["pick"]), (want, k))
+            self.assertEqual(dk._apart(dk.o)["off"], ["옷이 다름"])
+
+
 class Exact(unittest.TestCase):
     """프롬프트를 정확하게 (중간본 59-2): 되는 방법만 · 무리한 두 화면 · 맞는 주의만 · 교훈 · 넣지 않은 영상의 기록."""
 
@@ -2385,18 +2512,18 @@ class Exact(unittest.TestCase):
         import logging
         from types import SimpleNamespace
         from nfcedit.regendesk import OrderDesk
-        dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x"), ai_use=lambda: "claude", _dict=SimpleNamespace(why=lambda: "끔", cfg=lambda: {"on": False}, words=lambda t: [], lessons=SimpleNamespace(sheet=lambda t: "")),
+        dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x"), ai_use=lambda: "claude", _dict=SimpleNamespace(drafts=SimpleNamespace(clear=lambda: None, cands=lambda: []), why=lambda: "끔", cfg=lambda: {"on": False}, words=lambda t: [], lessons=SimpleNamespace(sheet=lambda *t: "")),
                                        _records=SimpleNamespace(on=lambda k: True)))
-        dk.o = OrderSheet().o(**{**dict(root="r", study=None, used=[], fresh=[], must="", softer=False, denied="", calm=[], text="", how="claude", about="", ask=[], answers=[], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None), **kw})
+        dk.o = OrderSheet().o(**{**dict(root="r", study=None, used=[], fresh=[], must="", softer=False, denied="", calm=[], why={}, mend=None, text="", how="claude", about="", ask=[], answers=[], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None), **kw})
         return dk
 
     def test_apart(self):
         from unittest import mock
-        dk = self.desk(sec=6, scan={"sig": "s", "rows": [], "apart": {"why": "멉니다", "sec": 12}})
+        dk = self.desk(sec=6, after="cont", scan={"sig": "s", "rows": [], "apart": {"why": "멉니다", "sec": 12}})
         with mock.patch.object(dk, "_sig", return_value="s"):
             a = dk._apart(dk.o)
-            self.assertEqual((a["sec"], a["shot"], a["ok"]), (12, True, False))
-            self.assertIsNone(dk._apart(dict(dk.o, sec=12)))                                       # 길이를 늘리면 풀린다
+            self.assertEqual((a["sec"], a["shot"], a["pick"]), (12, True, ""))
+            self.assertEqual(dk._apart(dict(dk.o, sec=12, scan={"sig": "s", "rows": [], "apart": {"why": "멉니다", "sec": 12, "was": 6}}))["pick"], "sec")
             dk.o["scan"]["apart"]["sec"] = 99
             self.assertEqual(dk._apart(dk.o)["sec"], 0)                                            # 만들 수 없는 길이는 권하지 않는다
             self.assertFalse(dk._apart(dict(dk.o, kind="link"))["shot"])
@@ -2506,8 +2633,8 @@ class Refused(unittest.TestCase):
         from nfcedit.regendesk import OrderDesk
         body = "THE SHOT\nA line of blood runs down his forehead at 2 seconds while he looks ahead.\nHe breathes.\nNo music, no music effects, only SFX."
         n = {"v": 0}
-        dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x"), ai_use=lambda: "claude", _takes=SimpleNamespace(denied=lambda root, t: n["v"]), _dict=SimpleNamespace(why=lambda: "끔", cfg=lambda: {"on": False}, words=lambda t: [], lessons=SimpleNamespace(sheet=lambda t: ""))))
-        dk.o = OrderSheet().o(root="r", study=None, used=[], fresh=[], must="", softer=False, denied="", calm=[], text="", how="claude", about="", ask=["어디를 보나요?"], answers=["앞"], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None)
+        dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x"), ai_use=lambda: "claude", _takes=SimpleNamespace(denied=lambda root, t: n["v"]), _dict=SimpleNamespace(drafts=SimpleNamespace(clear=lambda: None, cands=lambda: []), why=lambda: "끔", cfg=lambda: {"on": False}, words=lambda t: [], lessons=SimpleNamespace(sheet=lambda *t: ""))))
+        dk.o = OrderSheet().o(root="r", study=None, used=[], fresh=[], must="", softer=False, denied="", calm=[], why={}, mend=None, text="", how="claude", about="", ask=["어디를 보나요?"], answers=["앞"], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None)
         dk.o["text"] = r.refit(body, dk.o)
         self.assertIsNone(dk._denied(dk.o))
         n["v"] = 1

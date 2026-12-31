@@ -11,7 +11,7 @@ import os
 import re
 
 NAME = "NFC_교훈.txt"
-MOST = 14                                       # 한 번에 AI에게 보내는 줄 수
+MOST = 8                                        # 한 번에 AI에게 보내는 줄 수
 HEAD = """# NFC에서 적은 교훈입니다. 사전 원본이 아니라 이 파일에만 더해집니다. 고치거나 지우셔도 됩니다.
 # 형식: 말(쉼표로 구분) | 무슨 일이 있었나 | 대신 쓰는 방식 | 근거      (맨 앞의 +는 잘 된 것)
 """
@@ -47,6 +47,29 @@ def _hit(term, text):
     return m[0] if m else ""
 
 
+COMMON = set("""화면 카메라 인물 사람 영상 장면 프롬프트 문장 단어 이미지 동작 모습 방향 위치 크기 처음 마지막 그대로 나옴 나온 나와 있음 없음 대원 결과 지시 넣자 쓰자 빼자 바뀜 바꾸자 고침 with that this from into frame camera shot scene
+image same than have will only""".split())
+
+
+def _words(x):
+    """견줄 만한 낱말들: 한글은 앞 두 글자(조사·어미를 떼려고), 영어는 네 글자 넘는 낱말."""
+    ko = [w for w in re.findall("[가-힣]{2,}", x) if w not in COMMON]
+    return {w[:2] for w in ko if w[:2] not in {c[:2] for c in COMMON if re.match("[가-힣]", c)}} | {w for w in re.findall("[a-z]{4,}", x.lower()) if w not in COMMON}
+
+
+def _shared(row, topic):
+    """제목과 이 컷의 글에 같은 낱말이 둘 넘게 있는지 (AI가 골라 주지 않았을 때의 어림)."""
+    return len(_words(row["word"] + " " + row["what"]) & _words(topic)) >= 2
+
+
+class Same(ValueError):
+    """같은 교훈이 이미 있음."""
+
+    def __init__(self, key):
+        super().__init__("같은 교훈이 이미 있습니다")
+        self.key = key
+
+
 class Lessons:
     def __init__(self, place, log):
         self.place, self.log = place, log       # place() → 폴더들 (맨 앞이 새로 더하는 자리)
@@ -79,7 +102,7 @@ class Lessons:
         os.replace(p + ".tmp", p)
 
     def add(self, word, what, how="", src="", good=False):
-        a = [_clean(word, 80), _clean(what, 200), _clean(how, 240), _clean(src, 60)]
+        a = [_clean(word, 120), _clean(what, 260), _clean(how, 420), _clean(src, 80)]
         if not a[0]:
             raise ValueError("어떤 말이나 상황에 대한 교훈인지 적어 주세요")
         if not (a[1] or a[2]):
@@ -87,14 +110,15 @@ class Lessons:
         ln = ("+ " if good else "") + " | ".join(a)
         if a[0].startswith("#"):
             raise ValueError("맨 앞의 #은 빼 주세요")
-        if parse(ln)[0]["key"] in {r["key"] for r in self.rows()}:
-            raise ValueError("같은 교훈이 이미 있습니다")
+        key = parse(ln)[0]["key"]
+        if key in {r["key"] for r in self.rows()}:
+            raise Same(key)
         err = None
         for p in self.files():
             t = self._read(p).replace("\r\n", "\n")
             try:
                 self._write(p, (t.rstrip("\n") + "\n" if t.strip() else HEAD) + ln + "\n")
-                return p
+                return key
             except OSError as e:                # 사전 폴더 옆에 쓸 수 없으면 자료 폴더에
                 err = e
         raise ValueError(f"교훈을 저장하지 못했습니다 ({err})")
@@ -120,11 +144,19 @@ class Lessons:
                 out.append((h, "내 교훈: " + (r["what"] or "이 말을 쓰지 않기로 함"), r["how"]))
         return out
 
-    def sheet(self, topic):
-        """프롬프트 쓰는 AI에게 줄 글. 이 컷의 글에 나온 말이 먼저."""
+    def pick(self, topic, chosen=None, seen=()):
+        """이 컷과 관련된 교훈만 (중간본 60). chosen: 찾을 말을 정하는 AI가 관련 있다고 고른 key들, seen: 그 AI에게 보여 준 key들. 보여 준 적 없는 것은 낱말로 가린다."""
         rs = self.rows()
-        rs = sorted(rs, key=lambda r: not any(_hit(t, topic) for t in terms(r)))[:MOST]
+        out = [r for r in rs if chosen is not None and r["key"] in chosen]
+        for r in rs:
+            if r not in out and not (chosen is not None and r["key"] in seen) and (any(_hit(t, topic) for t in terms(r)) or _shared(r, topic)):
+                out.append(r)
+        return out[:MOST]
+
+    def sheet(self, topic, chosen=None, seen=()):
+        """프롬프트 쓰는 AI에게 줄 글: 관련된 것만."""
+        rs = self.pick(topic, chosen, seen)
         if not rs:
             return ""
-        return ("이 사용자가 직접 만들어 보고 확인한 교훈 (사전보다 먼저 따른다. 이 컷에 해당하는 것만 쓰고, 해당하지 않으면 무시한다)\n" +
+        return ("이 사용자가 직접 만들어 보고 확인한 교훈 (사전보다 먼저 따른다. 앞의 규칙과 부딪치면 규칙을 따르고, 이 컷에 해당하지 않으면 무시한다)\n" +
                 "\n".join(f"- [{'잘 됨' if r['good'] else '피할 것'}] {r['word']}: {r['what']}" + (f" → {r['how']}" if r["how"] else "") for r in rs))

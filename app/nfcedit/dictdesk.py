@@ -14,7 +14,7 @@ import shutil
 import threading
 import time
 
-from . import dictfind, dictpack, lessons
+from . import dictfind, dictpack, lessondraft, lessons
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OWNER = importlib.util.find_spec(__package__ + ".dictmake") is not None
@@ -25,6 +25,7 @@ class DictDesk:
         self.api, self.root = api, os.path.join(data, "dict")
         self.lock, self.c, self.sig, self.fell = threading.RLock(), None, None, ""
         self.lessons = lessons.Lessons(self._places, api._log)
+        self.drafts = lessondraft.Drafts(os.path.join(self.root, "초안.json"), self.lessons, api._log)
 
     # ── 설정 ──
     def cfg(self):
@@ -43,6 +44,21 @@ class DictDesk:
             except ValueError:
                 pass
         return out + [self.root]
+
+    def _old(self):
+        """사용자가 정리해 둔 교훈_모음.txt (고른 사전 폴더의 옆 '실패사례'). 없으면 빈 글."""
+        p = os.path.join(self._places()[0], "실패사례", lessondraft.FILE) if self.cfg()["folder"] else ""
+        return p if p and os.path.exists(p) else ""
+
+    def bring(self):
+        p = self._old()
+        if not p:
+            raise ValueError("고른 사전 폴더 옆에서 '실패사례' 폴더의 교훈_모음.txt를 찾지 못했습니다")
+        try:
+            table = [x.strip() for r in self.load().tables.get("주의단어", []) for x in r[0].split(",")]
+        except ValueError:
+            table = []
+        return self.drafts.bring(p, table)
 
     def _packs(self):
         """읽어 볼 차례의 팩들."""
@@ -129,7 +145,8 @@ class DictDesk:
             except ValueError as e:
                 out["why"] = str(e)
         ls = self.lessons.files()
-        out.update(lessons=self.lessons.rows(), lesson_at=next((p for p in ls if os.path.exists(p)), ls[0]))
+        out.update(cands=[{k: r.get(k) for k in ("id", "word", "what", "how", "cuts", "ok", "st")} | {"n": len(r["takes"])} for r in self.drafts.cands()], doubts=self.drafts.doubts(), old=bool(self._old()), need=lessondraft.NEED,
+                   lessons=self.lessons.rows(), lesson_at=next((p for p in ls if os.path.exists(p)), ls[0]))
         if OWNER:
             from . import dictmake
             out.update(scopes=list(dictmake.SCOPES.items()), key=dictpack.key_of(self.root) is not None, today=time.strftime("%Y.%m.%d"))

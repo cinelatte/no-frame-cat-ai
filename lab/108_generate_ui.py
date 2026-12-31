@@ -49,7 +49,7 @@ try:
     page.click(".tkS span.me"); wait(200); a = ev("document.querySelector('#tkV').currentTime"); check("구간을 누르면 이음 조금 앞으로", 1.3 < a < 2.2, a)
     ev("document.querySelector('#tkV').pause()"); ev("document.querySelector('#tkV').currentTime = 3"); page.click(f'[data-tk="{ts[2]["id"]}"] .tkI'); page.wait_for_function(f"(document.querySelector('#tkV') || {{}}).dataset && document.querySelector('#tkV').dataset.id === '{ts[2]['id']}'", timeout=60000); wait(500); check("3번으로 바꿔 보기", "3번을 타임라인에 넣기" in ck("#mBtns").inner_text())
     page.click("#odNew"); page.wait_for_function("__nfcState.order.v.takes.length === 6 && !__nfcState.order.busy", timeout=60000); wait(2500); check("내려받은 영상 두 개를 한꺼번에", ck(".tk").count() == 6 and od()["pick"] == od()["takes"][4]["id"]); shot("8_files")
-    page.click(f'[data-tkdrop="{od()["takes"][5]["id"]}"]'); wait(700); check("목록에서 빼도 파일은 그대로", ck(".tk").count() == 5 and os.path.exists(vids[1]))
+    page.click(f'[data-tkwhy="{od()["takes"][5]["id"]}"].x'); wait(300); page.click("#whDrop"); wait(700); check("목록에서 빼도 파일은 그대로", ck(".tk").count() == 5 and os.path.exists(vids[1]))
     page.click(f'[data-tk="{ts[0]["id"]}"] .tkI'); wait(1500); ck("#mBtns .primary").click(); page.wait_for_function("!__nfcState.order", timeout=30000); wait(1000); check("완료: 타임라인에", len(clips()) == 3 and clips()[1]["name"].endswith(" 1.mp4"), [c["name"] for c in clips()]); shot("9_timeline")
     # 고화질
     mode(); menu(1, "초안을 고화질로 완성…"); page.wait_for_selector(".hfC", timeout=60000); wait(300); check("고화질 완성 비용", "64크레딧으로 완성하기" in ck("#mBtns").inner_text(), ck(".hfC").inner_text().replace("\n", " ")); shot("10_final")

@@ -2249,6 +2249,21 @@ class Api:
         return {"order": self._order.view()}
 
     @safe
+    def take_why(self, tid, why, note="", drop=False):
+        """마음에 안 드는 이유만 남기기, 남기고 빼기 (중간본 60)."""
+        self._order.blame(tid, why, note)
+        if drop:
+            self._takes.drop(tid)
+            self._order.unpick(tid)
+        return {"order": self._order.view()}
+
+    @safe
+    def take_mend(self, tid, why, note="", force=False):
+        """이유 + 만든 영상 + 프롬프트를 견주어 지켜지지 않은 문장만 고친다."""
+        r = self._order.mend(tid, why, note, bool(force))
+        return {"order": r, "usd": r.pop("usd"), "found": r.pop("found"), "lines": r.pop("lines")}
+
+    @safe
     def take_again(self, tid):
         self._takes.again(tid)
         return {"order": self._order.view()}
@@ -2328,9 +2343,33 @@ class Api:
     @safe
     def lesson_add(self, word, what, how="", src="", good=False):
         """내 교훈 한 줄 (중간본 59-2). 사전 원본이 아니라 NFC_교훈.txt에만 더한다."""
-        p = self._dict.lessons.add(word, what, how, src, bool(good))
-        self._log.info("교훈 더함: %s", os.path.basename(p))
+        self._dict.lessons.add(word, what, how, src, bool(good))
+        self._log.info("교훈 더함")
         return {"dict": self._dict.view()}
+
+    @safe
+    def lesson_cand(self, did, ok, word=None, what=None, how=None):
+        """교훈 후보: 더하기(고쳐서도) 또는 버리기 (중간본 60)."""
+        self._dict.drafts.take(did, word, what, how) if ok else self._dict.drafts.drop(did)
+        return {"dict": self._dict.view()}
+
+    @safe
+    def lesson_all(self, ok):
+        """보이는 후보를 모두 더하거나 버리기."""
+        n = 0
+        for r in self._dict.drafts.cands():
+            try:
+                self._dict.drafts.take(r["id"]) if ok else self._dict.drafts.drop(r["id"])
+                n += 1
+            except ValueError as e:
+                self._log.info("교훈 후보를 건너뜀: %s", e)
+        return {"dict": self._dict.view(), "n": n}
+
+    @safe
+    def lesson_bring(self):
+        """정리해 두신 교훈_모음.txt를 후보로 (원본은 읽기만)."""
+        n, skip = self._dict.bring()
+        return {"dict": self._dict.view(), "n": n, "skip": skip}
 
     @safe
     def lesson_drop(self, key):

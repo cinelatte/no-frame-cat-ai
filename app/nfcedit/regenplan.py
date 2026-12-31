@@ -34,9 +34,10 @@ PLAN = """당신은 AI 영화의 영상 프롬프트를 쓰기 전에, 참고 �
    must: 그 말마다 하나씩, name은 적힌 글 그대로. words에는 그 말을 뜻별로 나눈 한국어·영어 짝을 넣는다. 한국어로 적혀 있든 영어로 적혀 있든 두 언어를 모두 채운다 (예: 이마의 피 → 이마/forehead, 피/blood). 그런 말이 없으면 빈 목록.
 4. topics: 아래 자료 가운데 이 컷을 쓰는 데 도움이 될 것의 이름표, 최대 3개. 없으면 빈 목록.
 5. form: 시작 화면의 표현 방식. 실사 | 2D | 3D | 스톱모션
+6. lessons: '사용자의 교훈'이 있으면 이 컷을 쓸 때 정말 지켜야 하는 것의 번호, 최대 6개. 이 컷에 나오지 않는 일(예: 대사가 없는 컷의 입 모양, 혼자 있는 컷의 대열)에 대한 것은 고르지 않는다. 없으면 빈 목록.
 답은 JSON 하나로만 합니다."""
 _W = {"type": "array", "items": _obj(name=_S, words={"type": "array", "items": _obj(ko=_S, en=_L)})}
-PLAN_SCHEMA = _obj(els=_W, must=_W, leave=_L, scene=_L, topics=_L, form=_S)
+PLAN_SCHEMA = _obj(els=_W, must=_W, leave=_L, scene=_L, topics=_L, form=_S, lessons={"type": "array", "items": {"type": "integer"}})
 
 CHOOSE = f"""당신은 성공한 영상 프롬프트를 모은 사전에서, 이번 컷에 참고할 항목을 고르는 사람입니다. 요소마다 찾은 항목의 번호와 제목, 맞은 구절을 모두 훑고, 본문을 읽어 볼 항목을 최대 {PICK}개 고릅니다.
 - 이번 컷의 요소를 실제로 보여 주는 것만 고른다. 두 말이 한 항목 안에 따로 흩어져 있을 뿐이면 고르지 않는다 (뺨의 피를 찾는데 뺨에 입맞추는 장면).
@@ -78,8 +79,8 @@ def must(text, c=None):
     return out[:MUST]
 
 
-def ask_plan(brief, menu, want=()):
-    return "만들 내용\n" + brief + ("\n\n사용자가 꼭 찾으라고 한 말\n" + ", ".join(e["name"] for e in want) if want else "") + "\n\n고를 수 있는 자료 (topics)\n" + "\n".join(f"- {k}: {v}" for k, v in menu.items())
+def ask_plan(brief, menu, want=(), lessons=()):
+    return "만들 내용\n" + brief + ("\n\n사용자가 꼭 찾으라고 한 말\n" + ", ".join(e["name"] for e in want) if want else "") + ("\n\n사용자의 교훈\n" + "\n".join(f"{i}. {r['word'][:70]}: {r['what'][:50]}" for i, r in enumerate(lessons, 1)) if lessons else "") + "\n\n고를 수 있는 자료 (topics)\n" + "\n".join(f"- {k}: {v}" for k, v in menu.items())
 
 
 def _t(x, n):
@@ -123,7 +124,7 @@ def read_plan(text):
             if ps and _t(e.get("name"), long):
                 out.append({"name": _t(e["name"], long), **_flat(ps)})
         return out
-    return {"els": many("els", 24)[:ELS], "must": many("must", 30)[:MUST], "leave": [w for w in (_t(x, 20) for x in d.get("leave") or []) if w][:8], "scene": [w for w in (_t(x, 16) for x in d.get("scene") or []) if w][:3],
+    return {"lessons": [int(x) - 1 for x in d.get("lessons") or [] if isinstance(x, (int, float)) and x >= 1][:6], "els": many("els", 24)[:ELS], "must": many("must", 30)[:MUST], "leave": [w for w in (_t(x, 20) for x in d.get("leave") or []) if w][:8], "scene": [w for w in (_t(x, 16) for x in d.get("scene") or []) if w][:3],
             "topics": [str(x) for x in d.get("topics") or []][:4], "form": d.get("form") if d.get("form") in FORMS else "실사"}
 
 
