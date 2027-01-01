@@ -14,7 +14,7 @@ import threading
 import time
 from dataclasses import replace
 
-from nfcore import keymap, ops, project as projfile, punch, resolve
+from nfcore import duck, keymap, ops, project as projfile, punch, resolve
 from nfcore.jobs import Queue
 from nfcore.editor import Editor
 from nfcore.model import Fx, new_project, to_dict
@@ -34,7 +34,7 @@ from .leveldesk import LevelDesk
 from .seams import SeamDesk
 from .sound import SoundDesk
 from .tasks import Tasks
-from . import dictdesk, records
+from . import dictdesk, duckfind, records
 from .export import Export, nbc_name
 from .diag import DiagDesk
 from .compare import RefDesk, BA_LABEL
@@ -547,7 +547,7 @@ class Api:
                        "conform": mediamod.conform_text(m.conform) if m.kind == "video" else "",
                        "conform_short": mediamod.conform_text(m.conform, short=True) if m.kind == "video" else ""}
                       for m in p.media],
-            "pos": self.pos, "playing": self.playing,
+            "pos": self.pos, "playing": self.playing, "duck": duck.plan(tl)[1],
             "seam_badges": self._seams.badges(tl, p.media_by_id()), "bypass": self._bypass,
             "sound": self._sound.view(tl, p.media_by_id()), "parts": self._sound.parts_view(),
             "outfits": self._outfit.states(tl, p.media_by_id()),
@@ -610,6 +610,35 @@ class Api:
         with self._lock:
             self._ed.do(op, merge=kw.pop("_merge", None), **kw)
         return self._changed(extra)
+
+    @safe
+    def duck_on(self, clip_ids, cfg=None):
+        """이 소리들이 날 때 배경음악을 낮춘다. 소리가 나는 곳은 파형에서 찾는다 (배경음악을 없앤 소리가 있으면 그것으로).
+        cfg: {db, in, out, all, to} 가운데 바꿀 것만. 없는 것은 지금 값 그대로, 처음이면 기본값."""
+        cfg, steps = dict(cfg or {}), {}
+        by, tl = self._ed.project.media_by_id(), self._ed.timeline
+        clean = self._sound.wanted(tl, by)
+        for i in clip_ids:
+            tr, c = tl.find(i)
+            old = duck.fx_of(c, "duck")
+            base = dict(old.p) if old else {"db": -12.0, "in": TPS * 3 // 10, "out": TPS * 6 // 10, "all": False, "to": duck.targets(tl, c, tr.id)}
+            q = {**base, **cfg}
+            if not q["to"]:
+                raise ValueError("낮출 배경음악이 없습니다. 배경음악을 다른 소리 트랙에 먼저 놓아 주세요" if not old else "낮출 트랙을 하나는 골라 주세요")
+            if not old or cfg.get("find"):
+                wave = None
+                if i in clean:
+                    from nfsound import clean as cl
+                    wf = cl.wave_file(self._sound.path(clean[i][0], clean[i][1]))
+                    if os.path.exists(wf):
+                        with open(wf, "rb") as f:
+                            wave = f.read()
+                q["on"] = duckfind.spans(wave or prep.make_wave(self._cache, by[c.media]))
+            q.pop("find", None)
+            steps[i] = q
+        with self._lock:
+            self._ed.do("set_duck", clip_ids=list(clip_ids), p=steps)
+        return self._changed({"found": sum(len(duck.sounds(self._ed.timeline.find(i)[1], steps[i])) for i in clip_ids)})
 
     @safe
     def drag_preview(self, kw):
@@ -854,6 +883,8 @@ class Api:
         with self._lock:
             made = []
             old = {c.id for _, c in tl.clips()}
+            if at is not None and not old:
+                at = 0                                  # 맨 처음 넣는 것은 어디에 놓아도 맨 앞에 (중간본 61)
             for mid in media_ids:
                 m = by[mid]
                 if at is None:

@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 
 from .time import TPS
 
-from . import CORE_VERSION
+from . import CORE_VERSION, duck
 from .time import secs
 
 # 화면에 실제로 그려야만 보이는 효과 (캐시로 만들어 둔다)
@@ -379,6 +379,7 @@ SOUND_FX = ("nobgm", "fill")   # 소리 손질 (처리 전 비교 때 끈다)
 def audio_layout(tl, bypass=False):
     """섞어야 할 소리 조각 전부. 끈 트랙·끈 클립은 뺀다. bypass: 처리 전 비교 — 소리 손질 효과를 뺀다."""
     edges = _audio_edges(tl)
+    low = duck.plan(tl)[0]                                         # 대사·효과음이 날 때 낮추는 곳
     out = []
     for t in tl.tracks:
         if t.kind != "audio" or t.mute:
@@ -387,7 +388,9 @@ def audio_layout(tl, bypass=False):
             if c.mute or c.kind != "media":
                 continue
             fx = tuple((x.kind, json.dumps(x.p, sort_keys=True)) for x in c.fx
-                       if x.on and not (bypass and x.kind in SOUND_FX))
+                       if x.on and x.kind not in ("duck", "noduck") and not (bypass and x.kind in SOUND_FX))
+            if low.get(c.id):
+                fx += (("duck", json.dumps(low[c.id])),)
             for seg in _pieces(t.id, c, fx, edges.get(c.id, {})):
                 last = out[-1] if out else None
                 if (last and last.track == seg.track and last.media == seg.media and last.fx == seg.fx

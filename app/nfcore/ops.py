@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from . import duck
 from .model import Clip, Fx, Media, Seam, Track, new_id
 
 INF = float("inf")
@@ -719,11 +720,17 @@ def _ripple_move(tl, ids, dt):
     return _arrange(tl, {c.id: c.start + dt for _, c in tl.clips() if c.id in go}, fixed=go)
 
 
-def _drag(tl, clip_ids, dt, to_track=None, linked=True, pt=None, shift=False, over=False):
-    """→ (새 타임라인, 어떻게 놓였는지: "free" 그 자리 | "order" 순서 바꾸기 | "ripple" 뒤까지 함께 | "over" 덮어쓰기 | "room" 다른 소리 트랙)"""
+def _drag(tl, clip_ids, dt, to_track=None, linked=True, pt=None, shift=False, over=False, info=None):
+    """info에는 끼워 넣는 자리를 적는다: edge(지금 화면의 시각), after·before(그 앞뒤 클립). to_track의 "+"는 맨 위에 새로 만드는 트랙.
+    → (새 타임라인, 어떻게 놓였는지: "free" 그 자리 | "order" 순서 바꾸기 | "ripple" 뒤까지 함께 | "over" 덮어쓰기 | "room" 다른 소리 트랙)"""
     _need(tl, clip_ids)
     mine = _links(tl, clip_ids) if linked else set(clip_ids)
     dt = max(int(dt), -min((c.start for _, c in tl.clips() if c.id in mine), default=0))
+    if to_track and "+" in to_track.values():
+        kind = tl.find(next(i for i, t in to_track.items() if t == "+"))[0].kind
+        tid = new_id("t")
+        tl = add_track(tl, kind, track_id=tid)
+        to_track = {i: tid if t == "+" else t for i, t in to_track.items()}
     if over:
         return drop_clips(tl, clip_ids, dt, to_track, linked, "overwrite"), "over"
     ids, items = _moving(tl, clip_ids, dt, to_track, linked)
@@ -740,6 +747,9 @@ def _drag(tl, clip_ids, dt, to_track=None, linked=True, pt=None, shift=False, ov
     if hit is None and prim.magnet and rest:
         hit = rest[-1] if pt >= rest[-1].end or pt >= sum(c.dur for c in rest) else next(c for c in rest if c.end > pt)
     lone = prim.kind == "audio" and any(c.id in sync for c in rest)
+    if info is not None and hit is not None and not lone:
+        k = rest.index(hit) + (0 if pt - hit.start < hit.end - pt else 1)
+        info.update(edge=hit.start if k == rest.index(hit) else hit.end, after=rest[k - 1].id if k else "", before=rest[k].id if k < len(rest) else "", track=dst)
     if hit is not None and not lone and not prim.magnet and dst != next((t.id for t in tl.tracks if t.kind == "video"), None):
         # 이미지·배경 소리 트랙: 아래 영상에 맞춰 둔 것들이라 원래 자리를 닫지 않는다. 그 클립의 앞이나 뒤에 놓고 겹친 만큼만 민다
         at = hit.start if pt - hit.start < hit.end - pt else hit.end
@@ -786,18 +796,43 @@ def _drag(tl, clip_ids, dt, to_track=None, linked=True, pt=None, shift=False, ov
     return _arrange(tl, {c.id: c.start + dt for _, _, c in items}, track_of, fixed=ids), "free"
 
 
+def _duck_follow(old, new):
+    """낮아지던 음악을 빈 트랙으로 옮기면 그 트랙도 낮출 트랙에 넣는다 (옮겼다고 낮추기가 풀리지 않게)."""
+    low = duck.plan(old)[0]
+    if not low:
+        return new
+    was = {c.id: tr.id for tr, c in old.clips()}
+    add = {}
+    for tr, c in new.clips():
+        if c.id in low and was.get(c.id) != tr.id and len(tr.clips) == 1:
+            add.setdefault(was[c.id], []).append(tr.id)
+    if not add:
+        return new
+
+    def fix(c):
+        f = duck.fx_of(c, "duck")
+        more = [t for s in (f.p.get("to") or []) for t in add.get(s, [])] if f else []
+        if not more:
+            return c
+        return replace(c, fx=tuple(replace(x, p={**x.p, "to": [*x.p["to"], *(t for t in more if t not in x.p["to"])]}) if x.id == f.id else x for x in c.fx))
+    return replace(new, tracks=tuple(replace(t, clips=tuple(fix(c) for c in t.clips)) for t in new.tracks))
+
+
 def drag_clips(tl, clip_ids, dt, to_track=None, linked=True, pt=None, shift=False, over=False):
     """끌어 옮긴 클립을 놓는다 (규칙은 위 설명). pt: 커서가 있는 시간."""
-    return _drag(tl, clip_ids, dt, to_track, linked, pt, shift, over)[0]
+    new = _drag(tl, clip_ids, dt, to_track, linked, pt, shift, over)[0]
+    return _duck_follow(tl, new) if to_track else new
 
 
 def drag_preview(tl, **kw):
     """놓으면 어떻게 될지: {"how", "moves": {클립: [시작, 트랙]}, "lost": 풀리는 이음매 수, "room": 새로 생기는 트랙 수}. 아무것도 바꾸지 않는다."""
-    new, how = _drag(tl, **kw)
+    info = {}
+    new, how = _drag(tl, **kw, info=info)
     new = pack(new)
     old = {c.id: (c.start, tr.id) for tr, c in tl.clips()}
     keep = {s.id for s in new.seams}
     return {"how": how, "room": len(new.tracks) - len(tl.tracks), "end": new.end,
+            "line": info if how == "order" else None, "fresh": [t.id for t in new.tracks if t.id not in {x.id for x in tl.tracks}],
             "moves": {c.id: [c.start, tr.id] for tr, c in new.clips() if old.get(c.id) != (c.start, tr.id)},
             "lost": sum(1 for s in tl.seams if s.id not in keep and s.kind != "xfade")}
 
@@ -1302,6 +1337,45 @@ def set_audio(tl, clip_id, db=None, fin=None, fout=None, pts=None):
     return _map_clip(tl, clip_id, lambda x: replace(x, fx=tuple(fx)))
 
 
+def set_duck(tl, clip_ids, p):
+    """이 소리들이 날 때 다른 트랙의 배경음악을 낮춘다 (duck.py). p: {클립 id: 설정} 또는 None(빼기)."""
+    _need(tl, clip_ids)
+    for i in clip_ids:
+        tr, c = tl.find(i)
+        if tr.kind != "audio" or c.kind != "media":
+            raise EditError("소리 클립이 아닙니다")
+        if tr.lock:
+            raise EditError("잠긴 트랙입니다")
+        old = next((x for x in c.fx if x.kind == "duck"), None)
+        fx = tuple(x for x in c.fx if x.kind != "duck")
+        if p is not None:
+            q = {**(old.p if old else {}), **p[i]}
+            q["db"] = max(GAIN_MIN, min(-1.0, float(q.get("db", -12))))
+            q["in"], q["out"] = (max(0, min(10 * _TPS, int(q.get(k, 0)))) for k in ("in", "out"))
+            fx += (Fx("duck", old.id if old else new_id("f"), p=q),)
+        tl = _map_clip(tl, i, lambda x, fx=fx: replace(x, fx=fx))
+    return tl
+
+
+def duck_skip(tl, clip_id, s0, s1, skip=True):
+    """'여기는 낮추지 않기' (소재 시간 s0~s1의 소리에는 낮추지 않는다). skip=False면 다시 낮춘다."""
+    _, c = tl.find(clip_id)
+    f = next((x for x in c.fx if x.kind == "duck"), None)
+    if not f:
+        raise EditError("배경음악을 낮추는 소리가 아닙니다")
+    rows = [r for r in f.p.get("skip") or [] if min(r[1], s1) <= max(r[0], s0)] + ([[int(s0), int(s1)]] if skip else [])
+    return _map_clip(tl, clip_id, lambda x: replace(x, fx=tuple(replace(y, p={**y.p, "skip": sorted(rows)}) if y.id == f.id else y for y in x.fx)))
+
+
+def set_noduck(tl, clip_id, on=True):
+    """이 배경음악은 낮추지 않기."""
+    tr, c = tl.find(clip_id)
+    if tr.kind != "audio":
+        raise EditError("소리 클립이 아닙니다")
+    fx = tuple(x for x in c.fx if x.kind != "noduck") + ((Fx("noduck", new_id("f"), p={}),) if on else ())
+    return _map_clip(tl, clip_id, lambda x: replace(x, fx=fx))
+
+
 def shift_audio(tl, clip_ids, d):
     """고른 소리 클립들의 음량을 함께 d(dB)만큼 올리거나 내린다 (점이 있으면 점들도 함께, 서로의 차이는 그대로)."""
     _need(tl, clip_ids)
@@ -1484,7 +1558,7 @@ OPS = {
     "move_track": move_track, "set_xform": set_xform,
     "set_nfc_seam": set_nfc_seam, "clear_nfc_seam": clear_nfc_seam, "unsilence": unsilence,
     "fill_range": fill_range, "unfill_range": unfill_range, "set_nobgm": set_nobgm,
-    "set_audio": set_audio, "shift_audio": shift_audio, "set_xfade": set_xfade,
+    "set_duck": set_duck, "duck_skip": duck_skip, "set_noduck": set_noduck, "set_audio": set_audio, "shift_audio": shift_audio, "set_xfade": set_xfade,
 }
 
 # 되돌리기 목록에 보일 이름
@@ -1497,5 +1571,5 @@ LABELS = {
     "move_track": "트랙 순서 바꾸기", "set_xform": "이미지 크기·위치",
     "set_nfc_seam": "컷 연결 정리", "clear_nfc_seam": "컷 연결 다시 고르기", "unsilence": "무음 풀기",
     "fill_range": "배경 소리로 채우기", "unfill_range": "채우기 풀기", "set_nobgm": "배경음악 없애기",
-    "set_audio": "소리 조절", "set_xfade": "소리 겹쳐 잇기",
+    "set_duck": "배경음악 낮추기", "duck_skip": "낮추지 않기", "set_noduck": "낮추지 않기", "set_audio": "소리 조절", "set_xfade": "소리 겹쳐 잇기",
 }

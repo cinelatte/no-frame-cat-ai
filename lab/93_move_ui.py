@@ -53,13 +53,16 @@ try:
         return all(sorted(x.get("video", [])) == sorted(x.get("audio", [])) for x in v.values())
 
     def drag(cid, dx, dy=0, at=.5, y=None, keys=(), shot=None, drop=True):
+        rest0 = page.evaluate("Object.fromEntries([...document.querySelectorAll('.lane > .clip')].map(x => [x.dataset.cid, Math.round(x.getBoundingClientRect().x)]))")
         q = box(cid); x0 = q["x"] + q["width"] * at; y0 = q["y"] + (q["height"] * .75 if y is None else y)
         page.mouse.move(x0, y0); page.mouse.down()
         for k in keys: page.keyboard.down(k)
         page.mouse.move(x0 + dx / 2, y0 + dy / 2, steps=6); page.mouse.move(x0 + dx, y0 + dy, steps=6); page.wait_for_timeout(350)
-        lane0 = page.locator(".lane").first.bounding_box()["x"]
+        lane0 = page.evaluate("document.querySelector('.lane').getBoundingClientRect().x")
         land = sorted((e["tid"], round(e["x"] - lane0)) for e in page.evaluate("[...document.querySelectorAll('.landbox')].map(x => ({tid: x.parentElement.dataset.tid, x: x.getBoundingClientRect().x}))"))
         others = page.evaluate("Object.fromEntries([...document.querySelectorAll('.lane > .clip:not(.ghost)')].map(x => [x.dataset.cid, Math.round(x.getBoundingClientRect().x)]))")
+        line = page.evaluate("[...document.querySelectorAll('.landline')].map(x => [x.parentElement.dataset.tid, x.dataset.after, x.dataset.before, x.getBoundingClientRect().x])")
+        fl = page.evaluate("[...document.querySelectorAll('#dragFloat > .clip')].map(x => { const r = x.getBoundingClientRect(); return [r.x, r.y]; })")
         tip = page.locator("#dragTip").inner_text() if page.locator("#dragTip").count() else ""
         if shot: page.screenshot(path=f"{OUT}/{shot}.png")
         ids = page.evaluate("[...document.querySelectorAll('.lane > .clip.ghost')].map(x => x.dataset.cid)")
@@ -68,15 +71,19 @@ try:
         for k in keys: page.keyboard.up(k)
         page.wait_for_timeout(350)
         if drop:
-            lane0 = page.locator(".lane").first.bounding_box()["x"]
+            lane0 = page.evaluate("document.querySelector('.lane').getBoundingClientRect().x")
             t = T(); got = sorted((t[i][0], round(box(i)["x"] - lane0)) for i in ids)
+            if line:                                       # 클립 사이에 끼우기: 선을 사이에 둔 두 클립 사이에 놓였는지
+                tid, af, be, _ = line[0]; row = page.evaluate(f"__nfcState.v.tracks.find(t => t.id === '{tid}').clips.map(c => c.id)"); k = [row.index(i) for i in ids if i in row]
+                check("   세로 선 자리 = 놓인 자리", bool(k) and (row[min(k) - 1] if min(k) else "") == af and (row[max(k) + 1] if max(k) + 1 < len(row) else "") == be, (af, be))
+                got = [g for g in got if g[0] != tid]
             same = len(land) == len(got) and all(a[0] == b_[0] and abs(a[1] - b_[1]) <= 1 for a, b_ in zip(land, got))
             check("   끌기가 옮기기로 잡힘", bool(ids))
             if "소리 트랙" not in tip:
                 check("   놓일 자리 표시 = 놓인 자리", same, "" if same else f"{land} / {got}")
-            now = {i: round(box(i)["x"]) for i in others}
-            far = [i for i in others if abs(now[i] - others[i]) > 1]
-            check("   밀려날 클립도 미리 본 자리 그대로", not far, "" if not far else f"{[(others[i], now[i]) for i in far]}")
+            far = [i for i in others if abs(rest0[i] - others[i]) > 1]
+            check("   끄는 동안 다른 클립은 가만히", not far, "" if not far else f"{[(rest0[i], others[i]) for i in far]}")
+            check("   잡은 클립이 커서를 위아래·옆으로 따라옴", any(abs(a_ - (q["x"] + dx)) < 2 and abs(b_ - (q["y"] + dy)) < 2 for a_, b_ in fl) or page.evaluate("document.querySelector('#scroller').scrollLeft") > 0 or q["x"] + dx < lane0, f"{fl[:1]} / {q['x'] + dx:.0f},{q['y'] + dy:.0f}")
         return tip
 
     v0 = V(); a, bb, c, dd = [x[0] for x in v0[:4]]; start = T()
@@ -120,7 +127,7 @@ try:
     t = T(); check("Alt+끌기 → 소리만 그 자리에 (다른 소리와 겹치면 빈 소리 트랙)", t[c][1] == start[c][1] and abs((t[sb][1] - start[sb][1]) * PPS() - 60) < 2, tip.replace("\n", " "))
     page.keyboard.press("Control+z"); page.wait_for_timeout(300)
     # 8. Esc
-    drag(bb, 200, drop=False); check("Esc → 취소", T() == start and page.locator(".landbox, #dragTip").count() == 0)
+    drag(bb, 200, drop=False); check("Esc → 취소", T() == start and page.locator(".landbox, .landline, #newLane, #dragFloat, #dragTip").count() == 0)
     # 9. 이미 있는 고르기: Shift+누르기
     q = box(a); page.mouse.click(q["x"] + 40, q["y"] + 30); page.keyboard.down("Shift"); q = box(c); page.mouse.click(q["x"] + 40, q["y"] + 30); page.keyboard.up("Shift"); page.wait_for_timeout(200)
     check("Shift+누르기는 그대로 여러 개 고르기", page.evaluate("__nfcState.sel.size") == 2)
@@ -154,16 +161,16 @@ try:
     check("선에서 5px 벗어나 잡아도 잡힘 · 값 표시", gain(s[0]) and 0 < gain(s[0])["db"] < 8 and "dB" in tip, f"{tip} / {gain(s[0])}")
     check("파형도 커짐", ink(s[0]) > i0 * 1.05, f"{i0} → {ink(s[0])}")
     page.keyboard.press("Control+z"); page.wait_for_timeout(300)
-    # 두 번 눌러 점 넷 → 가운데만 낮추기
-    for fx in (.2, .35, .65, .8):
+    # 두 번 눌러 점 둘 → 그 사이만 낮추기 (바깥 지키는 점 둘은 프로그램이, 중간본 61)
+    for fx in (.35, .65):
         x, y = line(s[0], fx); page.mouse.dblclick(x, y); page.wait_for_timeout(450)
-    g = gain(s[0]); check("두 번 누르면 점", g and len(g.get("pts", [])) == 4 and all(abs(x[1]) < .11 for x in g["pts"]), str(g))
+    g = gain(s[0]); check("두 번 누르면 점", g and len(g.get("pts", [])) == 2 and all(abs(x[1]) < .11 for x in g["pts"]), str(g))
     pull(s[0], 10, shot="7_points")
-    g = gain(s[0]); check("점 사이 선을 끌면 그 사이만", g["pts"][0][1] == g["pts"][3][1] and g["pts"][1][1] == g["pts"][2][1] < -1, str(g["pts"]))
+    g = gain(s[0]); check("점 사이 선을 끌면 그 사이만", len(g["pts"]) == 4 and g["pts"][0][1] == g["pts"][3][1] == 0 and g["pts"][1][1] == g["pts"][2][1] < -1, str(g["pts"]))
     q = page.locator(f'.clip[data-cid="{s[0]}"] .vpt').nth(1).bounding_box()
     page.mouse.move(q["x"] + 5, q["y"] + 5); page.mouse.down(); page.mouse.move(q["x"] + 25, q["y"] - 2, steps=5); page.mouse.up(); page.wait_for_timeout(400)
     g2 = gain(s[0]); check("점 하나 끌기 (자리·크기)", g2["pts"][1][0] > g["pts"][1][0] and g2["pts"][1][1] > g["pts"][1][1] and g2["pts"][2] == g["pts"][2])
-    q1, q2, qc = [page.locator(f'.clip[data-cid="{s[0]}"] .vpt').nth(k).bounding_box() for k in (2, 3)] + [page.locator(f'.lane > .clip[data-cid="{s[0]}"]').bounding_box()]
+    q1, q2, qc = [page.locator(f'.clip[data-cid="{s[0]}"] .vpt').nth(k).bounding_box() for k in (1, 2)] + [page.locator(f'.lane > .clip[data-cid="{s[0]}"]').bounding_box()]
     pull(s[0], -4, fx=((q1["x"] + q2["x"]) / 2 + 5 - qc["x"]) / qc["width"], keys=("Shift",)); g3 = gain(s[0])
     dl = [round(y[1] - x[1], 1) for x, y in zip(g2["pts"], g3["pts"])]; check("Shift+끌기 → 점 전부 같은 만큼", min(dl) > 0 and max(dl) - min(dl) < .11, str(dl))
     q = page.locator(f'.clip[data-cid="{s[0]}"] .vpt').nth(1).bounding_box(); page.mouse.click(q["x"] + 5, q["y"] + 5, button="right")

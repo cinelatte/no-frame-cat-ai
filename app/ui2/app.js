@@ -199,6 +199,7 @@ function renderTimeline() {
   }).join("");
   renderRuler(); renderRange(); renderPlayhead(); drawWaves(); alignLanes();
   updateStage();
+  const d = S.drag; if (d && d.type === "move" && d.float) { markGhost(moving(d)); if (d.pv) showDrop(d); }      // 끄는 동안 뒤 작업이 끝나 다시 그려져도 그대로
 }
 
 function colorFxHtml(c) {
@@ -475,11 +476,60 @@ function bandHtml(x) {
     ${x.left ? '<div class="bh l"></div>' : ""}${x.right ? '<div class="bh r"></div>' : ""}</div>`;
 }
 function renderTrPane() {
-  $("trList").innerHTML = Object.entries(TR_NAMES).map(([k, n]) =>
+  const wave = `<svg viewBox="0 0 96 40" preserveAspectRatio="none">${[...Array(32)].map((_, i) => { const h = 5 + 15 * Math.abs(Math.sin(i * 1.7) * Math.cos(i * .53)) + (i % 3) * 2; return `<rect x="${i * 3 + .5}" y="${20 - h / 2}" width="2" height="${h}"/>`; }).join("")}</svg>`;
+  const snd = (k, n, tip, cls) => `<div class="tritem snd" draggable="true" data-kind="${k}" title="${tip}"><div class="tv sndx ${cls}">${wave}</div><div class="nm">${n}</div></div>`;
+  $("trList").innerHTML = `<h4 class="trh">영상</h4>` + Object.entries(TR_NAMES).map(([k, n]) =>
     `<div class="tritem" draggable="true" data-kind="${k}" title="${n}: 두 클립 사이에 끌어다 놓으세요">
       <div class="tv"><i class="pa"></i><i class="pc"></i><i class="pb"></i></div><div class="nm">${n}</div></div>`).join("")
+    + `<h4 class="trh snd">소리</h4>`
+    + snd("a_fin", "페이드 인", "소리 클립에 끌어다 놓으면 맨 앞에서 소리가 서서히 커집니다 (처음 1초, 노란 점을 끌어 길이 조절)", "fi")
+    + snd("a_fout", "페이드 아웃", "소리 클립에 끌어다 놓으면 맨 뒤에서 소리가 서서히 작아집니다 (처음 1초, 노란 점을 끌어 길이 조절)", "fo")
     + `<div class="tritem snd" draggable="true" data-kind="xfade" title="소리 겹쳐 잇기: 맞닿은 두 소리 클립 사이에 끌어다 놓으세요 (처음 0.5초, 띠 양 끝을 끌어 길이 조절)">
-      <div class="tv sndx"><i class="wa"></i><i class="wb"></i></div><div class="nm">소리 겹쳐 잇기</div></div>`;
+      <div class="tv sndx xa">${wave}${wave}</div><div class="nm">소리 겹쳐 잇기</div></div>`;
+}
+// 끄는 동안 놓을 수 있는 트랙만 밝게
+function trLanes(kind) {
+  for (const el of document.querySelectorAll(".lane")) {
+    const ok = kind && (kind === "xfade" || SND_FADE[kind] ? "audio" : "video") === el.dataset.kind && !el.classList.contains("locked");
+    el.classList.toggle("trno", !!kind && !ok);
+  }
+}
+const SND_FADE = { a_fin: "fin", a_fout: "fout" };
+function fadeTarget(clientX, clientY) {                 // 커서 밑의 소리 클립 (클립 어디에 놓아도 됨)
+  for (const el of document.elementsFromPoint(clientX, clientY)) {
+    const ce = el.closest && el.closest(".lane > .clip.a"); if (!ce) continue;
+    const [tr, c] = findClip(ce.dataset.cid);
+    if (c && c.media && !tr.lock) return c;
+  }
+  return null;
+}
+function fadeIds(c) {                                   // 고른 것들 가운데 하나에 놓으면 고른 소리 모두에
+  const ids = [...S.sel].filter(id => { const [tr, x] = findClip(id); return tr && tr.kind === "audio" && !tr.lock && x.media; });
+  return ids.includes(c.id) ? ids : [c.id];
+}
+function fadeLen(c, side) { const [fi, fo] = fadeOf(c), h = TPS() / 100; return Math.max(h, Math.min(TPS(), Math.floor(Math.max(c.dur - (side === "fin" ? fo : fi), 0) / h) * h)); }
+function fadeGhost(c, kind) {
+  document.querySelectorAll(".fghost").forEach(x => x.remove());
+  if (!c) return;
+  for (const id of fadeIds(c)) {
+    const ce = document.querySelector(`.lane > .clip[data-cid="${id}"]`), x = findClip(id)[1]; if (!ce) continue;
+    const el = document.createElement("div"); el.className = "fghost " + SND_FADE[kind]; el.style.width = Math.max(6, t2x(fadeLen(x, SND_FADE[kind]))) + "px"; ce.appendChild(el);
+  }
+}
+function addFade(c, side) {
+  const ids = fadeIds(c), go = ids.filter(id => !fadeOf(findClip(id)[1])[side === "fin" ? 0 : 1]), ko = side === "fin" ? "페이드 인" : "페이드 아웃";
+  if (!go.length) return status(`이미 ${ko}이 있습니다. 노란 점을 좌우로 끌어 길이를 바꿉니다`);
+  return api.batch(go.map(id => ["set_audio", { clip_id: id, [side]: fadeLen(findClip(id)[1], side) }]), ko).then(r => {
+    apply(r); if (r.ok) status(`${ko} ${(fadeLen(c, side) / TPS()).toFixed(1)}초를 넣었습니다. 노란 점을 좌우로 끌어 길이를 바꿉니다`); else toast(r.error, { err: true });
+  });
+}
+function fadeItems(c) {
+  const [fi, fo] = fadeOf(c), ids = fadeIds(c), out = [];
+  if (!fi) out.push(["페이드 인", () => addFade(c, "fin")]);
+  if (!fo) out.push(["페이드 아웃", () => addFade(c, "fout")]);
+  if (fi) out.push(["페이드 인 빼기", () => api.batch(ids.map(id => ["set_audio", { clip_id: id, fin: 0 }]), "페이드 인 빼기").then(apply)]);
+  if (fo) out.push(["페이드 아웃 빼기", () => api.batch(ids.map(id => ["set_audio", { clip_id: id, fout: 0 }]), "페이드 아웃 빼기").then(apply)]);
+  return [...out, "-"];
 }
 function setPtab(k) {
   S.ptab = k;
@@ -908,14 +958,14 @@ function clipHtml(tr, c, isSel, isPartner, seamLeft) {
     }
     const sd = SND()[c.id];
     if (sd) { extra += sndBadge(sd); if (sd.wave && S.waves[sd.wave]) wk = sd.wave; }
-    if (c.media) extra += volHtml(c, w);
+    if (c.media) extra += duckHtml(c, w) + volHtml(c, w) + (fxOf(c, "duck") ? '<span class="dkm" title="이 소리가 날 때 배경음악을 낮춥니다">음악↓</span>' : "");
   }
   if (k === "a" && S.waves[wk]) extra += `<canvas class="wave" data-media="${wk}" data-cid="${c.id}" data-src="${c.src_in}" data-dur="${c.dur}"></canvas>`;
   if (k === "v") extra += outfitBadge(c) + punchBadge(c, w);
   const seam = seamLeft ? S.v.seams.find(s => s.right === c.id) : null;
   const seamEl = seam ? `<div class="seam" style="left:0" title="컷 연결 처리: ${esc(seam.kind)}"></div>` : "";
   const cls = ["clip", k, isImg ? "img" : "", isSel ? "sel" : "", isPartner ? "partner" : "", c.mute ? "muted" : "",
-    k === "a" && fxOf(c, "nobgm") ? "nobgm" : ""].join(" ");
+    k === "a" && fxOf(c, "nobgm") ? "nobgm" : "", k === "a" && duckOfClip(c.id).length ? "dked" : ""].join(" ");
   return `<div class="${cls}" data-cid="${c.id}" style="left:${x}px;width:${w}px;${th ? `background-image:url('${th}')` : ""}" title="${esc(c.name)}\n${tc(c.start)} ~ ${tc(c.start + c.dur)} (${secsText(c.dur)})">
     ${seamEl}${extra}<div class="cn">${esc(c.name)}</div>${w > 90 && k !== "t" ? `<div class="cd">${secsText(c.dur)}</div>` : ""}
     ${c.link ? '<span class="lk" title="영상과 소리가 함께 움직입니다">🔗</span>' : ""}
@@ -992,7 +1042,7 @@ function renderInspector0() {
     const [tr, c] = S.sel.size === 1 ? findClip([...S.sel][0]) : [null, null];
     if (c && tr.kind === "audio" && c.media) {
       $("insTitle").textContent = "소리 클립 · " + c.name;
-      body.innerHTML = soundValues(tr, c) + soundHtml(tr, c);
+      body.innerHTML = soundValues(tr, c) + duckPanel(tr, c) + soundHtml(tr, c);
       return;
     }
     $("insTitle").textContent = "소리 작업";
@@ -1017,7 +1067,7 @@ function renderInspector0() {
         ${m && m.kind !== "image" ? `<span class="k">원본 구간</span><span class="v mono">${tc(c.src_in)} ~ ${tc(c.src_in + c.dur)}</span>
         <span class="k">원본</span><span class="v">${m.size ? m.size.join("×") + " · " : ""}${m.fps ? Math.round(m.fps[0] / m.fps[1] * 100) / 100 + "fps · " : ""}${secsText(m.dur)}</span>` : ""}
         <span class="k">연결</span><span class="v">${c.link ? "영상과 소리가 함께 움직임" : "따로 움직임"}</span></div>
-        ${fpsNote}${tr.kind === "video" ? (piTop ? "" : pi) + outfitHtml(c) : ""}${colorFxHtml(c)}${tr.kind === "audio" && c.media ? soundHtml(tr, c) : ""}
+        ${fpsNote}${tr.kind === "video" ? (piTop ? "" : pi) + outfitHtml(c) : ""}${colorFxHtml(c)}${tr.kind === "audio" && c.media ? duckPanel(tr, c) + soundHtml(tr, c) : ""}
         ${m && m.kind === "image" ? `<div class="note">가운데 화면에서 이미지를 끌어 옮기고, 모서리를 끌어 크기를 바꿉니다 (Shift: 비율 무시).</div>
         <div class="btnCol"><button data-act="xf_orig">원본 크기</button><button data-act="xf_fit">화면에 맞추기</button>
         <button data-act="xf_fill">화면 채우기 (넘치는 곳은 잘림)</button></div>` : ""}
@@ -1810,6 +1860,7 @@ $("scroller").addEventListener("pointerdown", e => {
     for (const x of document.querySelectorAll(".clip")) x.classList.toggle("sel", S.sel.has(x.dataset.cid));
     return;
   }
+  if (e.target.closest(".dkb")) return;                            // 낮춤 표시: 눌러서 메뉴
   const clipEl = e.target.closest(".clip");
   const laneEl = e.target.closest(".lane") || (e.target.closest("#content, #scroller") ? true : null);
   $("scroller").setPointerCapture(e.pointerId);
@@ -1900,6 +1951,8 @@ function dragMove(e, d) {
   d.toggle = false;
   d.alt = e.altKey; d.shift = e.shiftKey; d.over = e.ctrlKey;
   const ids = moving(d), sc = $("scroller");
+  if (d.st0 === undefined) d.st0 = sc.scrollTop;
+  d.toTrack = dragTracks(e, d);
   let dt = x2t(e.clientX - d.x0 + sc.scrollLeft - d.sl0);
   const free = dt, tg = snapTargets(ids);
   let best = null, line = null, bd = SNAP_PX / S.pps * TPS(), minStart = Infinity;
@@ -1909,27 +1962,57 @@ function dragMove(e, d) {
       const dd = Math.abs(edge + dt - x); if (dd < bd) { bd = dd; best = x - edge; line = x; }
     }
   }
+  if (d.toTrack && S.snap && Math.abs(free) < bd) { best = 0; line = findClip(d.id)[1].start; }        // 위아래로만 올리면 제 시간 그대로
   dt = best !== null ? best : fsnap(dt);
   if (minStart + dt < 0) dt = -minStart;
   d.dt = dt;
   if (best !== null) showSnap(line); else hideSnap();
-  // 같은 종류의 다른 트랙 위로 끌면 그 트랙으로 (하나만 골랐을 때)
-  const lane = document.elementsFromPoint(e.clientX, e.clientY).map(x => x.closest && x.closest(".lane")).find(Boolean);
-  d.toTrack = null;
-  if (lane && S.sel.size === 1) {
-    const [tr] = findClip([...S.sel][0]), to = S.v.tracks.find(t => t.id === lane.dataset.tid);
-    if (to && to.id !== tr.id && to.kind === tr.kind && !to.lock) d.toTrack = to.id;
-  }
   d.kw = { clip_ids: selIds(), dt, linked: !d.alt, pt: Math.round(tAt(e.clientX)), shift: d.shift, over: d.over };
-  if (d.toTrack) d.kw.to_track = { [[...S.sel][0]]: d.toTrack };
+  if (d.toTrack) d.kw.to_track = d.toTrack;
   document.body.classList.add("moving");
-  for (const el of document.querySelectorAll(".lane > .clip")) {
-    const mine = ids.has(el.dataset.cid);
-    el.classList.toggle("ghost", mine);
-    if (mine) el.style.transform = `translateX(${t2x(Math.max(free, -minStart))}px)`;      // 잡은 클립은 커서를 따라다닌다
-  }
+  floatClips(d, ids, t2x(Math.max(free, -minStart)), e.clientY - d.y0 + sc.scrollTop - d.st0);
   askDrop(d); dragTip(e, d);
 }
+// 커서가 있는 트랙으로 (같은 종류만). 여러 개면 고른 것들이 같은 칸 수만큼 함께, 맨 위 트랙보다 위면 새 트랙. → {클립: 트랙} 또는 null
+function dragTracks(e, d) {
+  const [home] = findClip(d.id); if (!home) return null;
+  const mine = selIds().map(findClip).filter(([tr]) => tr && tr.kind === home.kind), rows = trackOrder().filter(t => t.kind === home.kind);
+  const top = document.querySelector("#lanes > .lane"), sr = $("scroller").getBoundingClientRect();
+  if (top && e.clientY < top.getBoundingClientRect().top && e.clientY > sr.top - 12) {
+    if (mine.some(([tr]) => tr.id !== home.id) || (trackOrder()[0].id === home.id && home.clips.length === mine.length)) return null;
+    return Object.fromEntries(mine.map(([, c]) => [c.id, "+"]));
+  }
+  const lane = document.elementsFromPoint(e.clientX, e.clientY).map(x => x.closest && x.closest(".lane")).find(Boolean);
+  const to = lane ? rows.findIndex(t => t.id === lane.dataset.tid) : -1, from = rows.findIndex(t => t.id === home.id), n = to - from;
+  if (to < 0 || !n) return null;
+  const out = {};
+  for (const [tr, c] of mine) {
+    const t = rows[rows.findIndex(x => x.id === tr.id) + n]; if (!t || t.lock) return null;
+    out[c.id] = t.id;
+  }
+  return out;
+}
+// 잡은 클립의 모습을 떠 있는 층에 본떠 커서를 그대로 따라오게 한다 (원래 자리는 흐리게 남고, 다른 클립은 가만히 있다)
+function floatClips(d, ids, dx, dy) {
+  const key = [...ids].join();
+  if (!d.float || d.floatKey !== key || !d.float.isConnected) {
+    if (d.float) d.float.remove();
+    d.float = document.createElement("div"); d.float.id = "dragFloat"; d.floatKey = key;
+    const cr = $("content").getBoundingClientRect();
+    for (const el of document.querySelectorAll(".lane > .clip")) {
+      if (!ids.has(el.dataset.cid)) continue;
+      const r = el.getBoundingClientRect(), x = el.cloneNode(true), cv = [...el.querySelectorAll("canvas")];
+      x.classList.remove("ghost"); x.removeAttribute("data-cid"); if (!S.sel.has(el.dataset.cid)) x.classList.add("stay");      // 짝은 제 트랙에서 시간만 함께
+      x.querySelectorAll("canvas").forEach((c, i) => { c.width = cv[i].width; c.height = cv[i].height; if (cv[i].width && cv[i].height) c.getContext("2d").drawImage(cv[i], 0, 0); });
+      Object.assign(x.style, { left: r.left - cr.left + "px", top: r.top - cr.top + "px", width: r.width + "px", height: r.height + "px", bottom: "auto" });
+      d.float.appendChild(x);
+    }
+    $("content").appendChild(d.float);
+  }
+  for (const x of d.float.children) x.style.transform = `translate(${dx}px,${x.classList.contains("stay") ? 0 : dy}px)`;
+  markGhost(ids);
+}
+function markGhost(ids) { for (const el of document.querySelectorAll(".lane > .clip")) el.classList.toggle("ghost", ids.has(el.dataset.cid)); }
 async function askDrop(d) {                                     // 한 번에 하나만 묻고, 그 사이 바뀌면 마지막 것만 다시
   if (d.asking) { d.again = true; return; }
   d.asking = true;
@@ -1939,21 +2022,32 @@ async function askDrop(d) {                                     // 한 번에 �
   if (r && r.ok) { d.pv = r; showDrop(d); }
   if (d.again) { d.again = false; askDrop(d); }
 }
-function showDrop(d) {
+function clearDrop() { document.querySelectorAll(".landbox, .landline, #newLane").forEach(x => x.remove()); }
+function newLane(kind) {                                          // 맨 위에 새로 생길 트랙
+  const top = document.querySelector("#lanes > .lane"), cr = $("content").getBoundingClientRect(), h = LANE_H[kind];
+  const el = document.createElement("div"); el.id = "newLane";
+  Object.assign(el.style, { top: Math.max($("scroller").scrollTop + 32, top.getBoundingClientRect().top - cr.top - h) + "px", height: h + "px" });
+  el.innerHTML = `<span style="left:${$("scroller").scrollLeft + 8}px">새 ${kind === "audio" ? "소리" : kind === "text" ? "글자" : "영상"} 트랙</span>`;
+  $("content").appendChild(el); return el;
+}
+function showDrop(d) {                                            // 놓일 자리만 표시: 빈 곳은 노란 칸, 클립 사이에 끼우면 세로 선
   const ids = moving(d), pv = d.pv, mv = pv.moves || {};
-  document.querySelectorAll(".landbox").forEach(x => x.remove());
-  for (const el of document.querySelectorAll(".lane > .clip")) {
-    const id = el.dataset.cid; if (ids.has(id)) continue;
-    const m = mv[id], c = m && findClip(id)[1];
-    el.style.transform = c && m[0] !== c.start ? `translateX(${t2x(m[0] - c.start)}px)` : "";
-  }
-  if (!pv.no) for (const id of ids) {
+  clearDrop();
+  if (pv.no) return dragTip(d.last, d);
+  let fresh = null;
+  for (const id of ids) {
     const [tr, c] = findClip(id); if (!c) continue;
-    const [at, tid] = mv[id] || [c.start, tr.id], lane = document.querySelector(`.lane[data-tid="${tid}"]`);
-    if (!lane) continue;
+    const [at, tid] = mv[id] || [c.start, tr.id];
+    if (pv.line && pv.line.track && tid === pv.line.track) continue;
+    const lane = document.querySelector(`.lane[data-tid="${tid}"]`) || (fresh = fresh || newLane(tr.kind));
     const el = document.createElement("div");
     el.className = "landbox" + (pv.how === "over" ? " over" : ""); el.style.left = t2x(at) + "px"; el.style.width = Math.max(2, t2x(c.dur)) + "px";
-    lane.appendChild(el);
+    el.dataset.at = at; lane.appendChild(el);
+  }
+  const lane = pv.line && pv.line.track && document.querySelector(`.lane[data-tid="${pv.line.track}"]`);
+  if (lane) {
+    const el = document.createElement("div"); el.className = "landline"; el.style.left = t2x(pv.line.edge) + "px";
+    el.dataset.after = pv.line.after; el.dataset.before = pv.line.before; lane.appendChild(el);
   }
   dragTip(d.last, d);
 }
@@ -1962,27 +2056,31 @@ function dragTip(e, d) {
   if (!el) { el = document.createElement("div"); el.id = "dragTip"; document.body.appendChild(el); }
   const pv = d.pv || {}, first = d.id && findClip(d.id)[1], at = pv.moves && pv.moves[d.id] ? pv.moves[d.id][0] : first ? first.start : 0;
   const how = pv.no ? pv.no : pv.how === "order" ? "순서 바꾸기" : pv.how === "ripple" ? "뒤 클립까지 함께" : pv.how === "over" ? "덮어쓰기"
-    : pv.how === "room" || pv.room ? `${pv.room ? "새" : "빈"} 소리 트랙에 놓기` : "여기에 놓기";
-  el.innerHTML = `<b>${how}</b> <span>${tc(at)}</span>${pv.lost ? `<em>컷 연결 ${pv.lost}곳이 풀립니다</em>` : ""}`;
+    : pv.how === "room" ? `${pv.room ? "새" : "빈"} 소리 트랙에 놓기` : pv.room ? "새 트랙에 놓기" : "여기에 놓기";
+  const ids = moving(d), push = pv.how === "free" || pv.how === "room" ? Object.keys(pv.moves || {}).filter(i => !ids.has(i) && findClip(i)[1] && pv.moves[i][0] !== findClip(i)[1].start && findClip(i)[0].kind !== "audio").length : 0;
+  el.innerHTML = `<b>${how}</b> <span>${tc(at)}</span>${pv.lost ? `<em>컷 연결 ${pv.lost}곳이 풀립니다</em>` : ""}${push ? `<em>뒤 클립 ${push}개가 겹친 만큼 밀립니다</em>` : ""}`;
   el.classList.toggle("bad", !!pv.no);
   const w = el.offsetWidth;
   el.style.left = Math.max(4, Math.min(innerWidth - w - 8, e.clientX + 14)) + "px"; el.style.top = Math.max(4, e.clientY - 44) + "px";
-  $("status").textContent = "끄는 중 · Shift: 뒤 클립까지 함께 · Alt: 영상과 소리 따로 · Ctrl: 덮어쓰기 · Esc: 취소";
+  $("status").textContent = "끄는 중 · 위아래: 다른 트랙으로, 맨 위 빈 곳이면 새 트랙 · Shift: 뒤 클립까지 함께 · Alt: 영상과 소리 따로 · Ctrl: 덮어쓰기 · Esc: 취소";
 }
 function endMove(d) {
-  clearInterval(d.timer); document.body.classList.remove("moving"); hideSnap();
+  clearInterval(d.timer); document.body.classList.remove("moving"); hideSnap(); clearDrop();
+  if (d.float) d.float.remove();
   const el = $("dragTip"); if (el) el.remove();
 }
 function edgeScroll(e, d) {                                      // 화면 끝까지 끌면 타임라인이 따라 넘어간다
   const r = $("scroller").getBoundingClientRect(), v = e.clientX > r.right - 36 ? 1 : e.clientX < r.left + 36 ? -1 : 0;
-  if (!v) { clearInterval(d.timer); d.timer = 0; return; }
+  const vy = () => { const y = d.last.clientY, sc = $("scroller"); return sc.scrollHeight <= sc.clientHeight + 1 ? 0 : y > r.top + sc.clientHeight - 22 ? 1 : y < r.top + 54 ? -1 : 0; };
+  if (!v && !vy()) { clearInterval(d.timer); d.timer = 0; return; }
   if (d.timer) return;
   d.timer = setInterval(() => {
     if (S.drag !== d) return clearInterval(d.timer);
-    const sc = $("scroller"), was = sc.scrollLeft;
+    const sc = $("scroller"), was = sc.scrollLeft + "," + sc.scrollTop;
     const x = d.last.clientX, far = Math.min(4, 1 + Math.max(0, x - (r.right - 36), r.left + 36 - x) / 18);
-    sc.scrollLeft += (x > r.right - 36 ? 1 : -1) * 9 * far;
-    if (sc.scrollLeft !== was) dragMove(d.last, d);
+    if (x > r.right - 36 || x < r.left + 36) sc.scrollLeft += (x > r.right - 36 ? 1 : -1) * 9 * far;
+    sc.scrollTop += vy() * 8;                                     // 트랙이 많으면 위아래로도
+    if (sc.scrollLeft + "," + sc.scrollTop !== was) dragMove(d.last, d);
   }, 30);
 }
 window.addEventListener("keydown", e => {
@@ -2176,8 +2274,9 @@ $("trList").addEventListener("dragstart", e => {
   S.trDrag = it.dataset.kind;
   e.dataTransfer.setData("text/nfc-tr", it.dataset.kind);
   e.dataTransfer.effectAllowed = "copy";
+  trLanes(S.trDrag);
 });
-$("trList").addEventListener("dragend", () => { S.trDrag = null; trGhost(null); });
+$("trList").addEventListener("dragend", () => { S.trDrag = null; trGhost(null); fadeGhost(null); trLanes(null); });
 for (const b of document.querySelectorAll(".ptab")) b.addEventListener("click", () => setPtab(b.dataset.ptab));
 $("poolList").addEventListener("dragstart", e => {
   const it = e.target.closest(".mitem"); if (!it) return;
@@ -2211,11 +2310,19 @@ function dropLine(t) {
   el.style.left = t2x(t) + "px";
 }
 function edgeNear(t) {
+  if (!hasClips()) return 0;                            // 처음 넣는 것은 맨 앞에
   for (const [tr, c] of allClips()) if (tr.kind === "video" && c.start < t && t < c.start + c.dur)
     return t - c.start < c.start + c.dur - t ? c.start : c.start + c.dur;
   return fsnap(t);
 }
 $("scroller").addEventListener("dragover", e => {
+  if ([...e.dataTransfer.types].includes("text/nfc-tr") && SND_FADE[S.trDrag]) {
+    if (!hasClips()) return;
+    const c = fadeTarget(e.clientX, e.clientY);
+    e.preventDefault(); e.dataTransfer.dropEffect = c ? "copy" : "none"; fadeGhost(c, S.trDrag);
+    $("status").textContent = !c ? "소리 클립 위에 놓아 주세요" : S.trDrag === "a_fin" ? "놓으면 이 소리 맨 앞에 페이드 인" : "놓으면 이 소리 맨 뒤에 페이드 아웃";
+    return;
+  }
   if ([...e.dataTransfer.types].includes("text/nfc-tr") && S.trDrag === "xfade") {
     if (!hasClips()) return;
     e.preventDefault(); e.dataTransfer.dropEffect = "copy";
@@ -2234,16 +2341,21 @@ $("scroller").addEventListener("dragover", e => {
   if (![...e.dataTransfer.types].includes("text/nfc-media")) return;
   e.preventDefault();
   if ((mediaOf(S.mediaDrag) || {}).kind === "image" && !e.ctrlKey) {
-    dropLine(fsnap(tAt(e.clientX)));
-    $("status").textContent = "놓으면 이 시간에 영상 위로 겹쳐 들어갑니다 (Ctrl: 같은 트랙에 갈라 끼우기)";
+    dropLine(hasClips() ? fsnap(tAt(e.clientX)) : 0);
+    $("status").textContent = !hasClips() ? "놓으면 맨 앞에 들어갑니다" : "놓으면 이 시간에 영상 위로 겹쳐 들어갑니다 (Ctrl: 같은 트랙에 갈라 끼우기)";
     return;
   }
-  dropLine(e.ctrlKey ? fsnap(tAt(e.clientX)) : edgeNear(tAt(e.clientX)));
-  $("status").textContent = e.ctrlKey ? "놓으면 이 자리에서 갈라 끼웁니다" : "놓으면 가까운 클립 경계에 끼웁니다 (Ctrl: 이 자리에서 갈라 끼우기)";
+  dropLine(e.ctrlKey && hasClips() ? fsnap(tAt(e.clientX)) : edgeNear(tAt(e.clientX)));
+  $("status").textContent = !hasClips() ? "놓으면 맨 앞에 들어갑니다" : e.ctrlKey ? "놓으면 이 자리에서 갈라 끼웁니다" : "놓으면 가까운 클립 경계에 끼웁니다 (Ctrl: 이 자리에서 갈라 끼우기)";
 });
-$("scroller").addEventListener("dragleave", e => { if (!$("scroller").contains(e.relatedTarget)) { dropLine(null); trGhost(null); } });
+$("scroller").addEventListener("dragleave", e => { if (!$("scroller").contains(e.relatedTarget)) { dropLine(null); trGhost(null); fadeGhost(null); } });
 $("scroller").addEventListener("drop", e => {
   const kind = e.dataTransfer.getData("text/nfc-tr");
+  if (SND_FADE[kind]) {
+    e.preventDefault(); const c = fadeTarget(e.clientX, e.clientY); fadeGhost(null); trLanes(null); S.trDrag = null;
+    if (!c) return toast("소리 클립 위에 놓아 주세요");
+    return addFade(c, SND_FADE[kind]);
+  }
   if (kind === "xfade") {
     e.preventDefault(); const tg = xfTarget(e.clientX, e.clientY); xfGhost(null); S.trDrag = null;
     if (!tg) return toast("맞닿은 두 소리 클립 사이에 놓아 주세요");
@@ -2454,14 +2566,14 @@ function soundMenu(c, x, y, pt) {
   items.push(...xfItems(c, x), ...sjItems(c));
   if (sd && sd.state === "error") items.push("-", ["다시 해 보기", () => api.sound_retry(c.id).then(apply)]);
   if (sd && sd.state === "need" && (S.v.parts || {}).state !== "busy") items.push("-", ["배경음악 없애기 부품 받기", partsAsk]);
-  showMenu(x, y, [...volItems(c, pt), ...items]);
+  showMenu(x, y, [...fadeItems(c), ...duckItems(c, x), ...volItems(c, pt, x), ...items]);
 }
 function linkedSoundItems(v) {
   if (!v.link) return [];
   const auds = allClips().filter(([tr, c]) => tr.kind === "audio" && c.link === v.link && c.media && !tr.lock).map(([, c]) => c);
   if (!auds.length) return [];
-  const on = auds.every(c => fxOf(c, "nobgm"));
-  return ["-", [on ? "이 영상 소리: 배경음악 없애기 끄기" : "이 영상 소리: 배경음악 없애기", () => setNobgm(auds.map(c => c.id), on ? null : nobgmDefault())]];
+  const on = auds.every(c => fxOf(c, "nobgm")), dk = auds.every(c => fxOf(c, "duck"));
+  return ["-", [dk ? "이 영상 소리: 배경음악 낮추기 빼기" : "이 영상 소리가 날 때 배경음악 낮추기", () => dk ? duckOff(auds.map(c => c.id)) : duckOn(auds.map(c => c.id))], [on ? "이 영상 소리: 배경음악 없애기 끄기" : "이 영상 소리: 배경음악 없애기", () => setNobgm(auds.map(c => c.id), on ? null : nobgmDefault())]];
 }
 function openSound(c) {
   S.sel = new Set([c.id]); S.range = null; renderTimeline(); renderInspector();
@@ -2773,9 +2885,9 @@ function trackRangeInspector(body) {
 // 음량: 클립 안 노란 선을 위아래로 (무음 ~ +12dB, 두 번 누르면 점). 페이드: 선 양 끝 점을 좌우로.
 const GMAX = Math.pow(10, 12 / 20);
 function envAt(c, srcT) {             // 파형 높이에 음량·페이드를 반영 (보이는 크기는 파형처럼 0.6제곱)
-  const db = dbAt(c, srcT), [fi, fo] = fadeOf(c);
+  const db = dbAt(c, srcT), [fi, fo] = fadeOf(c), t = srcT - c.src_in;
   let k = db <= -60 ? 0 : Math.pow(Math.pow(10, db / 20), 0.6);
-  const t = srcT - c.src_in;
+  const dk = duckH(c, c.start + t); if (dk < 1) k *= Math.pow(dk * dk, 0.6);
   if (fi && t < fi) k *= Math.max(0, t / fi);
   if (fo && t > c.dur - fo) k *= Math.max(0, (c.dur - t) / fo);
   return k;
@@ -2806,15 +2918,100 @@ function volHtml(c, w) {
   const line = `${fi ? `0,${bot} ` : ""}${mid}${fo ? ` ${n(w)},${bot}` : ""}`;
   const on = gainOf(c) || inside.length || fi || fo;
   return `<svg class="env${on ? " on" : ""}" width="${w}" height="${bot + 3}"><polyline class="ln0" points="${line}"/><polyline class="ln" points="${line}"/><polyline class="vol" points="${mid}"><title>음량 ${volText(c)} — 위아래로 끌기 · 두 번 누르면 점</title></polyline></svg>
-    <div class="fdot l${fi ? " on" : ""}" style="left:${xi - 4}px;top:${yi - 4}px" title="페이드 인 ${secsText(fi)} — 좌우로 끌기"></div>
-    <div class="fdot r${fo ? " on" : ""}" style="left:${xo - 5}px;top:${yo - 4}px" title="페이드 아웃 ${secsText(fo)} — 좌우로 끌기"></div>` +
+    <div class="fdot l${fi ? " on" : ""}" style="left:${Math.max(0, xi - 5)}px;top:${yi - 5}px" title="페이드 인 ${secsText(fi)} — 좌우로 끌기"></div>
+    <div class="fdot r${fo ? " on" : ""}" style="left:${Math.max(0, Math.min(w - 13, xo - 6))}px;top:${yo - 5}px" title="페이드 아웃 ${secsText(fo)} — 좌우로 끌기"></div>` +
     inside.map(([t, db, i]) => `<div class="vpt" data-i="${i}" style="left:${t2x(t) - 5}px;top:${Y(t) - 5}px" title="음량 점 ${dbText(db)} — 끌어서 옮기기 · 오른쪽 클릭으로 지우기"></div>`).join("");
 }
+// ── 대사·효과음이 날 때 배경음악 낮추기 (중간본 61). 어디가 낮아지는지는 파이썬(nfcore/duck.py)이 계산해 S.v.duck으로 준다
+const duckOfClip = id => { if (S.v.duck !== duckOfClip.of) { duckOfClip.of = S.v.duck; duckOfClip.by = {}; for (const m of S.v.duck || []) (duckOfClip.by[m.clip] = duckOfClip.by[m.clip] || []).push(m); } return duckOfClip.by[id] || []; };
+function duckH(c, t) {                 // 낮춘 높이 0~1 (duck.curve와 같은 식)
+  let h = 1;
+  for (const m of duckOfClip(c.id)) if (!m.skip && t > m.a - m.in && t < m.b + m.out) {
+    const w = Math.max(0, Math.min(1, (t - m.a + m.in) / m.in, (m.b + m.out - t) / m.out)), low = m.db <= -60 ? 0 : Math.pow(10, m.db / 40);
+    h = Math.min(h, 1 + (low - 1) * w);
+  }
+  return h;
+}
+function duckHtml(c, w) {
+  const ms = duckOfClip(c.id); if (!ms.length) return "";
+  const g = volGeo(), H = g.top + g.wh + 3; let out = "", line = "";
+  for (const m of ms) {
+    const x0 = Math.max(0, t2x(m.a - m.in - c.start)), x1 = Math.min(w, t2x(m.b + m.out - c.start)); if (x1 <= x0) continue;
+    const by = findClip(m.by)[1];
+    out += `<div class="dkz${m.skip ? " skip" : ""}" style="left:${x0}px;width:${Math.max(2, x1 - x0)}px"></div>`;
+    const mid = Math.max(x0, Math.min(x1, (Math.max(0, t2x(m.a - c.start)) + Math.min(w, t2x(m.b - c.start))) / 2));
+    if (x1 - x0 > 14) out += `<button class="dkb${m.skip ? " skip" : ""}" data-dk="${S.v.duck.indexOf(m)}" style="left:${mid}px" title="${m.skip ? "여기는 낮추지 않습니다" : `'${esc(by ? by.name : "")}' 소리가 나는 동안 ${m.db} dB 낮춥니다`} — 눌러서 바꾸기">${m.skip ? "그대로" : x1 - x0 > 64 ? `낮춤 ${Math.round(m.db)}` : "↓"}</button>`;
+    if (m.skip) continue;
+    const ts = [m.a - m.in, m.a, m.b, m.b + m.out, ...ptsOf(c).map(p => p[0] - c.src_in + c.start)].map(t => Math.max(c.start, Math.min(c.start + c.dur, t))).filter(t => t >= m.a - m.in && t <= m.b + m.out).sort((a, b) => a - b);
+    line += `<polyline class="dkl" points="${ts.map(t => `${t2x(t - c.start).toFixed(1)},${(g.top + (1 - pAt(c, c.src_in + t - c.start) * duckH(c, t)) * g.wh).toFixed(1)}`).join(" ")}"/>`;
+  }
+  return out + (line ? `<svg class="dks" width="${w}" height="${H}">${line}</svg>` : "");
+}
+$("scroller").addEventListener("click", e => { const b = e.target.closest(".dkb"); if (b) duckMenu(e, +b.dataset.dk); });
+function duckMenu(e, k) {
+  const m = (S.v.duck || [])[k]; if (!m) return;
+  showMenu(e.clientX, e.clientY, duckMarkItems(m));
+}
+function duckMarkItems(m) {
+  const by = findClip(m.by)[1], skip = on => doOp("duck_skip", { clip_id: m.by, s0: m.s0, s1: m.s1, skip: on }).then(r => { if (r && r.ok) status(on ? "이 자리는 배경음악을 그대로 둡니다" : "이 자리에서 다시 낮춥니다"); });
+  return [m.skip ? ["여기도 다시 낮추기", () => skip(false)] : ["여기는 낮추지 않기", () => skip(true)],
+    ["이 음악 클립은 낮추지 않기", () => doOp("set_noduck", { clip_id: m.clip, on: true })],
+    [`낮추기 설정 열기 (${by ? by.name : ""})`, () => openSound(by)],
+    ["배경음악 낮추기 빼기 (전부)", () => duckOff([m.by])]];
+}
+function duckItems(c, clientX) {       // 소리 클립 오른쪽 클릭
+  const t = tAt(clientX), m = duckOfClip(c.id).find(x => t >= x.a - x.in && t <= x.b + x.out), out = [], ids = selSoundIds();
+  if (m) out.push(...duckMarkItems(m), "-");
+  if (fxOf(c, "noduck")) out.push(["이 음악 클립도 다시 낮추기", () => doOp("set_noduck", { clip_id: c.id, on: false })], "-");
+  out.push(...(fxOf(c, "duck") ? [["배경음악 낮추기 설정 열기", () => openSound(c)], ["배경음악 낮추기 빼기", () => duckOff(ids)]] : [["이 소리가 날 때 배경음악 낮추기", () => duckOn(ids)]]), "-");
+  return out;
+}
+function duckOn(ids, cfg) {
+  return api.duck_on(ids, cfg || {}).then(r => {
+    if (!r.ok) { renderInspector(); return toast(r.error, { err: true }); }
+    apply(r);
+    if (cfg && !cfg.find) return;
+    if (!r.found) toast("이 소리에서 소리가 나는 곳을 찾지 못했습니다. 오른쪽 칸에서 '클립 내내'로 바꿀 수 있습니다");
+    else status(`소리가 나는 ${r.found}곳에서 배경음악을 낮춥니다. 초록 표시를 누르면 그 자리만 그대로 둘 수 있습니다`);
+  });
+}
+function duckOff(ids) { return doOp("set_duck", { clip_ids: ids, p: null }); }
+function duckPanel(tr, c) {
+  const f = fxOf(c, "duck");
+  if (!f) return `<h4>배경음악 낮추기</h4><div class="btnCol"><button data-dkon="${c.id}" title="이 소리가 나는 동안 다른 트랙의 배경음악을 저절로 낮추고, 끝나면 되돌립니다">이 소리가 날 때 배경음악 낮추기</button>${fxOf(c, "noduck") ? `<button data-ndoff="${c.id}">이 음악 클립도 다시 낮추기</button>` : ""}</div>${fxOf(c, "noduck") ? '<div class="note">이 음악 클립은 낮추지 않기로 해 두었습니다.</div>' : ""}`;
+  const p = f.p, row = (k, lab, lo, hi, st, v, txt) => `<span class="k">${lab}</span><span class="v"><input type="range" min="${lo}" max="${hi}" step="${st}" value="${v}" data-dkv="${k}" style="width:110px"> <span data-dkt="${k}">${txt}</span></span>`;
+  const auds = trackOrder().filter(t => t.kind === "audio" && t.id !== tr.id);
+  return `<h4>배경음악 낮추기</h4><div class="prop" data-dkc="${c.id}">
+    ${row("db", "낮추는 정도", -36, -3, 1, p.db, `${p.db} dB`)}
+    ${row("in", "내려가는 시간", .05, 3, .05, p.in / TPS(), `${(p.in / TPS()).toFixed(2)}초`)}
+    ${row("out", "돌아오는 시간", .05, 5, .05, p.out / TPS(), `${(p.out / TPS()).toFixed(2)}초`)}
+    <span class="k">낮출 때</span><span class="v"><label><input type="radio" name="dkall" data-dkall="0"${p.all ? "" : " checked"}> 소리가 나는 동안만</label><br><label><input type="radio" name="dkall" data-dkall="1"${p.all ? " checked" : ""}> 클립 내내</label></span>
+    <span class="k">낮출 트랙</span><span class="v">${auds.map(t => `<label><input type="checkbox" data-dkto="${t.id}"${(p.to || []).includes(t.id) ? " checked" : ""}> ${esc(t.name)}${t.clips[0] ? ` <span class="dim">${esc(t.clips[0].name.slice(0, 16))}</span>` : ""}</label>`).join("<br>") || "다른 소리 트랙이 없습니다"}</span></div>
+    <div class="btnCol"><button data-dkfind="${c.id}" title="소리가 나는 곳을 파형에서 다시 찾습니다 (배경음악 없애기를 한 뒤에 쓰면 더 정확합니다)">소리 나는 곳 다시 찾기</button><button data-dkoff="${c.id}">배경음악 낮추기 빼기</button></div>
+    <div class="note">음악 클립의 초록 표시를 누르면 그 자리만 그대로 둘 수 있습니다. 음악에 점을 찍어 직접 맞춘 구간은 건드리지 않습니다.</div>`;
+}
+document.addEventListener("click", e => {
+  const nd = e.target.closest("[data-ndoff]"); if (nd) return doOp("set_noduck", { clip_id: nd.dataset.ndoff, on: false });
+  const a = e.target.closest("[data-dkon],[data-dkoff],[data-dkfind]"); if (!a) return;
+  const id = a.dataset.dkon || a.dataset.dkoff || a.dataset.dkfind, ids = selSoundIds().includes(id) ? selSoundIds() : [id];
+  if (a.dataset.dkon) duckOn(ids); else if (a.dataset.dkoff) duckOff(ids); else duckOn(ids, { find: true });
+});
+document.addEventListener("input", e => {
+  const k = e.target.dataset && e.target.dataset.dkv; if (!k) return;
+  document.querySelector(`[data-dkt="${k}"]`).textContent = k === "db" ? `${e.target.value} dB` : `${(+e.target.value).toFixed(2)}초`;
+});
+document.addEventListener("change", e => {
+  const d = e.target.dataset || {}, box = e.target.closest && e.target.closest("[data-dkc]"); if (!box) return;
+  const id = box.dataset.dkc;
+  if (d.dkv) duckOn([id], { [d.dkv]: d.dkv === "db" ? +e.target.value : Math.round(e.target.value * 100) * TPS() / 100 });
+  else if (d.dkall) duckOn([id], { all: d.dkall === "1" });
+  else if (d.dkto) duckOn([id], { to: [...box.querySelectorAll("[data-dkto]:checked")].map(x => x.dataset.dkto) });
+});
 function redrawVol(ids) {              // 끄는 동안 그 클립의 선과 파형만 다시 그린다
   for (const id of ids) {
     const ce = document.querySelector(`.lane > .clip[data-cid="${id}"]`), c = findClip(id)[1]; if (!ce || !c) continue;
-    ce.querySelectorAll(".env, .fdot, .vpt").forEach(x => x.remove());
-    ce.insertAdjacentHTML("beforeend", volHtml(c, Math.max(2, t2x(c.dur))));
+    ce.querySelectorAll(".env, .fdot, .vpt, .dkz, .dkb, .dks").forEach(x => x.remove());
+    ce.insertAdjacentHTML("beforeend", duckHtml(c, Math.max(2, t2x(c.dur))) + volHtml(c, Math.max(2, t2x(c.dur))));
     const cv = ce.querySelector("canvas.wave"); if (cv) drawWave(cv);
   }
 }
@@ -2826,7 +3023,23 @@ function volGrab(kind, c, ce, e, i) {
   let seg = null;                      // 점 사이의 선을 끌면 양쪽 점만 함께 (그 부분만), 점 바깥은 끝 점, Shift는 전체
   if (kind === "vol" && ps.length) { const k = ps.findIndex(p => p[0] >= t); seg = k < 0 ? [ps.length - 1] : k === 0 ? [0] : [k - 1, k]; }
   const many = kind === "vol" ? [...partners(S.sel)].filter(id => id !== c.id).map(findClip).filter(([tr, x]) => tr && tr.kind === "audio" && !tr.lock && x.media).map(([, x]) => x) : [];
-  return { ps, p0, off: p0 - (1 - y), seg, many, db0: gainOf(c), ids: [c.id, ...many.map(x => x.id)] };
+  return { ps, p0, off: p0 - (1 - y), seg, keep: kind === "vol" && seg && seg.length === 2 ? guards(ps, seg) : null, many, db0: gainOf(c), ids: [c.id, ...many.map(x => x.id)] };
+}
+// 점 두 개 사이만 바꾸기: 바깥이 평평하면 0.1초 밖에 원래 크기를 지키는 점을 하나씩 넣는다 (중간본 61)
+const GUARD = () => TPS() / 10;
+function guards(ps, [i, j]) {
+  const [a, x] = ps[i], [b, y] = ps[j], R = GUARD(), pv = ps[i - 1], nx = ps[j + 1], out = [];
+  if (a > 0 && (!pv || (Math.abs(pv[1] - x) < .1 && a - pv[0] > R))) out.push([Math.max(0, a - R), x]);
+  if (!nx || (Math.abs(nx[1] - y) < .1 && nx[0] - b > R)) out.push([b + R, y]);
+  return out;
+}
+function zoneAt(c, t) {                // 그 자리의 '바탕과 다르게 맞춰 둔 구간' 점 번호들 (지키는 점까지)
+  const ps = ptsOf(c); if (ps.length < 3) return null;
+  const base = ps[0][1], off = k => ps[k] && Math.abs(ps[k][1] - base) > .1;
+  let k = ps.findIndex((p, i) => (off(i) || off(i + 1)) && ps[i + 1] && p[0] <= t && t <= ps[i + 1][0]); if (k < 0) return null;
+  if (!off(k)) k++;
+  let a = k, b = k; while (off(a - 1)) a--; while (off(b + 1)) b++;
+  return a > 0 && b < ps.length - 1 ? [a - 1, b + 1] : null;
 }
 const lift = (v, d) => v <= -60 ? v : Math.max(-60, Math.min(12, Math.round((v + d) * 100) / 100));    // ops.shift_audio와 같은 규칙
 function dragVol(e, d) {
@@ -2844,12 +3057,14 @@ function dragVol(e, d) {
     const db = pToDb(Math.min(1, Math.max(0, 1 - (e.clientY - r.top - g.top) / g.wh + d.off)));
     const from = d.p0 <= 0 ? -60 : 20 * Math.log10(d.p0 * d.p0 * GMAX), delta = db <= -60 ? -72 : db - from;
     if (d.type === "vpt") {
+      const flat = Math.abs(e.clientX - d.x0) >= 4 && Math.abs(e.clientY - d.y0) < 6;       // 옆으로만 끌면 높이는 그대로
       const ps = d.ps.map(p => [...p]), lo = d.i ? ps[d.i - 1][0] + 1 : 0, hi = d.i < ps.length - 1 ? ps[d.i + 1][0] - 1 : Infinity;
-      ps[d.i] = [Math.max(lo, Math.min(hi, Math.abs(e.clientX - d.x0) < 4 ? ps[d.i][0] : srcAt(c, e.clientX))), db];
+      ps[d.i] = [Math.max(lo, Math.min(hi, Math.abs(e.clientX - d.x0) < 4 ? ps[d.i][0] : srcAt(c, e.clientX))), flat ? ps[d.i][1] : db];
       L[c.id] = { pts: ps };
       d.steps = [["set_audio", { clip_id: c.id, pts: ps }]];
     } else if (d.ps.length && !d.many.length) {
       const ps = d.ps.map(([t, v], k) => [t, e.shiftKey || d.seg.includes(k) ? (v <= -60 && delta > 0 ? db : lift(v, delta)) : v]);
+      if (d.keep && !e.shiftKey && Math.abs(delta) > .1) ps.push(...d.keep), ps.sort((a, b) => a[0] - b[0]);
       L[c.id] = { pts: ps };
       d.steps = [["set_audio", { clip_id: c.id, pts: ps }]];
     } else {
@@ -2875,10 +3090,11 @@ function volTip(e, text) {
 }
 function addVolPoint(c, clientX) {
   const t = srcAt(c, clientX), ps = ptsOf(c), db = Math.round(dbAt(c, t) * 10) / 10;
-  doOp("set_audio", { clip_id: c.id, pts: [...ps, [t, db]] }).then(r => { if (r.ok) status("음량 점을 넣었습니다 · 점을 끌면 그 부분만, 점 사이의 선을 끌면 그 사이만 바뀝니다"); });
+  doOp("set_audio", { clip_id: c.id, pts: [...ps, [t, db]] }).then(r => { if (r.ok) status(ps.length ? "두 점 사이의 노란 선을 위아래로 끌면 그 사이만 작아지거나 커집니다 (바깥은 그대로)" : "점을 넣었습니다. 바꿀 부분의 다른 쪽 끝에도 노란 선을 두 번 눌러 점을 하나 더 넣으세요"); });
 }
-function volItems(c, i) {              // 오른쪽 클릭 메뉴
-  const ps = ptsOf(c), out = [];
+function volItems(c, i, clientX) {     // 오른쪽 클릭 메뉴
+  const ps = ptsOf(c), out = [], z = clientX === undefined ? null : zoneAt(c, srcAt(c, clientX));
+  if (z) out.push(["이 구간 원래 크기로", () => doOp("set_audio", { clip_id: c.id, pts: ps.filter((_, k) => k < z[0] || k > z[1]) })]);
   if (i !== undefined && ps[i]) out.push(["이 음량 점 지우기", () => doOp("set_audio", { clip_id: c.id, pts: ps.filter((_, k) => k !== i) })]);
   if (ps.length) out.push(["음량 점 모두 지우기", () => doOp("set_audio", { clip_id: c.id, pts: [] })]);
   const ids = [...partners(S.sel)].filter(id => { const [tr, x] = findClip(id); return tr && tr.kind === "audio" && !tr.lock && x.media && (gainOf(x) || ptsOf(x).length); });
@@ -2968,7 +3184,7 @@ function setMode(m) {
 }
 document.addEventListener("click", e => { const b = e.target.closest("#nav [data-mode]"); if (b && !b.disabled) setMode(b.dataset.mode); });
 function soundValuesHelp() {
-  return `<div class="keys"><span>노란 선 위아래</span><span>음량 (무음 ~ +12 dB)</span><span>노란 선 두 번 누르기</span><span>점 넣기 — 일부분만 크거나 작게</span><span>점 있는 선 Shift+끌기</span><span>전체를 함께</span><span>선 양 끝 점</span><span>페이드 인 · 아웃</span>
+  return `<div class="keys"><span>노란 선 위아래</span><span>음량 (무음 ~ +12 dB)</span><span>노란 선 두 번 누르기</span><span>점 넣기 — 점 두 개 사이의 선을 끌면 그 사이만</span><span>점 있는 선 Shift+끌기</span><span>전체를 함께</span><span>선 양 끝 점</span><span>페이드 인 · 아웃</span>
     <span>맞닿은 곳 오른쪽 클릭</span><span>소리 겹쳐 잇기</span><span>소리 클립 고르고 눈금자 Shift+끌기</span><span>그 트랙만의 구간</span></div>`;
 }
 function soundValues(tr, c) {
@@ -2979,7 +3195,7 @@ function soundValues(tr, c) {
   return `<h4>음량 · 페이드</h4><div class="prop"><span class="k">음량</span><span class="v">${volText(c)}</span>
     <span class="k">페이드 인</span><span class="v">${fi ? secsText(fi) : "없음"}</span><span class="k">페이드 아웃</span><span class="v">${fo ? secsText(fo) : "없음"}</span>
     <span class="k">앞 겹쳐 잇기</span><span class="v">${pv}</span><span class="k">뒤 겹쳐 잇기</span><span class="v">${nx}</span></div>
-    <div class="note">클립 안 노란 선을 위아래로 끌면 음량, 두 번 누르면 점이 생겨 일부분만 바꿀 수 있습니다. 여러 클립을 골라 끌면 함께 바뀝니다. 0 dB로 되돌리기는 오른쪽 클릭 메뉴에 있습니다. 선 양 끝 점을 좌우로 끌면 페이드입니다. 두 소리 클립이 맞닿은 곳을 오른쪽 클릭하거나, 왼쪽 '전환'의 '소리 겹쳐 잇기'를 끌어다 놓으면 겹쳐 잇습니다.</div>`;
+    <div class="note">클립 안 노란 선을 위아래로 끌면 음량, 바꿀 부분의 양 끝을 두 번씩 눌러 점 두 개를 넣고 그 사이의 선을 끌면 그 사이만 바뀝니다 (바깥은 그대로). 여러 클립을 골라 끌면 함께 바뀝니다. 0 dB로 되돌리기는 오른쪽 클릭 메뉴에 있습니다. 선 양 끝 점을 좌우로 끌면 페이드입니다. 두 소리 클립이 맞닿은 곳을 오른쪽 클릭하거나, 왼쪽 '전환'의 '소리 겹쳐 잇기'를 끌어다 놓으면 겹쳐 잇습니다.</div>`;
 }
 // ── 내보내기 ─────────────────────────────────────────
 function radios(name, opts, val) {

@@ -253,6 +253,76 @@ class OpsTest(unittest.TestCase):
         tl = ops.drag_clips(tl0, [a.id], 400 * F, pt=470 * F)               # 맨 뒤로
         self.assertEqual(self.starts(tl), [("m2", 0), ("m3", 120), ("m4", 240), ("m1", 360)])
 
+    def test_drag_to_new_track_and_line(self):
+        """맨 위 빈 곳에 놓으면 새 트랙. 영상만 올라가고 소리는 제 트랙에 남는다. 끼워 넣을 자리의 선은 지금 화면의 경계 (중간본 61)."""
+        tl0 = editor(3).timeline
+        a, b, c = vclips(tl0)
+        kw = dict(clip_ids=[b.id], dt=0, to_track={b.id: "+"})
+        pv, tl = ops.drag_preview(tl0, **kw), ops.drag_clips(tl0, **kw)
+        ops.check(tl)
+        self.assertEqual((pv["how"], pv["room"], len(pv["fresh"]), len(tl.tracks)), ("free", 1, 1, len(tl0.tracks) + 1))
+        tr, x = tl.find(b.id)
+        self.assertEqual((tr.id, x.start), (tl.tracks[-1].id, b.start))
+        self.assertEqual(self.starts(tl), [("m1", 0), ("m3", 240)])                # 원래 자리는 비워 둔다
+        self.assertEqual(self.starts(tl, "a1"), self.starts(tl0, "a1"))
+        pv = ops.drag_preview(tl0, clip_ids=[c.id], dt=-200 * F, pt=10 * F)
+        self.assertEqual((pv["line"]["edge"], pv["line"]["after"], pv["line"]["before"]), (0, "", a.id))
+        pv = ops.drag_preview(tl0, clip_ids=[a.id], dt=200 * F, pt=200 * F)
+        self.assertEqual((pv["line"]["edge"], pv["line"]["after"], pv["line"]["before"]), (b.end, b.id, c.id))
+        self.assertIsNone(ops.drag_preview(tl0, clip_ids=[c.id], dt=400 * F)["line"])
+
+    def test_duck_plan(self):
+        """배경음악 낮추기: 소리가 나는 곳만, 나눠도 따라가고, 낮추지 않기로 한 곳·직접 맞춘 구간·끈 클립은 그대로 (중간본 61)."""
+        from nfcore import duck, resolve
+        ed = editor(2)
+        ed.do("add_track", kind="audio", track_id="bgm")
+        ed.history.commit(replace(ed.project, timeline=ops.place(ed.timeline, "bgm", Clip("mu", 0, 120 * F, media="m1", src_in=0))), "음악")
+        v = ed.timeline.track("a1").clips[0]
+        self.assertEqual(duck.targets(ed.timeline, v, "a1"), ["bgm"])
+        p = {"db": -12, "in": 5 * F, "out": 10 * F, "to": ["bgm"], "on": [[v.src_in + 20 * F, v.src_in + 40 * F], [v.src_in + 80 * F, v.src_in + 90 * F]]}
+        ed.do("set_duck", clip_ids=[v.id], p={v.id: p})
+        rows = lambda: [[round(x / F) for x in r[:4]] for r in duck.plan(ed.timeline)[0].get("mu", [])]
+        self.assertEqual(rows(), [[20, 40, 5, 10], [80, 90, 5, 10]])
+        fx = [dict(g.fx) for g in resolve.audio_layout(ed.timeline) if g.track == "bgm"]
+        self.assertTrue(all("duck" in f for f in fx))
+        self.assertFalse(any(k in ("duck", "noduck") for g in resolve.audio_layout(ed.timeline) if g.track == "a1" for k, _ in g.fx))
+        ed.do("set_duck", clip_ids=[v.id], p={v.id: {"out": 30 * F}})                                       # 금세 다시 내려갈 사이는 계속 낮춰 둔다
+        self.assertEqual(rows(), [[20, 90, 5, 30]])
+        ed.undo()
+        ed.do("split", t=30 * F)
+        self.assertEqual(sorted(rows())[0][:2], [20, 30])
+        ed.undo()
+        ed.do("duck_skip", clip_id=v.id, s0=p["on"][0][0], s1=p["on"][0][1])
+        self.assertEqual(rows(), [[80, 90, 5, 10]])
+        self.assertEqual([m["skip"] for m in duck.plan(ed.timeline)[1]], [True, False])
+        ed.do("duck_skip", clip_id=v.id, s0=p["on"][0][0], s1=p["on"][0][1], skip=False)
+        self.assertEqual(len(rows()), 2)
+        ed.do("set_audio", clip_id="mu", pts=[[20 * F, 0], [22 * F, 3], [60 * F, 3], [62 * F, 0]])          # 직접 맞춘 구간
+        self.assertEqual(rows(), [[80, 90, 5, 10]])
+        ed.undo()
+        ed.do("set_noduck", clip_id="mu")
+        self.assertEqual(rows(), [])
+        ed.undo()
+        ed.do("silence", t0=20 * F, t1=30 * F, track_ids=["a1"])                                            # 무음으로 한 말에는 낮추지 않는다
+        self.assertEqual(rows()[0][:2], [30, 40])
+        ed.undo()
+        ed.do("drag_clips", clip_ids=["mu"], dt=0, to_track={"mu": "+"})
+        self.assertEqual(len(rows()), 2)
+        ed.do("set_duck", clip_ids=[v.id], p=None)
+        self.assertEqual(rows(), [])
+
+    def test_duck_finds_sound(self):
+        from nfcedit import duckfind
+        w = bytearray([6] * 3000)
+        for a, b in ((300, 420), (440, 500), (1500, 1503), (2000, 2200)):
+            w[a:b] = bytes([180] * (b - a))
+        got = [[round(x / TPS, 2) for x in r] for r in duckfind.spans(bytes(w))]
+        self.assertEqual(len(got), 2)                                           # 가까운 두 마디는 하나로, 툭 튄 소리는 버림
+        for g, q in zip(got, ((3.0, 5.0), (20.0, 22.0))):
+            self.assertTrue(all(abs(x - y) < .15 for x, y in zip(g, q)), got)
+        self.assertEqual(duckfind.spans(bytes(500)), [])
+        self.assertEqual(len(duckfind.spans(bytes([150] * 500))), 1)            # 처음부터 끝까지 고른 소리
+
     def test_drag_split_piece(self):
         tl0 = ops.split(editor(2).timeline, 60 * F)
         self.assertEqual([x.start // F for x in vclips(tl0)], [0, 60, 120])
@@ -1208,7 +1278,7 @@ class FuzzTest(unittest.TestCase):
                                   linked=rng.random() < .7, shift=kind == "shift", pt=rng.choice([None, t]))
                         if rng.random() < .2 and len(kw["clip_ids"]) == 1:
                             kind0 = next(tr.kind for tr, c in tl.clips() if c.id == kw["clip_ids"][0])
-                            kw["to_track"] = {kw["clip_ids"][0]: rng.choice([tr.id for tr in tl.tracks if tr.kind == kind0])}
+                            kw["to_track"] = {kw["clip_ids"][0]: rng.choice([tr.id for tr in tl.tracks if tr.kind == kind0] + ["+"])}
                         want = ops.drag_preview(tl, **kw)["moves"]             # 미리 보인 자리 = 놓인 자리
                         ed.do("drag_clips", **kw)
                         self.assertEqual({c.id: c.start for _, c in ed.timeline.clips()},

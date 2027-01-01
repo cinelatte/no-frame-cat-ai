@@ -18,7 +18,7 @@ import string
 import subprocess
 import sys
 
-from nfcore import punch
+from nfcore import duck, punch
 from nfcore.resolve import cache_key
 from nfcore.time import TPS
 
@@ -490,8 +490,21 @@ MIX_VER = 2          # 2: 자리 맞추기를 표본 단위로 직접 (ffmpeg �
 MIX_SR = 48000
 
 
+def _near(fx, t0, length):
+    """낮추는 곳은 이 조각에 걸치는 것만 (긴 배경음악의 한 곳이 바뀌어도 나머지 조각은 다시 섞지 않게)."""
+    out = []
+    for k, v in fx:
+        if k == "duck":
+            v = [r for r in json.loads(v) if r[0] - r[2] < t0 + length and t0 < r[1] + r[3]]
+            if not v:
+                continue
+            v = json.dumps(v)
+        out.append((k, v))
+    return tuple(out)
+
+
 def chunk_key(segs, t0, length, sigs):
-    return cache_key("mix", MIX_VER, t0, length, [(sigs.get(s.media, s.media), s.start, s.dur, s.src_in, s.fx, s.fin, s.fout,
+    return cache_key("mix", MIX_VER, t0, length, [(sigs.get(s.media, s.media), s.start, s.dur, s.src_in, _near(s.fx, t0, length), s.fin, s.fout,
                                                    s.src_len) for s in segs])
 
 
@@ -611,6 +624,9 @@ def mix_chunk(root, segs, t0, length, media_by_id, key, srcfn=None):
             if pts:
                 x = x * gain_curve(pts, src + np.arange(len(x)) * (TPS / MIX_SR * k))[:, None]
                 gain_db = max(d for _, d in pts)
+            low = next((json.loads(vv) for kk, vv in s.fx if kk == "duck"), None)
+            if low:                                              # 대사·효과음이 날 때 낮추기
+                x = x * duck.curve(low, a + np.arange(len(x)) * (TPS / MIX_SR)).astype(np.float32)[:, None]
             if gain_db > 0:                                      # 키운 소리가 찢어지지 않게 0.9 위는 부드럽게 눌러 준다
                 ax = np.abs(x)
                 over = ax > 0.9

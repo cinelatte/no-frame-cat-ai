@@ -683,7 +683,7 @@ input[type=checkbox] { accent-color: var(--accent); }
 .clip .env .ln { stroke: #ffd666; stroke-width: 2; }
 .clip .env .vol { stroke: transparent; stroke-width: 13; pointer-events: stroke; cursor: ns-resize; }
 .clip .env:hover .ln { stroke: #ffe9a8; stroke-width: 3; }
-.clip .fdot { position: absolute; width: 9px; height: 9px; border-radius: 50%; z-index: 4; cursor: ew-resize; background: rgba(60,50,20,.9); border: 1.5px solid #ffd666; box-sizing: border-box; }
+.clip .fdot { position: absolute; width: 11px; height: 11px; border-radius: 50%; z-index: 4; cursor: ew-resize; background: rgba(60,50,20,.9); border: 1.5px solid #ffd666; box-sizing: border-box; }
 .clip .fdot.on, .clip .fdot:hover { background: #ffd666; }
 .clip .vpt { position: absolute; width: 11px; height: 11px; border-radius: 50%; z-index: 5; cursor: move; background: #fff; border: 2px solid #d99a12; box-sizing: border-box; }
 .clip .vpt:hover { transform: scale(1.25); }
@@ -693,8 +693,11 @@ input[type=checkbox] { accent-color: var(--accent); }
 #dragTip em { display: block; font-style: normal; color: #ffb35c; }
 .landbox { position: absolute; top: 2px; bottom: 2px; box-sizing: border-box; border: 2px solid #ffd666; background: rgba(255,214,102,.18); border-radius: 4px; pointer-events: none; z-index: 2; }
 .landbox.over { border-color: #ff8f5c; background: rgba(255,143,92,.2); }
-body.moving .clip:not(.ghost) { transition: transform .12s ease-out; }
-body.moving .clip.ghost { opacity: .6; z-index: 6; }
+.landline { position: absolute; top: -3px; bottom: -3px; width: 4px; margin-left: -2px; border-radius: 2px; background: #ffd666; box-shadow: 0 0 0 1px rgba(0,0,0,.55), 0 0 10px rgba(255,214,102,.8); pointer-events: none; z-index: 7; }
+#newLane { position: absolute; left: 0; right: 0; z-index: 6; box-sizing: border-box; border: 1px dashed #ffd666; background: rgba(40,42,48,.94); pointer-events: none; }
+#newLane > span { position: absolute; bottom: 3px; font-size: 11.5px; color: #ffd666; z-index: 3; }
+#dragFloat { position: absolute; left: 0; top: 0; z-index: 20; pointer-events: none; opacity: .78; } #dragFloat .clip { box-shadow: 0 8px 22px rgba(0,0,0,.55); }
+body.moving .lane > .clip.ghost { opacity: .28; }
 body.moving .nfcb, body.moving .trband { opacity: 0; }
 body.moving, body.moving * { cursor: grabbing !important; }
 .thead { position: relative; flex-wrap: wrap; align-content: center; row-gap: 0; }
@@ -706,6 +709,23 @@ body.moving, body.moving * { cursor: grabbing !important; }
 .trband.xf { background: rgba(93,202,165,.22); border-color: rgba(93,202,165,.75); }
 .trband.xf .cut { background: rgba(93,202,165,.9); }
 .tritem.snd .tv.sndx { position: relative; background: #1f2a26; }
+#trList .trh { grid-column: 1 / -1; margin: 4px 2px 0; font-size: 12px; font-weight: 600; color: #ffd166; } #trList .trh.snd { margin-top: 12px; color: #5dcaa5; }
+.tritem.snd .sndx svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: #5dcaa5; }
+.tritem.snd .sndx.fi svg { clip-path: polygon(0 50%, 60% 0, 100% 0, 100% 100%, 60% 100%); } .tritem.snd .sndx.fo svg { clip-path: polygon(0 0, 40% 0, 100% 50%, 40% 100%, 0 100%); }
+.tritem.snd .sndx.fi::after, .tritem.snd .sndx.fo::after { content: ""; position: absolute; inset: 0; background: linear-gradient(to top left, transparent calc(50% - 1px), #ffd666 calc(50% - 1px), #ffd666 calc(50% + 1px), transparent calc(50% + 1px)) no-repeat; }
+.tritem.snd .sndx.fi::after { inset: 12% 40% 50% 0; } .tritem.snd .sndx.fo::after { inset: 12% 0 50% 40%; transform: scaleX(-1); }
+.tritem.snd .sndx.xa svg:first-child { clip-path: polygon(0 0, 35% 0, 68% 50%, 35% 100%, 0 100%); } .tritem.snd .sndx.xa svg:last-child { clip-path: polygon(32% 50%, 65% 0, 100% 0, 100% 100%, 65% 100%); fill: #ffd666; opacity: .8; }
+#trList .tv { aspect-ratio: 2.4; }
+.lane.trno { opacity: .3; }
+.fghost { position: absolute; top: 15px; bottom: 3px; pointer-events: none; z-index: 6; background: rgba(255,214,102,.42); border: 1px dashed #ffd666; }
+.fghost.fin { left: 0; clip-path: polygon(0 100%, 100% 0, 100% 100%); } .fghost.fout { right: 0; clip-path: polygon(0 0, 100% 100%, 0 100%); }
+.dkz { position: absolute; top: 15px; bottom: 0; pointer-events: none; z-index: 2; background: rgba(93,202,165,.2); border: 0 solid rgba(93,202,165,.75); border-width: 0 1px; }
+.dkz.skip { background: none; border: 1px dashed rgba(200,205,212,.55); }
+.dks { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 3; overflow: hidden; } .dkl { fill: none; stroke: #6fe3bb; stroke-width: 2; stroke-dasharray: 5 3; }
+.dkb { position: absolute; bottom: 2px; transform: translateX(-50%); z-index: 6; padding: 0 6px; height: 16px; line-height: 15px; font-size: 11px; font-weight: 600; border: 0; border-radius: 8px; background: #1d5f49; color: #e9fff7; cursor: pointer; white-space: nowrap; }
+.dkb:hover { background: #2b8567; } .dkb.skip { background: #4c5058; color: #e6e8ec; }
+.clip.dked .cd { left: auto; right: 6px; bottom: auto; top: 2px; }
+.dkm { position: absolute; right: 22px; top: 1px; z-index: 4; font-size: 10.5px; line-height: 13px; padding: 0 5px; border-radius: 6px; background: #1d5f49; color: #e9fff7; pointer-events: none; }
 .tritem.snd .tv.sndx i { position: absolute; top: 30%; bottom: 30%; width: 62%; border-radius: 3px; }
 .tritem.snd .tv.sndx .wa { left: 4%; background: linear-gradient(90deg, rgba(93,202,165,.8), rgba(93,202,165,.1)); }
 .tritem.snd .tv.sndx .wb { right: 4%; background: linear-gradient(90deg, rgba(93,202,165,.1), rgba(93,202,165,.8)); }
