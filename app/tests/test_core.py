@@ -271,6 +271,40 @@ class OpsTest(unittest.TestCase):
         self.assertEqual((pv["line"]["edge"], pv["line"]["after"], pv["line"]["before"]), (b.end, b.id, c.id))
         self.assertIsNone(ops.drag_preview(tl0, clip_ids=[c.id], dt=400 * F)["line"])
 
+    def test_sounds_stack_on_movies(self):
+        """소리 파일은 놓은 시간 그대로 층층이, 무비는 밀리지 않는다. 무비를 더 끼워도 배경음악은 갈라지지 않는다 (중간본 61-1)."""
+        tl0 = editor(3).timeline
+        sm = lambda n, d: Media(id=n, path=n + ".wav", kind="audio", dur=d * F, audio=True)
+        movie = lambda t: [(x.id, c.media, c.start) for x in t.tracks[:2] for c in x.clips]
+        where = lambda t, m: next((x.id, c.start // F, c.dur // F) for x, c in t.clips() if c.media == m)
+        tl = ops.place_sound(tl0, sm("bgm", 300), 0, "v1")                            # 무비 위에 놓기 → 그 위 새 트랙
+        self.assertEqual((movie(tl), len(tl.tracks)), (movie(tl0), 3))
+        tl = ops.place_sound(tl, sm("s1", 30), 130 * F, "a1")                         # 무비 소리가 있는 자리 → 위층, 음악이 있으니 또 새 트랙
+        self.assertEqual((where(tl, "s1")[1:], len(tl.tracks)), ((130, 30), 4))
+        tl = ops.place_sound(tl, sm("s2", 30), 200 * F, "v1")                         # 비어 있는 층을 쓴다
+        self.assertEqual((where(tl, "s2")[0], len(tl.tracks)), (where(tl, "s1")[0], 4))
+        tl = ops.place_sound(tl, sm("s3", 30), 140 * F, where(tl, "s1")[0])
+        tl = ops.place_sound(tl, sm("s4", 30), 200 * F, "+")
+        self.assertEqual((movie(tl), len(tl.tracks), where(tl, "s3")[1]), (movie(tl0), 6, 140))
+        t2 = ops.place_sound(tl, sm("s5", 30), 320 * F, where(tl, "bgm")[0])          # 놓은 소리 트랙이 비었으면 거기
+        self.assertEqual(where(t2, "s5")[0], where(tl, "bgm")[0])
+        many = tl
+        for k in range(20):
+            many = ops.place_sound(many, sm(f"n{k}", 30), 10 * F, "v1")
+        self.assertEqual(movie(many), movie(tl0))
+        ins = [("v1", Clip("nv", 0, 48 * F, media="m1", src_in=0, link="L")), ("a1", Clip("na", 0, 48 * F, media="m1", src_in=0, link="L"))]
+        t3 = ops.insert_movie(tl, 120 * F, ins)                                       # 1번 뒤에 무비 끼우기
+        self.assertEqual((where(t3, "bgm")[1:], where(t3, "s1")[1], where(t3, "s2")[1]), ((0, 300), 178, 248))
+        self.assertEqual([c.start // F for c in vclips(t3)], [0, 120, 168, 288])
+        end = 360 * F
+        long = ops.place_sound(tl, sm("tail", 30), 400 * F, "v1")
+        t4 = ops.insert_movie(long, end, ins)                                         # 맨 뒤에 붙이면 아무것도 밀리지 않는다
+        self.assertEqual((where(t4, "tail")[1], where(t4, "bgm")[1:]), (400, (0, 300)))
+        t5 = ops.place_sound(ops.place_sound(tl0, sm("x", 30)), sm("y", 30))          # 불러오기: 쌓는 트랙에 차례로
+        self.assertEqual((movie(t5), where(t5, "x")[1], where(t5, "y")[1], len(t5.tracks)), (movie(tl0), 0, 30, 3))
+        for t in (tl, t2, many, t3, t4, t5):
+            self.assertEqual(ops.pin_base(t), t)
+
     def test_duck_plan(self):
         """배경음악 낮추기: 소리가 나는 곳만, 나눠도 따라가고, 낮추지 않기로 한 곳·직접 맞춘 구간·끈 클립은 그대로 (중간본 61)."""
         from nfcore import duck, resolve

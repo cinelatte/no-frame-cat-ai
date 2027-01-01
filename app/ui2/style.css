@@ -692,6 +692,7 @@ input[type=checkbox] { accent-color: var(--accent); }
 #dragTip { color: #fff; } #dragTip span { color: #b8bac0; font-weight: 400; margin-left: 4px; } #dragTip.bad b { color: #ff8f8f; }
 #dragTip em { display: block; font-style: normal; color: #ffb35c; }
 .landbox { position: absolute; top: 2px; bottom: 2px; box-sizing: border-box; border: 2px solid #ffd666; background: rgba(255,214,102,.18); border-radius: 4px; pointer-events: none; z-index: 2; }
+.landbox.snd { border-color: #5dcaa5; background: rgba(93,202,165,.35); overflow: hidden; } .landbox.snd b { position: absolute; left: 7px; top: 2px; font-size: 11.5px; font-weight: 600; color: #e9fff7; white-space: nowrap; }
 .landbox.over { border-color: #ff8f5c; background: rgba(255,143,92,.2); }
 .landline { position: absolute; top: -3px; bottom: -3px; width: 4px; margin-left: -2px; border-radius: 2px; background: #ffd666; box-shadow: 0 0 0 1px rgba(0,0,0,.55), 0 0 10px rgba(255,214,102,.8); pointer-events: none; z-index: 7; }
 #newLane { position: absolute; left: 0; right: 0; z-index: 6; box-sizing: border-box; border: 1px dashed #ffd666; background: rgba(40,42,48,.94); pointer-events: none; }

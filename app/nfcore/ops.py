@@ -1527,6 +1527,63 @@ def place_image(tl, media, at, track_id=None, xf=None, clip_id=None):
     return place(tl, tid, clip)
 
 
+# ── 소리 쌓기 (중간본 61-1) ───────────────────────────────
+# 기본 소리 트랙은 무비에 든 소리의 자리다. 따로 넣는 소리(배경음악·효과음)는 그 위에 층층이 쌓고, 무비는 밀지 않는다.
+
+def _layers(tl):
+    """소리를 쌓는 트랙들 (아래에서 위로): 기본 소리 트랙과 영상의 짝이 든 트랙은 뺀다."""
+    pair, sync = base_pair(tl), _synced(tl)
+    return [t for t in tl.tracks if t.kind == "audio" and t.id not in pair and not t.lock and not any(c.id in sync for c in t.clips)]
+
+
+def sound_spot(tl, dur, at, track_id=None):
+    """소리를 at에 놓으면 들어갈 트랙 id. ""이면 새 트랙. 화면의 미리보기와 실제로 놓는 일이 함께 쓴다.
+    track_id: 놓은 트랙. 소리 트랙이고 그 시간이 비었으면 거기, 차 있으면 그 위의 빈 소리 트랙, 그다음 아래쪽.
+    영상·이미지 트랙이면 쌓는 트랙의 맨 아래부터. "+"면 새 트랙."""
+    if track_id == "+":
+        return ""
+    ids = [t.id for t in tl.tracks]
+    here = ids.index(track_id) if track_id in ids else -1
+    if here >= 0 and tl.tracks[here].kind == "audio" and not tl.tracks[here].lock and _free(tl.tracks[here], at, at + dur):
+        return track_id
+    rows = [t for t in _layers(tl) if not t.magnet]
+    if here >= 0 and tl.tracks[here].kind == "audio":
+        rows.sort(key=lambda t: ids.index(t.id) < here)              # 놓은 트랙의 위쪽 먼저
+    return next((t.id for t in rows if _free(t, at, at + dur)), "")
+
+
+def place_sound(tl, media, at=None, track_id=None, clip_id=None):
+    """소리 파일을 놓은 시간 그대로 얹는다. 다른 클립은 하나도 움직이지 않는다.
+    at이 없으면(불러오기) 쌓는 첫 트랙의 맨 뒤, 그런 트랙이 없으면 새 트랙의 맨 앞."""
+    src, dur = media_span(media)
+    f = tl.frame
+    if at is None:
+        row = next((t for t in _layers(tl) if not t.magnet), None)
+        tid, at = (row.id, row.clips[-1].end if row.clips else 0) if row else ("", 0)
+        at = -(-at // f) * f
+    else:
+        at = max(0, (int(at) + f // 2) // f * f)
+        tid = sound_spot(tl, dur, at, track_id)
+    if not tid:
+        tid = new_id("t")
+        tl = add_track(tl, "audio", track_id=tid)
+    return place(tl, tid, Clip(id=clip_id or new_id("c"), start=at, dur=dur, media=media.id, src_in=src))
+
+
+def insert_movie(tl, t, items):
+    """무비를 t에 끼운다. 위에 쌓은 소리 가운데 t에 걸친 것(배경음악)은 갈라지지 않고 그대로 있고, 그 뒤에 시작하는 것은 무비와 함께 밀린다.
+    뒤에 무비가 없으면(맨 뒤에 붙이기) 아무것도 밀지 않는다."""
+    keep = {c.id for tr in _layers(tl) for c in tr.clips if c.start < t < c.end}
+    cut = [c.id for tr, c in tl.clips() if c.start < t < c.end and not tr.lock and c.id not in keep]
+    if cut:
+        tl = split(tl, t, clip_ids=cut)
+    if any(c.end > t for i in {tid for tid, _ in items} | set(base_pair(tl)) for c in tl.track(i).clips):
+        tl = _shift_after(tl, t, max(c.dur for _, c in items))
+    for tid, c in items:
+        tl = place(tl, tid, replace(c, start=t))
+    return tl
+
+
 def set_xform(tl, clip_ids, xf):
     """이미지의 위치·크기 (캔버스 픽셀: x, y, w, h)."""
     xf = {k: round(float(xf[k])) for k in ("x", "y", "w", "h")}

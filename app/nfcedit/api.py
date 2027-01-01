@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import functools
+import itertools
 import json
 import os
 import re
@@ -50,6 +51,7 @@ def _natural(s):
 
 BG_RELOAD = 1.0          # 뒤 작업이 끝나 재생 목록을 다시 넣을 때 모으는 시간 (초)
 BG_RELOAD_MAX = 2.5      # 계속 끝나도 처음 요청에서 이만큼은 넘기지 않음
+_SEQ = itertools.count(1)   # 화면에 보내는 상태의 차례
 
 
 def safe(fn):
@@ -525,6 +527,7 @@ class Api:
 
     # ── 상태 ──────────────────────────────────────────────
     def _view(self):
+        seq = next(_SEQ)                    # 먼저 물어본 답이 늦게 와서 방금 한 편집을 화면에서 되돌려 놓지 않게 (화면이 더 옛것이면 버린다)
         ed, p = self._ed, self._ed.project
         tl = p.timeline
         names = {m.id: os.path.basename(m.path) for m in p.media}
@@ -536,7 +539,7 @@ class Api:
                 c["name"] = (c["data"] or {}).get("text") or names.get(c["media"], "")
             tracks.append(d)
         return {
-            "rev": ed.history.rev, "dirty": ed.history.dirty, "undo": ed.history.undo_label,
+            "seq": seq, "rev": ed.history.rev, "dirty": ed.history.dirty, "undo": ed.history.undo_label,
             "redo": ed.history.redo_label, "name": p.name, "path": ed.path or "",
             "fps": list(tl.fps), "frame": tl.frame, "tps": TPS, "size": list(tl.size), "end": tl.end,
             "tracks": tracks, "seams": [to_dict(s) for s in tl.seams], "markers": list(tl.markers),
@@ -750,7 +753,7 @@ class Api:
                 old_ids = {c.id for t in proj.timeline.tracks for c in t.clips}
                 if to_timeline:
                     for m in new:
-                        tl = ops.append_media(tl, m)
+                        tl = ops.place_sound(tl, m) if m.kind == "audio" else ops.append_media(tl, m)      # 소리는 무비 위에 (중간본 61-1)
                 self._ed.history.commit(replace(proj, media=proj.media + tuple(new), timeline=ops.pack(tl)),
                                        f"미디어 추가 {len(new)}개")
                 if to_timeline:                  # 컷 체크리스트는 불러오면서 생긴 이음새만 (원래 클립과 새 영상이 만나는 곳 포함)
@@ -876,6 +879,7 @@ class Api:
     def add_to_timeline(self, media_ids, at=None, track=None, split=False, xf=None):
         """미디어를 타임라인에. at이 없으면 끝에 붙인다.
         at이 있으면: split=False → 가까운 클립 경계에 끼워 넣기, split=True → 바로 그 자리에서 갈라 끼우기 (뒤는 밀림).
+        소리 파일(split=False)은 놓은 시간 그대로 무비 위의 소리 트랙에 쌓는다 (차 있으면 새 트랙, track "+"도 새 트랙).
         이미지(split=False)는 캠타시아처럼 놓은 시간에 영상 위로 겹쳐 놓는다 (track이 없으면 가운데 화면에 놓은 것).
         xf: 이미지 위치·크기 (가운데 화면에 놓을 때)."""
         by = self._ed.project.media_by_id()
@@ -887,7 +891,9 @@ class Api:
                 at = 0                                  # 맨 처음 넣는 것은 어디에 놓아도 맨 앞에 (중간본 61)
             for mid in media_ids:
                 m = by[mid]
-                if at is None:
+                if m.kind == "audio" and not (split and old):
+                    tl = ops.place_sound(tl, m, at, track)      # 소리 파일은 놓은 시간 그대로 무비 위에 쌓는다 (중간본 61-1)
+                elif at is None:
                     tl = ops.append_media(tl, m)
                 elif m.kind == "image" and not split:
                     tl = ops.place_image(tl, m, at, track_id=track, xf=xf)
@@ -903,15 +909,23 @@ class Api:
                     if m.audio:
                         items.append((tl.first("audio").id, Clip(new_id("c"), 0, dur, media=m.id, src_in=src, link=link)))
                     at = (at + tl.frame // 2) // tl.frame * tl.frame if split else self._edge_near(tl, at)
-                    tl = ops.insert(tl, at, items)
+                    tl = (ops.insert_movie if m.kind == "video" else ops.insert)(tl, at, items)
                     at += dur
             ops.check(tl, self._ed.media_dur())
-            label = "갈라 끼워 넣기" if split else "이미지 넣기" if all(by[i].kind == "image" for i in media_ids) else "타임라인에 넣기"
+            label = "소리 넣기" if not split and all(by[i].kind == "audio" for i in media_ids) else "갈라 끼워 넣기" if split else "이미지 넣기" if all(by[i].kind == "image" for i in media_ids) else "타임라인에 넣기"
             self._ed.history.commit(replace(self._ed.project, timeline=ops.pack(tl)), label)
             if at is None:
                 made = [c.id for _, c in tl.clips() if c.id not in old]
             self._seams.watch_import(self._ed.project, None, set(made))      # 목록에서 넣은 컷의 이음새도 컷 체크리스트에 (중간본 58-1)
         return self._changed()
+
+    @safe
+    def sound_spot(self, media_id, at, track=None):
+        """끄는 동안: 이 소리를 놓으면 들어갈 자리 {track(""이면 새 트랙), at, dur}. 아무것도 바꾸지 않는다."""
+        tl, m = self._ed.timeline, self._ed.project.media_by_id()[media_id]
+        f, dur = tl.frame, ops.media_span(m)[1]
+        at = 0 if tl.end == 0 else max(0, (int(at) + f // 2) // f * f)
+        return {"track": ops.sound_spot(tl, dur, at, track), "at": at, "dur": dur}
 
     @safe
     def remove_media(self, media_ids):

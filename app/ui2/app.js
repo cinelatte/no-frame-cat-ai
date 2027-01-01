@@ -61,7 +61,7 @@ function apply(r, opts = {}) {
   if (r.keys) S.keys = r.keys;
   if (r.recover) S.recover = r.recover;
   if (r.engine) S.engine = r.engine;
-  if (r.view) {
+  if (r.view && !(S.v && r.view.seq < S.v.seq)) {
     S.v = r.view;
     const ids = new Set(allClips().map(([, c]) => c.id));
     for (const id of [...S.sel]) if (!ids.has(id)) S.sel.delete(id);
@@ -137,7 +137,7 @@ function renderPool() {
     const img = m.kind === "image";
     const fps = img ? `이미지 ${m.size ? m.size.join("×") : ""}` : m.fps ? `${Math.round(m.fps[0] / m.fps[1] * 100) / 100}fps${m.conform_short ? ` (${m.conform_short})` : ""}` : "소리";
     const big = !img && m.size && m.size[1] >= 2000 ? "4K · " : "";
-    return `<div class="mitem${S.poolSel === m.id ? " on" : ""}" draggable="true" data-mid="${m.id}" title="${esc(m.path)}\n${big}${fps}${img ? " · 처음 5초로 들어가고, 끝을 끌어 길이를 바꿉니다" : ` · ${secsText(m.dur)}`}\n누르면 고르기 (N: 재생 위치에 갈라 끼우기) · 두 번 누르면 타임라인 끝에 붙이기\n끌어다 놓기: 가까운 경계에 · Ctrl을 누른 채 놓으면 그 자리에서 갈라 끼우기">
+    return `<div class="mitem${S.poolSel === m.id ? " on" : ""}" draggable="true" data-mid="${m.id}" title="${esc(m.path)}\n${big}${fps}${img ? " · 처음 5초로 들어가고, 끝을 끌어 길이를 바꿉니다" : ` · ${secsText(m.dur)}`}\n${m.kind === "audio" ? "끌어다 놓기: 소리가 나길 원하는 무비 위에 (무비는 밀리지 않고, 겹치면 위로 쌓임) · 두 번 누르기·N: 재생 위치에 얹기" : `누르면 고르기 (N: 재생 위치에 갈라 끼우기) · 두 번 누르면 타임라인 끝에 붙이기\n끌어다 놓기: 가까운 경계에 · Ctrl을 누른 채 놓으면 그 자리에서 갈라 끼우기`}">
       <div class="th" style="${th ? `background-image:url('${th}')` : ""}">${m.missing ? '<span class="warn">파일 없음</span>' : ""}<span class="badge">${img ? "이미지" : big + tc(m.dur)}</span>
       <button class="x" data-del="${m.id}" title="미디어 목록에서 지우기 (Delete)">✕</button></div>
       <div class="nm">${esc(m.name)}</div></div>`;
@@ -158,6 +158,8 @@ function alignLanes() {
   lanes.style.marginTop = gap + "px";
   $("headList").style.paddingTop = gap + "px";
   $("headList").style.paddingBottom = (sc.offsetHeight - sc.clientHeight) + "px";
+  const H = sc.scrollHeight - sc.clientHeight;              // 위로 층이 쌓여도 보던 아래쪽(무비)이 화면에서 밀려나지 않게 (중간본 61-1)
+  if (H !== S.tlH) { S.tlH = H; sc.scrollTop = Math.max(0, H - (S.tlBot || 0)); }
   $("headList").scrollTop = sc.scrollTop;
 }
 new ResizeObserver(() => alignLanes()).observe($("scroller"));
@@ -200,6 +202,7 @@ function renderTimeline() {
   renderRuler(); renderRange(); renderPlayhead(); drawWaves(); alignLanes();
   updateStage();
   const d = S.drag; if (d && d.type === "move" && d.float) { markGhost(moving(d)); if (d.pv) showDrop(d); }      // 끄는 동안 뒤 작업이 끝나 다시 그려져도 그대로
+  if (S.sndSpot) soundGhost(...S.sndSpot);
 }
 
 function colorFxHtml(c) {
@@ -1746,6 +1749,7 @@ const CMD = {
       const before = clipIds();
       return api.add_to_timeline([S.poolSel], S.pos, null, false).then(r => { apply(r); selectNewImage(r, before); if (r.ok) status("재생 위치에서 영상 위로 이미지를 겹쳐 넣었습니다"); });
     }
+    if (mediaOf(S.poolSel).kind === "audio") return addSound(S.poolSel, S.pos, null);
     api.add_to_timeline([S.poolSel], S.pos, null, true).then(r => { apply(r); if (r.ok) status("재생 위치에 갈라 끼워 넣었습니다"); });
   },
   zoom_in() { zoomTo(S.pps * 1.5); }, zoom_out() { zoomTo(S.pps / 1.5); },
@@ -1796,7 +1800,10 @@ $("scroller").addEventListener("wheel", e => {
   if (e.ctrlKey) { e.preventDefault(); zoomTo(S.pps * (e.deltaY < 0 ? 1.2 : 1 / 1.2), e.clientX - sc.getBoundingClientRect().left); }
   else if (!e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); sc.scrollLeft += e.deltaY; }
 }, { passive: false });
-$("scroller").addEventListener("scroll", () => { $("headList").scrollTop = $("scroller").scrollTop; renderRuler(); });
+$("scroller").addEventListener("scroll", () => {
+  const sc = $("scroller"), H = sc.scrollHeight - sc.clientHeight; if (H === S.tlH) S.tlBot = H - sc.scrollTop;
+  $("headList").scrollTop = sc.scrollTop; renderRuler();
+});
 
 // ── 마우스: 타임라인 ─────────────────────────────────────
 function tAt(clientX) { const sc = $("scroller"); return Math.max(0, x2t(clientX - sc.getBoundingClientRect().left + sc.scrollLeft)); }
@@ -2288,9 +2295,10 @@ $("poolList").addEventListener("dragstart", e => {
     S.playing = false; S.dropView = true; updateStage();
   }
 });
-$("poolList").addEventListener("dragend", () => { S.mediaDrag = null; endDropView(); });
+$("poolList").addEventListener("dragend", () => { S.mediaDrag = null; soundEnd(); endDropView(); });
 $("poolList").addEventListener("dblclick", e => {
   const it = e.target.closest(".mitem"); if (!it) return;
+  if ((mediaOf(it.dataset.mid) || {}).kind === "audio") return addSound(it.dataset.mid, S.pos, null);      // 소리는 재생 위치에 얹기
   api.add_to_timeline([it.dataset.mid], null).then(apply);
 });
 $("poolList").addEventListener("click", e => {
@@ -2300,9 +2308,54 @@ $("poolList").addEventListener("click", e => {
   if (w) { api.relink(w.closest(".mitem").dataset.mid).then(apply); return; }
   const it = e.target.closest(".mitem"); if (!it) return;
   S.poolSel = S.poolSel === it.dataset.mid ? null : it.dataset.mid;
-  renderPool();
-  if (S.poolSel) status("N을 누르면 재생 위치에 갈라 끼웁니다");
+  for (const x of $("poolList").querySelectorAll(".mitem")) x.classList.toggle("on", x.dataset.mid === S.poolSel);   // 다시 그리면 두 번 누르기가 끊긴다
+  if (S.poolSel) status((mediaOf(S.poolSel) || {}).kind === "audio" ? "소리가 나길 원하는 무비 위로 끌어다 놓으세요 (N·두 번 누르기: 재생 위치에 얹기)" : "N을 누르면 재생 위치에 갈라 끼웁니다");
 });
+// ── 소리 쌓기 (중간본 61-1): 놓은 시간 그대로 무비 위에. 들어갈 트랙은 파이썬(ops.sound_spot)이 정하고 놓을 때도 같은 계산을 쓴다
+function soundDropAt(e) {
+  const top = document.querySelector("#lanes > .lane"), lane = document.elementsFromPoint(e.clientX, e.clientY).map(x => x.closest && x.closest(".lane")).find(Boolean);
+  const at = hasClips() ? snapTo(tAt(e.clientX), snapTargets(new Set()), false) : 0;
+  return { mid: S.mediaDrag, at, tid: lane ? lane.dataset.tid : top && e.clientY < top.getBoundingClientRect().top ? "+" : null };
+}
+function soundOver(e) {
+  const sc = $("scroller"), r = sc.getBoundingClientRect();                  // 층이 많으면 위아래로 넘긴다
+  if (e.clientY < r.top + 54) sc.scrollTop -= 10; else if (e.clientY > r.top + sc.clientHeight - 22) sc.scrollTop += 10;
+  const d = soundDropAt(e), key = `${d.at}/${d.tid}`; S.sndDrop = d;
+  if (S.sndKey === key) return;
+  S.sndKey = key;
+  if (S.sndAsk) return;
+  S.sndAsk = true;
+  const ask = async () => {
+    const q = S.sndDrop, k = S.sndKey, r = await api.sound_spot(q.mid, q.at, q.tid);
+    if (S.sndKey && S.sndKey !== k) return ask();
+    S.sndAsk = false;
+    if (S.sndKey && r && r.ok) { S.sndSpot = [q.mid, r]; soundGhost(q.mid, r); }
+  };
+  ask();
+}
+function soundGhost(mid, r) {
+  clearDrop();
+  const lane = r.track ? document.querySelector(`.lane[data-tid="${r.track}"]`) : newLane("audio"); if (!lane) return;
+  const el = document.createElement("div"); el.className = "landbox snd"; el.dataset.at = r.at;
+  Object.assign(el.style, { left: t2x(r.at) + "px", width: Math.max(4, t2x(r.dur)) + "px" });
+  el.innerHTML = `<b>${esc((mediaOf(mid) || {}).name || "")}</b>`; lane.appendChild(el);
+  $("status").textContent = `${tc(r.at)}부터 소리가 납니다 · ${r.track ? "이 소리 트랙에" : "새 소리 트랙을 만들어"} 얹기 (Ctrl: 무비를 뒤로 밀고 사이에 끼우기)`;
+}
+function soundEnd() { if (!S.sndKey) return; S.sndKey = S.sndDrop = S.sndSpot = null; clearDrop(); hideSnap(); }
+function showLane(tid) {                                          // 그 층이 안 보이면 보일 만큼만 넘긴다
+  const el = document.querySelector(`.lane[data-tid="${tid}"]`), sc = $("scroller"); if (!el) return;
+  const r = el.getBoundingClientRect(), s = sc.getBoundingClientRect(), up = s.top + 32 - r.top, dn = r.bottom - s.top - sc.clientHeight;
+  if (up > 0) sc.scrollTop -= up; else if (dn > 0) sc.scrollTop += dn;
+}
+function addSound(mid, at, tid) {
+  const before = clipIds();
+  return api.add_to_timeline([mid], at, tid, false).then(r => {
+    apply(r); renderStatus(); if (!r.ok) return toast(r.error, { err: true });
+    const nw = allClips().find(([, c]) => !before.has(c.id)); if (!nw) return;
+    S.sel = new Set([nw[1].id]); S.range = null; S.focus = "timeline"; renderTimeline(); renderInspector(); showLane(nw[0].id);
+    status(`${tc(nw[1].start)}에 소리를 얹었습니다. 잡고 끌면 자리를 옮깁니다`);
+  });
+}
 function dropLine(t) {
   let el = document.querySelector(".dropline");
   if (t === null) { if (el) el.remove(); return; }
@@ -2340,6 +2393,8 @@ $("scroller").addEventListener("dragover", e => {
   }
   if (![...e.dataTransfer.types].includes("text/nfc-media")) return;
   e.preventDefault();
+  if ((mediaOf(S.mediaDrag) || {}).kind === "audio" && !(e.ctrlKey && hasClips())) { dropLine(null); return soundOver(e); }
+  soundEnd();
   if ((mediaOf(S.mediaDrag) || {}).kind === "image" && !e.ctrlKey) {
     dropLine(hasClips() ? fsnap(tAt(e.clientX)) : 0);
     $("status").textContent = !hasClips() ? "놓으면 맨 앞에 들어갑니다" : "놓으면 이 시간에 영상 위로 겹쳐 들어갑니다 (Ctrl: 같은 트랙에 갈라 끼우기)";
@@ -2348,7 +2403,7 @@ $("scroller").addEventListener("dragover", e => {
   dropLine(e.ctrlKey && hasClips() ? fsnap(tAt(e.clientX)) : edgeNear(tAt(e.clientX)));
   $("status").textContent = !hasClips() ? "놓으면 맨 앞에 들어갑니다" : e.ctrlKey ? "놓으면 이 자리에서 갈라 끼웁니다" : "놓으면 가까운 클립 경계에 끼웁니다 (Ctrl: 이 자리에서 갈라 끼우기)";
 });
-$("scroller").addEventListener("dragleave", e => { if (!$("scroller").contains(e.relatedTarget)) { dropLine(null); trGhost(null); fadeGhost(null); } });
+$("scroller").addEventListener("dragleave", e => { if (!$("scroller").contains(e.relatedTarget)) { dropLine(null); trGhost(null); fadeGhost(null); soundEnd(); } });
 $("scroller").addEventListener("drop", e => {
   const kind = e.dataTransfer.getData("text/nfc-tr");
   if (SND_FADE[kind]) {
@@ -2368,6 +2423,7 @@ $("scroller").addEventListener("drop", e => {
   e.preventDefault();
   const split = e.ctrlKey;
   endDropView();
+  if ((mediaOf(mid) || {}).kind === "audio" && !(split && hasClips())) { const d = soundDropAt(e); soundEnd(); hideSnap(); return addSound(mid, d.at, d.tid); }
   if ((mediaOf(mid) || {}).kind === "image" && !split) {
     let tid = null;
     for (const el of document.querySelectorAll(".lane")) {

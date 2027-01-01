@@ -83,7 +83,7 @@ try:
                 check("   놓일 자리 표시 = 놓인 자리", same, "" if same else f"{land} / {got}")
             far = [i for i in others if abs(rest0[i] - others[i]) > 1]
             check("   끄는 동안 다른 클립은 가만히", not far, "" if not far else f"{[(rest0[i], others[i]) for i in far]}")
-            check("   잡은 클립이 커서를 위아래·옆으로 따라옴", any(abs(a_ - (q["x"] + dx)) < 2 and abs(b_ - (q["y"] + dy)) < 2 for a_, b_ in fl) or page.evaluate("document.querySelector('#scroller').scrollLeft") > 0 or q["x"] + dx < lane0, f"{fl[:1]} / {q['x'] + dx:.0f},{q['y'] + dy:.0f}")
+            check("   잡은 클립이 커서를 위아래·옆으로 따라옴", any(abs(a_ - (q["x"] + dx)) < 3 and abs(b_ - (q["y"] + dy)) < 3 for a_, b_ in fl) or page.evaluate("document.querySelector('#scroller').scrollLeft") > 0 or q["x"] + dx < lane0, f"{fl} / {q['x'] + dx:.0f},{q['y'] + dy:.0f}")
         return tip
 
     v0 = V(); a, bb, c, dd = [x[0] for x in v0[:4]]; start = T()

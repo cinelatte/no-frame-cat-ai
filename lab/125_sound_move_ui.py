@@ -48,8 +48,8 @@ try:
     do(f"do('delete_clips', {{clip_ids: {allc()}}})"); page.keyboard.down("Control"); page.locator(f'.mitem[data-mid="{snd}"]').drag_to(page.locator("#scroller"), target_position={"x": 700, "y": 220}); page.keyboard.up("Control"); page.wait_for_timeout(600)
     ck("첫 소리도 (Ctrl로 놓아도) 맨 앞에", len(allc()) == 1 and clip(allc()[0])["s"] == 0)
     do(f"do('delete_clips', {{clip_ids: {allc()}}})"); do(f"add_to_timeline({vid}, 0)"); do("do('add_track', {kind: 'audio', track_id: 'bgm', name: '배경음악'})")
-    # 음악: 기본 소리 트랙 뒤에 붙인 것을 끌어 위 트랙으로
-    do(f"add_to_timeline(['{snd}'], null)"); m = next(c["id"] for t in T() for c in t["clips"] if c["media"] == snd)
+    # 음악: 기본 소리 트랙 뒤의 빈 곳에 놓고(61-1: 놓은 소리 트랙이 비었으면 거기) 끌어 위 트랙으로
+    do(f"add_to_timeline(['{snd}'], __nfcState.v.end, __nfcState.v.tracks.find(t => t.kind === 'audio').id)"); m = next(c["id"] for t in T() for c in t["clips"] if c["media"] == snd)
     page.evaluate("__nfcState.pps = 30"); page.keyboard.press("Control+z"); page.wait_for_timeout(300); page.keyboard.press("Control+y"); page.wait_for_timeout(500)
     q, ln = box(m), page.locator('.lane[data-tid="bgm"]').bounding_box(); first = next(c["id"] for t in T() if t["kind"] == "audio" for c in t["clips"])
     gx = q["x"] + 60; before = {i: box(i)["x"] for i in allc() if i != m}
@@ -98,8 +98,8 @@ try:
     do(f"do('set_audio', {{clip_id: '{m}', fin: 0, fout: 0}})")
     # 영상 전환은 그대로
     SM = lambda: page.evaluate("__nfcState.v.seams.filter(s => s.kind.startsWith('tr_')).map(s => [s.kind, !!s.left, !!s.right])"); q = box(v2)
-    def drop_tr(k, x): it = page.locator(f'.tritem[data-kind="{k}"]').bounding_box(); page.mouse.move(it["x"] + 30, it["y"] + 20); page.mouse.down(); page.mouse.move(x, q["y"] + 30, steps=8); page.mouse.move(x + 2, q["y"] + 31, steps=2); page.wait_for_timeout(200); page.mouse.up(); page.wait_for_timeout(500)
-    drop_tr("tr_dissolve", q["x"] + 3); drop_tr("tr_black", q["x"] + q["width"] - 5); ck("영상 전환: 두 클립 사이 디졸브 · 맨 뒤 검은 화면", sorted(SM()) == [["tr_black", True, False], ["tr_dissolve", True, True]], SM())
+    def drop_tr(k, x): it = page.locator(f'.tritem[data-kind="{k}"]').bounding_box(); page.mouse.move(it["x"] + 30, it["y"] + 20); page.mouse.down(); page.mouse.move(x, q["y"] + 30, steps=8); page.mouse.move(x + 2, q["y"] + 31, steps=2); page.wait_for_timeout(200); page.mouse.move(x + 1, q["y"] + 30); page.mouse.move(x + 2, q["y"] + 31); page.mouse.up(); page.wait_for_timeout(500)
+    drop_tr("tr_dissolve", q["x"] + 34); drop_tr("tr_black", q["x"] + q["width"] - 34); ck("영상 전환: 두 클립 사이 디졸브 · 맨 뒤 검은 화면", sorted(SM()) == [["tr_black", True, False], ["tr_dissolve", True, True]], SM())
     for _ in range(2): page.keyboard.press("Control+z"); page.wait_for_timeout(300)
     # 두 점
     Y = lambda fx: page.evaluate(f"""(() => {{ const v = document.querySelector('.clip[data-cid="{m}"] .vol'), r = v.ownerSVGElement.getBoundingClientRect(), x = {box(m)['width'] * fx}, p = [...v.points]; let i = 1; while (i < p.length - 1 && p[i].x < x) i++; const a = p[i - 1], b = p[i]; return [r.x + x, r.y + a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x)]; }})()""")

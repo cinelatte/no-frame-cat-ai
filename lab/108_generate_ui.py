@@ -34,7 +34,9 @@ try:
         c = clips()[i]["id"]; ck(f'.clip[data-cid="{c}"]').click(button="right", position={"x": 30, "y": 22}); wait(400); page.get_by_text(text).last.click(); page.wait_for_function("!!__nfcState.order", timeout=30000); wait(900)
     # 연결 안내
     mode("login"); menu(0, "연결 컷 생성… (다음 컷과의 사이)"); page.get_by_text("다음: 프롬프트").click(); wait(300); gen = ck("#mBtns button", has_text="영상 생성…")
-    check("글이 없으면 생성할 수 없음", gen.is_disabled()); page.click("#odBase"); wait(900); check("글이 있으면 '영상 생성…'", gen.is_enabled()); shot("1_prompt")
+    check("글이 없으면 생성할 수 없음", gen.is_disabled()); page.click("#odBase"); t_ = time.time()
+    while not gen.is_enabled() and time.time() - t_ < 6: wait(50)
+    check("글이 있으면 '영상 생성…'", gen.is_enabled(), f"{time.time() - t_:.2f}초"); shot("1_prompt")
     gen.click(); page.wait_for_selector('[data-hf="login"]', timeout=20000); shot("2_login"); check("로그인 안내: 설치 두 단계는 끝난 것으로", ck(".hfS.ok").count() == 2 and ck(".hfS.now").count() == 1)
     page.click('[data-hf="login"]'); page.wait_for_selector(".hfOk", timeout=20000); shot("3_connected"); check("로그인이 끝나면 저절로 연결됨", "4,331" in ck(".hfOk").inner_text(), ck(".hfOk").inner_text())
     # 비용
