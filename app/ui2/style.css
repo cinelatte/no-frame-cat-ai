@@ -723,7 +723,7 @@ body.moving, body.moving * { cursor: grabbing !important; }
 .dkz.skip { background: none; border: 1px dashed rgba(200,205,212,.55); }
 .dks { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 3; overflow: hidden; } .dkl { fill: none; stroke: #6fe3bb; stroke-width: 2; stroke-dasharray: 5 3; }
 .dkb { position: absolute; bottom: 2px; transform: translateX(-50%); z-index: 6; padding: 0 6px; height: 16px; line-height: 15px; font-size: 11px; font-weight: 600; border: 0; border-radius: 8px; background: #1d5f49; color: #e9fff7; cursor: pointer; white-space: nowrap; }
-.dkb:hover { background: #2b8567; } .dkb.skip { background: #4c5058; color: #e6e8ec; }
+.dkb:hover { background: #2b8567 !important; color: #fff !important; } .dkb.skip { background: #4c5058; color: #e6e8ec; }
 .clip.dked .cd { left: auto; right: 6px; bottom: auto; top: 2px; }
 .dkm { position: absolute; right: 22px; top: 1px; z-index: 4; font-size: 10.5px; line-height: 13px; padding: 0 5px; border-radius: 6px; background: #1d5f49; color: #e9fff7; pointer-events: none; }
 .tritem.snd .tv.sndx i { position: absolute; top: 30%; bottom: 30%; width: 62%; border-radius: 3px; }
