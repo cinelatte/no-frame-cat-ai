@@ -2,6 +2,7 @@
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -1752,7 +1753,7 @@ class OrderSheet(unittest.TestCase):
                 for be in ("cont", "shot", "none"):
                     for af in ("cont", "shot"):
                         for cuts in (0, 2):
-                            o = self.o(model=model, kind=kind, before=be, after=af, cuts=cuts, res=r.MODELS[model]["res0"], adds=[self.add(k) for k in r.ADD], defects=d, action="He walks on.")
+                            o = self.o(model=model, kind=kind, before=be, after=af, cuts=cuts, res=r.MODELS[model]["res0"], adds=[self.add(k) for k in r.ADD if k != "orig"], defects=d, action="He walks on.")
                             t = r.base(o)
                             self.assertEqual([c for c in r.check(t, o) if c["lv"] == "bad"], [], (model, kind, be, af))
                             self.assertEqual(r.refit(t, o), t)                                    # 이미 맞으면 바뀌지 않는다
@@ -1918,7 +1919,7 @@ class OrderSheet(unittest.TestCase):
         good, bad = ("THE SHOT\nHe sits on the chair and looks ahead, calm and quiet, until the end of the clip." + x for x in ("", " @이미지 9"))
         ans = lambda p: js.dumps({"prompt": p, "about": "", "ask": []})                                       # noqa: E731
         dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x"), _data="/없는폴더", ai_use=lambda: "claude", _dict=SimpleNamespace(why=lambda: "끔", cfg=lambda: {"on": False}, words=lambda t: [], lessons=SimpleNamespace(sheet=lambda *t: ""))))
-        dk.o = self.o(root="k", must="", softer=False, denied="", calm=[], why={}, mend=None, study=None, used=[], fresh=[], text="", how="", about="", ask=[], answers=[], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None)
+        dk.o = self.o(root="k", must="", softer=False, denied="", calm=[], why={}, mend=None, form="", noframe=[], study=None, used=[], fresh=[], text="", how="", about="", ask=[], answers=[], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None)
         with mock.patch.object(dk, "_say"), mock.patch.object(dk, "_reread", return_value=([], 0, set())) as rd, mock.patch.object(dk, "_study_sig", return_value="s"), mock.patch.object(dk, "ai_info", return_value={"on": True}), mock.patch.object(dk, "parts", return_value=["x"]), mock.patch.object(dk, "_store"), mock.patch.object(dk, "view", return_value={}):
             for first, again, n in ((good, None, 1), (bad, good, 2), (bad, bad, 2)):
                 rs = [[{"who": "claude", "text": ans(first), "usd": .01}]] + ([[{"who": "claude", "text": ans(again), "usd": .01}]] if again else [])
@@ -2363,6 +2364,178 @@ class PromptDict(unittest.TestCase):
         self.assertTrue("drags his left leg" in t and "넘어짐" in t and "입김" in t and "조심해서 씀" in t)
 
 
+class Refs(unittest.TestCase):
+    """중간본 60-2: 원래 레퍼런스 · 교체 · 빼기 · 번호 맞추기 · 무엇을 고칠지."""
+    P = """SPATIAL LAYOUT
+<<<video_1>>> — the camera and the plan only.
+The green figure in <<<video_1>>> is Kim from <<<video_2>>> ; yellow.
+<<<video_2>>> — Kim from cap to boots: his build.
+<<<image_1>>> — Kim's face only: unchanged, as in <<<video_2>>> .
+<<<image_2>>> — the dagger, 100% as in this image.
+<<<image_3>>> — the place, 100% as in this image.
+
+SHOT 1 (0–5s)
+Kim <<<video_2>>> holds the dagger <<<image_2>>> in <<<image_3>>> . He walks."""
+
+    def desk(self, prompt=None, **kw):
+        from types import SimpleNamespace
+        dk = Exact.desk(self, **kw)
+        dk.o.update(kind="redo", before="shot", after="shot", prompt="", adds=[], noframe=[], now={"path": "a", "a": 0, "b": 5, "sig": "s"}, prev=None, next=None, off=[], must="", why={}, back=None, form="", found=None)
+        dk.o.update(kw)
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        dk._dir, dk._store, dk.view, dk._sync = (lambda: d), (lambda: None), (lambda: {}), (lambda: True)
+        dk.api._ed = SimpleNamespace(timeline=SimpleNamespace(fps=24))
+        dk.dir = d
+        if prompt is not None:
+            dk.set({"prompt": prompt})
+        return dk
+
+    def png(self, dk, name):
+        import cv2
+        import numpy as np
+        p = os.path.join(dk.dir, name)
+        cv2.imencode(".png", np.full((90, 160, 3), 120, np.uint8))[1].tofile(p)
+        return p
+
+    def test_slots(self):
+        from nfcedit import regenrefs as r
+        s = r.slots(self.P)
+        self.assertEqual([x["token"] for x in s], ["@이미지 1", "@이미지 2", "@이미지 3", "@동영상 1", "@동영상 2"])
+        self.assertEqual((r.label(s[0]), r.label(s[1])), ("Kim's face", "the dagger"))
+        self.assertEqual(r.slots("no refs"), [])
+        mine = r.slots("REFERENCES\n@동영상 1 — the shot to extend. This take extends @동영상 1 forward.\n@이미지 1 — the last frame. At 5 seconds x\n@이미지 2 — the face")
+        self.assertEqual([x["frame"] for x in mine], ["nextfirst", "", "prev"])              # NFC가 넣었던 시작·끝 화면은 사용자의 레퍼런스가 아니다
+
+    def test_base_same(self):
+        """그대로 쓰면 원래 글과 한 글자도 다르지 않다."""
+        from nfcedit import regen, regenrefs as r
+        dk = self.desk(self.P)
+        self.assertEqual(r.edit_base(dk.o), regen.web(self.P))
+        self.assertEqual((dk.o["noframe"], r.editing(dk.o)), (["first"], True))             # 지금 컷의 첫 화면은 저절로 넣지 않는다
+        self.assertEqual([x["token"] for x in regen.items(dk.o)], ["@이미지 1", "@이미지 2", "@이미지 3", "@동영상 1", "@동영상 2"])
+
+    def test_off_on(self):
+        from nfcedit import regen, regenrefs as r
+        dk = self.desk(self.P)
+        dk.same()
+        t = dk.o["text"]
+        dk.toggle("oi2", False)
+        self.assertNotIn("100% as in this image.\n@이미지 3", dk.o["text"])
+        self.assertIn("holds the dagger [뺀 레퍼런스: 원래 이미지 2 · the dagger] in @이미지 2 .", dk.o["text"])      # 눈밭이 이미지 2로 당겨진다
+        bad = [c for c in regen.check(dk.o["text"], dk.o) if c.get("gone")]
+        self.assertEqual(len(bad), 1)
+        self.assertEqual(r.changes(dk.o), ["- 뺀 레퍼런스: 원래 이미지 2 · the dagger"])
+        dk.toggle("oi2", True)
+        self.assertEqual(dk.o["text"], t)                                                    # 다시 넣으면 처음과 같다
+        for k in ("oi1", "ov1", "oi3"):
+            dk.toggle(k, False)
+        for k in ("oi3", "oi1", "ov1"):
+            dk.toggle(k, True)
+        self.assertEqual(dk.o["text"].count("[뺀"), 0)
+        self.assertEqual({x for x in re.findall(r"@\S+ \d", dk.o["text"])}, {x["token"] for x in regen.items(dk.o)})
+
+    def test_replace_add(self):
+        from nfcedit import regen, regenrefs as r
+        dk = self.desk(self.P)
+        a, b = self.png(dk, "face.png"), self.png(dk, "새 얼굴.png")
+        self.assertTrue(all(x.get("empty") for x in regen.items(dk.o)))
+        self.assertTrue(any("비어 있는" in c["t"] for c in regen.check(regen.web(self.P), dk.o)))
+        dk.replace("oi1", a)
+        self.assertEqual((r.changes(dk.o), dk._ref_memo()[list(dk._ref_memo())[0]]), ([], {"이미지 1": a}))      # 빈 자리를 채운 것은 바꾼 것이 아니다
+        dk.same()
+        t = dk.o["text"]
+        dk.replace("oi1", b)
+        self.assertEqual((dk.o["text"], r.changes(dk.o)), (t, ["- 파일을 바꾼 레퍼런스: @이미지 1 (원래 이미지 1 · Kim's face)"]))
+        self.assertEqual([dk._shown(x) for x in dk.o["adds"]], [True, False, False, False, False])                # 바꾼 것만 AI에게 보인다
+        with self.assertRaises(ValueError):
+            dk.replace("ov1", a)
+        dk.attach("prop", self.png(dk, "hat.png"))
+        self.assertIn("@이미지 4 — the object only", dk.o["text"])
+        self.assertEqual(self.desk.__self__ and [x["token"] for x in regen.items(dk.o)][-1], "@이미지 4")
+        two = self.desk(None)
+        two._ref_memo = dk._ref_memo
+        two.set({"prompt": self.P})
+        self.assertEqual(two.o["adds"][0]["path"], a)                                        # 같은 프롬프트의 다른 컷에서도 기억한 파일
+
+    def test_saved(self):
+        """Higgsfield에 저장한 요소(<<<번호>>>)를 부르는 글: 글자 그대로 두고, 바꿀 것만 고치는 쪽으로 간다."""
+        from nfcedit import regen, regenrefs as r
+        t = "SHOT 1 (0–5s)\nKim <<<0a1b2c3d-1111-4111-8111-0123456789ab>>> walks."
+        dk = self.desk(t)
+        self.assertEqual((r.editing(dk.o), regen.items(dk.o), r.edit_base(dk.o)), (True, [], t))
+        self.assertFalse(r.editing(self.desk("He walks.").o))
+
+    def test_base_template(self):
+        """기본 틀로 채워도 원래 레퍼런스는 이번 번호로 부르고, 설명 줄이 두 번 나오지 않는다."""
+        from nfcedit import regen
+        dk = self.desk(None, before="cont")
+        dk.set({"prompt": self.P})
+        dk._put = lambda t, how, *a: dk.o.update(text=t) or {}
+        dk._refs = dk.checks = lambda *a: []
+        dk.base()
+        t = dk.o["text"]
+        self.assertEqual((regen.leftovers(t), t.count("— Kim from cap to boots")), ([], 1))
+        self.assertIn("Kim @동영상 3 holds the dagger @이미지 2 in @이미지 3", t)
+        self.assertEqual([c["t"][:12] for c in regen.check(t, dk.o) if c["lv"] == "bad"], ["파일이 비어 있는 레퍼"])
+
+    def test_line_edit(self):
+        """설명 줄을 조금 고치면 넣은 파일이 남고, 다른 프롬프트를 붙여 넣으면 비운다."""
+        dk = self.desk(self.P)
+        a = self.png(dk, "face.png")
+        dk.replace("oi1", a)
+        dk.set({"prompt": self.P.replace("Kim's face only: unchanged", "Kim's face only: not changed")})
+        self.assertEqual((dk.o["adds"][0]["path"], dk.o["adds"][0]["orig"]["line"][:28]), (a, "Kim's face only: not changed"))
+        dk.set({"prompt": "@이미지 1 — a wooden boat on the lake, 100% as in this image.\nIt drifts."})
+        self.assertEqual([x["path"] for x in dk.o["adds"]], [""])
+
+    def test_frames(self):
+        """시작·끝 화면도 뺄 수 있고, 앞 컷 영상은 맨 앞 번호를 차지한다."""
+        from nfcedit import regen
+        dk = self.desk(None, before="cont", after="cont")
+        dk.set({"prompt": self.P})
+        dk.same()
+        self.assertEqual([(x["id"], x["token"]) for x in regen.items(dk.o)][:1] + [(x["id"], x["token"]) for x in regen.items(dk.o)][-1:], [("prev", "@동영상 1"), ("nextfirst", "@이미지 4")])
+        self.assertIn("The green figure in @동영상 2 is Kim from @동영상 3", dk.o["text"])
+        dk.toggle("prev", False)
+        self.assertEqual(regen.method(dk.o), "ref")
+        self.assertNotIn("first", [x["id"] for x in regen.items(dk.o)])
+        self.assertIn("The green figure in @동영상 1 is Kim from @동영상 2", dk.o["text"])
+        self.assertEqual([x["id"] for x in regen.items(dk.o, True) if x["off"]], ["prev"])
+        dk.toggle("nextfirst", False)
+        self.assertEqual(dk.o["text"], regen.web(self.P))
+        dk.o["kind"] = "link"
+        with self.assertRaises(ValueError):
+            dk.toggle("prev", False)
+
+    def test_idle(self):
+        dk = self.desk(self.P)
+        self.assertTrue(dk.idle(dk.o))
+        for kw in ({"action": "고개를 돌린다"}, {"why": {"codes": ["act"]}}, {"why": {"note": "손"}}):
+            self.assertFalse(dk.idle(dict(dk.o, **kw)))
+        dk.toggle("oi2", False)
+        self.assertFalse(dk.idle(dk.o))
+        self.assertFalse(dk.idle(dict(dk.o, kind="link", adds=[])))
+
+    def test_edit(self):
+        """원래 글에서 바꿀 것만: 나머지 줄은 그대로, 뺀 표시가 남으면 한 번 더 고친다."""
+        from unittest import mock
+        from nfcedit import regenrefs as r
+        dk = self.desk(self.P, action="그가 멈춘다")
+        dk.toggle("oi2", False)
+        base = r.edit_base(dk.o)
+        good = re.sub(r" the dagger \[[^\]]+\]", " nothing", base).replace("He walks.", "He stops.")
+        rs = iter([json.dumps({"prompt": base.replace("He walks.", "He stops."), "about": "멈춤", "ask": []}), json.dumps({"prompt": good, "about": "멈춤", "ask": []})])
+        ask = mock.Mock(side_effect=lambda *a, **k: [{"text": next(rs), "usd": .05, "who": "claude"}])
+        st = {"pick": [], "mine": []}
+        with mock.patch.multiple(dk, ai_info=lambda: {"on": True}, parts=lambda: ["b"], _ask=ask, _say=lambda t: None, _study=lambda o: (st, 0), _extra=lambda o, s: [], _basis=lambda o: {}):
+            dk.ai()
+        self.assertEqual((dk.o["text"], ask.call_count, dk.o["form"]), (good, 2, "orig"))
+        self.assertEqual((len(dk.o["mend"]["was"]), len(dk.o["mend"]["new"])), (1, 1))
+        sent = "\n".join(x for x in ask.call_args_list[0].args[0] if isinstance(x, str))
+        self.assertTrue("그가 멈춘다" in sent and "- 뺀 레퍼런스: 원래 이미지 2" in sent and "바꿀 것만 고치는" in sent)
+
+
 class Mine(unittest.TestCase):
     """중간본 60-1: 생성 기록에서 프롬프트 찾기 · 성공한 내 프롬프트 먼저."""
     J = "984ed022-81f9-4c61-aa11-b2cb580ad64e"
@@ -2396,37 +2569,88 @@ class Mine(unittest.TestCase):
 
     def test_by_bytes(self):
         """이름을 바꾼 파일: 크기가 1바이트까지 같은 기록. 목록의 잘린 글이 아니라 전문을 쓴다."""
+        from nfcedit import hfcli
         full = self.job(self.K, "He walks across the snow and stops at the gate.")
         cut = self.job(self.K, "He walks")
         cut["params"]["prompt_truncated"] = True
         got, calls = self.find("scene10 컷2.mp4", lambda a: full if a[1] == "get" else [self.job(self.J), cut], {self.K: 77})
         self.assertEqual((got["prompt"], got["by"], calls), (full["params"]["prompt"], "bytes", ["list:100", "get:" + self.K]))
-        from nfcedit import hfcli
         got, _ = self.find("a.mp4", lambda a: hfcli.HfError("x") if a[1] == "get" else [cut], {self.K: 77})
         self.assertNotIn("prompt", got)                                                  # 전문을 받지 못하면 잘린 글을 넣지 않는다
-        self.assertTrue(got["blank"])
+
+    def many(self, n, at=-1, limit=10 ** 6):
+        """기록이 n개, 그 가운데 at번째가 찾는 것. limit: 한 번에 주는 최대."""
+        rows = [self.job(f"{k:08x}-1111-4111-8111-111111111111") for k in range(n)]
+        if at >= 0:
+            rows[at] = self.job(self.K)
+        return lambda a: self.job(self.K) if a[1] == "get" else rows[:min(limit, int(a[a.index("--size") + 1]))]
+
+    def test_grow(self):
+        """100개에서 없으면 200 · 300…으로 늘리고, 찾으면 멈춘다."""
+        got, calls = self.find("a.mp4", self.many(450, 250), {self.K: 77})
+        self.assertEqual((got["by"], calls), ("bytes", ["list:100", "list:200", "list:300", "get:" + self.K]))
+        got, calls = self.find("a.mp4", self.many(450))
+        self.assertEqual((got["miss"], calls[-1]), (450, "list:500"))                       # 기록이 더 없으면 거기까지
+        got, calls = self.find("a.mp4", self.many(450, limit=100))
+        self.assertEqual((got["miss"], calls), (100, ["list:100", "list:200"]))             # 한 번에 100개까지만 주면 더 늘리지 않는다
+        got, calls = self.find("a.mp4", self.many(450), stop=lambda: True)
+        self.assertEqual((calls, got["stopped"]), ([], True))
+
+    def test_store(self):
+        """쌓아 둔 기록: 한도 밖으로 밀려난 것도 찾는다."""
+        from nfcedit import hffind
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        p = os.path.join(d, "x", "history.json")
+        self.find("a.mp4", self.many(60, 50), store=hffind.Store(p))                       # 그때는 찾던 것이 아니었다
+        self.assertEqual(len(hffind.Store(p).d), 60)
+        got, calls = self.find("a.mp4", self.many(300, limit=100), {self.K: 77}, store=hffind.Store(p))
+        self.assertEqual(got["miss"], 101)                                                 # 새 100개 + 밀려난 것. 크기를 이미 물어 둔 것은 그 값을 쓴다
+        st = hffind.Store(p)
+        st.d[self.K]["n"] = 77
+        st.save()
+        got, _ = self.find("a.mp4", self.many(300, limit=100), store=hffind.Store(p))
+        self.assertEqual(got["by"], "bytes")
 
     def test_miss(self):
         from nfcedit import hfcli
         got, calls = self.find("a.mp4", lambda a: hfcli.HfError("size too big") if "100" in a else {"items": [self.job(self.J)]})
-        self.assertEqual((got, calls), ({"miss": 1, "blank": False, "more": True}, ["list:100", "list:50"]))
+        self.assertEqual((got, calls), ({"miss": 1, "stopped": False}, ["list:100", "list:50"]))
         with self.assertRaises(hfcli.HfError):
             self.find("a.mp4", lambda a: hfcli.HfError("로그인", "login"))
         got, _ = self.find(f"hf_{self.J}.mp4", lambda a: hfcli.HfError("job not found") if a[1] == "get" else [])      # 다른 계정의 기록
         self.assertEqual(got["miss"], 0)
 
     def test_look(self):
+        """누르지 않아도 화면까지 견준다. 업스케일한 기록에 프롬프트가 없으면 화면이 같은 원래 기록의 것."""
         from unittest import mock
         import numpy as np
         from nfcedit import hffind
         r = np.random.RandomState(1)
         a, b = r.rand(99) * 200, r.rand(99) * 200
-        eye = lambda src, t: a * 1.1 + 5 if self.K in src else b if "http" in src else a                # noqa: E731
+        eye = lambda src, t: b if self.J in src else a * 1.1 + 5 if "http" in src else a                # noqa: E731
+        up = self.job("11111111-2222-4333-8444-555555555555", "")
         with mock.patch.object(hffind, "_eye", eye):
-            run = lambda x: self.job(self.K) if x[1] == "get" else [self.job(self.J), self.job(self.K)]      # noqa: E731
-            self.assertEqual(self.find("a.mp4", run, look=True)[0]["by"], "look")
-            self.assertEqual(self.find("a.mp4", lambda x: [self.job(self.J)], look=True)[0], {"miss": 1, "blank": False, "more": False})
-        self.assertEqual(hffind.alike([a, None], [a, a]), 0.0)
+            run = lambda x: (up if x[2] == up["id"] else self.job(self.K)) if x[1] == "get" else [up, self.job(self.J), self.job(self.K)]      # noqa: E731
+            got, _ = self.find("a.mp4", run)
+            self.assertEqual((got["by"], got["prompt"]), ("look", "He walks across the snow."))
+            self.assertEqual(self.find("a.mp4", lambda x: [self.job(self.J)])[0]["miss"], 1)
+        self.assertEqual(hffind.alike([a, None], [a, a])[1], 0.0)
+        black = np.zeros(99)
+        self.assertGreater(hffind.alike([black, a, a, a], [black, a, a, a])[0], .99)          # 검은 화면은 견주지 않는다
+        late = [a] * 11 + [b]
+        self.assertLess(hffind.alike([a] * 12, late)[1], .9)                                # 끝에서만 달라지는 것도 가려낸다
+
+    def test_medias(self):
+        """기록에 쓴 첨부를 여러 모양에서 읽는다."""
+        from nfcedit import hffind
+        u = lambda n, e="png": f"https://x/{n}.{e}"                                        # noqa: E731
+        a = {"params": {"medias": [{"type": "image", "url": u(1)}, {"type": "video", "data": {"id": self.J, "url": u(2, "mp4"), "thumbnail_url": u("t")}}, {"role": "image", "value": self.K}], "prompt": u(9), "generate_audio": True}}
+        self.assertEqual(hffind.medias(a), {"image": [{"url": u(1), "id": ""}, {"url": "", "id": self.K}], "video": [{"url": u(2, "mp4"), "id": self.J}], "audio": []})
+        b = {"params": {"image_references": [u(1), {"image_url": u(3)}], "video_references": [u(2, "mp4")], "audio_references": []}}
+        self.assertEqual([len(v) for v in hffind.medias(b).values()], [2, 1, 0])
+        self.assertEqual(hffind.medias({}), {"image": [], "video": [], "audio": []})
+        self.assertIn("medias[type·url]", hffind.shape(a))
 
     def rows(self):
         p = "SEEDANCE 2.5 · 480p\n\nREFERENCES\n@이미지 1 — the man.\n\nTHE SHOT\n"
@@ -2457,7 +2681,8 @@ class Mine(unittest.TestCase):
         """찾은 글은 빈 칸에만 넣는다."""
         from nfcedit.regendesk import OrderDesk
         dk = OrderDesk.__new__(OrderDesk)
-        o = {"prompt": "", "found": None}
+        dk._ref_memo = lambda: {}
+        o = {"prompt": "", "found": None, "adds": [], "kind": "redo", "before": "shot", "noframe": []}
         dk._fill(o, {"prompt": "Use <<<video_1>>> and <<<image_2>>>.", "at": "2026", "model": "S", "by": "bytes"})
         self.assertEqual((o["prompt"], o["found"]["st"], o["found"]["by"]), ("Use @동영상 1 and @이미지 2.", "hit", "파일 크기가 똑같은 기록"))
         o = {"prompt": "직접 적은 글", "found": None}
@@ -2616,7 +2841,7 @@ class Exact(unittest.TestCase):
         from nfcedit.regendesk import OrderDesk
         dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x"), _data="/없는폴더", ai_use=lambda: "claude", _dict=SimpleNamespace(drafts=SimpleNamespace(clear=lambda: None, cands=lambda: []), why=lambda: "끔", cfg=lambda: {"on": False}, words=lambda t: [], lessons=SimpleNamespace(sheet=lambda *t: "")),
                                        _records=SimpleNamespace(on=lambda k: True)))
-        dk.o = OrderSheet().o(**{**dict(root="r", study=None, used=[], fresh=[], must="", softer=False, denied="", calm=[], why={}, mend=None, text="", how="claude", about="", ask=[], answers=[], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None), **kw})
+        dk.o = OrderSheet().o(**{**dict(root="r", study=None, used=[], fresh=[], must="", softer=False, denied="", calm=[], why={}, mend=None, form="", noframe=[], text="", how="claude", about="", ask=[], answers=[], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None), **kw})
         return dk
 
     def test_apart(self):
@@ -2736,7 +2961,7 @@ class Refused(unittest.TestCase):
         body = "THE SHOT\nA line of blood runs down his forehead at 2 seconds while he looks ahead.\nHe breathes.\nNo music, no music effects, only SFX."
         n = {"v": 0}
         dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x"), ai_use=lambda: "claude", _takes=SimpleNamespace(denied=lambda root, t: n["v"]), _dict=SimpleNamespace(drafts=SimpleNamespace(clear=lambda: None, cands=lambda: []), why=lambda: "끔", cfg=lambda: {"on": False}, words=lambda t: [], lessons=SimpleNamespace(sheet=lambda *t: ""))))
-        dk.o = OrderSheet().o(root="r", study=None, used=[], fresh=[], must="", softer=False, denied="", calm=[], why={}, mend=None, text="", how="claude", about="", ask=["어디를 보나요?"], answers=["앞"], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None)
+        dk.o = OrderSheet().o(root="r", study=None, used=[], fresh=[], must="", softer=False, denied="", calm=[], why={}, mend=None, form="", noframe=[], text="", how="claude", about="", ask=["어디를 보나요?"], answers=["앞"], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None)
         dk.o["text"] = r.refit(body, dk.o)
         self.assertIsNone(dk._denied(dk.o))
         n["v"] = 1

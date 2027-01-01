@@ -1501,7 +1501,8 @@ window.nfc = {
     else if (e.type === "parts") onParts(e.parts);
     else if (e.type === "tasks") onTasks(e.tasks);
     else if (e.type === "takes") onTakes(e);
-    else if (e.type === "seek") onSeek();
+    else if (e.type === "seek") onSeek(e);
+    else if (e.type === "odfiles") odFiles(e.paths);
     else if (e.type === "diag") onDiag(e);
     else if (e.type === "gen") onGen(e);
     else if (e.type === "diag_ask") diagAsk(e);
@@ -4413,7 +4414,7 @@ function odHfDraw() {
   const O = S.order;
   $("mBody").innerHTML = `<h3>Higgsfield 연결 <span class="dim">NFC에서 바로 영상을 만들려면 처음 한 번만 하시면 됩니다</span></h3>${hfHtml(O.hf)}<div class="note">연결하지 않아도 '폴더에 모으기'로 웹사이트에서 만드실 수 있습니다.</div>`;
   const ok = O.hf && O.hf.st === "ok";
-  const back = () => { const s = O.seek && ok; O.view = ""; O.seek = false; odRender(); if (s) odDo(() => api.order_seek(false)); };
+  const back = () => { const s = O.seek && ok; O.view = ""; O.seek = false; odRender(); if (s) odDo(() => api.order_seek()); };
   outBtns([["돌아가기", back], ["다시 확인", odHfLoad, "", !O.hf], ...(ok ? [O.seek ? ["원래 프롬프트 찾기 ›", back, "primary"] : ["영상 생성 계속 ›", () => (O.retry || odGen)(), "primary"]] : [])]);
 }
 async function hfLoad() { const r = await api.hf_state(); if (r.ok) S.hf = r.hf; return r.ok ? r.hf : { st: "bad", why: r.error, spaces: [], node: true }; }
@@ -4479,7 +4480,7 @@ async function odGo(n) { const O = S.order; if (!O || O.busy) return; await odFl
 // 이미지 번호가 아니라 '무엇인지'로 그림을 기억한다 (설정에 따라 번호가 바뀌므로)
 function odPic(x) {
   const O = S.order, k = `${x.id}|${x.note || ""}|${O.v.cut}`, el = document.querySelector(`[data-odpic="${x.id}"]`); if (!el) return;
-  const put = s => { const e = document.querySelector(`[data-odpic="${x.id}"]`); if (e && S.order === O) e.innerHTML = x.kind === "audio" ? `<span class="odSnd">♪ ${x.len ? x.len.toFixed(1) + "초" : "소리"}</span>` : s ? `<img src="${s}">` : "그림을 열지 못했습니다"; };
+  const put = s => { const e = document.querySelector(`[data-odpic="${x.id}"]`); if (e && S.order === O) e.innerHTML = x.kind === "audio" ? `<span class="odSnd">♪ ${x.len ? x.len.toFixed(1) + "초" : "소리"}</span>` : s ? `<img src="${s}">` : x.empty ? "파일 없음" : x.type === "orig" ? "Higgsfield에<br>올라가 있음" : "그림을 열지 못했습니다"; };
   if (O.pics[k] !== undefined) return put(O.pics[k]);
   api.order_picture(x.id).then(r => { O.pics[k] = r.ok ? r.src : ""; put(O.pics[k]); });
 }
@@ -4744,16 +4745,17 @@ function odScan(v) {                           // AI가 두 화면을 견주어 
         ${x.pick === "own" ? `<input data-odown="${i}" value="${esc(x.own)}" maxlength="300" placeholder="예: 마이크는 처음부터 화면에 없다">` : f ? `<div class="r">→ ${esc(f.do)}</div>` : ""}</div>`; }).join("")}
     <button class="primary" id="odWrite" ${b || !v.ai.on || odFar(v) ? "disabled" : ""}>${b === "ai" ? `<i class="spin"></i> <span id="odSay">${esc(S.order.say)}</span>…` : `${v.text ? "고른 대로 다시 쓰기" : "고른 대로 프롬프트 쓰기"}${v.ai.on ? ` (약 ${usd(v.ai.usd)})` : ""}`}</button></div>`;
 }
-async function odAiWrite() {                   // 견주기 → (찾은 것이 있으면 멈춰서 고르게) → 쓰기 → 다시 읽기
+async function odAiWrite(go) {                   // 견주기 → (찾은 것이 있으면 멈춰서 고르게) → 쓰기 → 다시 읽기
   const O = S.order; if (!O || O.busy) return; O.made = null;
   if (O.v.pre.some(x => x.lv === "bad")) return toast("먼저 맨 위의 '잘려 나가는 자리'를 정해 주세요. 그에 따라 시작과 끝 화면이 달라집니다", { err: true, long: true });
   await odFlush(); if (S.order !== O) return;
+  if (O.v.idle && go !== true) { O.ask = true; odRender(); const el = document.querySelector("#mBody .odScroll"); if (el) el.scrollTop = 0; return; }      // 무엇을 고칠지 모르면 쓰기 전에 묻는다 (중간본 60-2)
   let spent = 0;
   if (O.v.ai.scan) {
     O.say = "두 컷을 견주는 중"; const r = await odDo(() => api.order_scan(), "ai"); if (!r || S.order !== O) return; spent = r.usd;
     if (O.v.scan.length || O.v.apart) { const el = document.querySelector("#mBody .odScroll"); if (el) el.scrollTop = 0; return status(`두 컷에서 확인할 것 ${O.v.scan.length + (O.v.apart ? 1 : 0)}가지를 찾았습니다 (약 ${usd(spent)})`); }
   }
-  O.say = "프롬프트를 쓰는 중"; const r = await odDo(() => api.order_ai(), "ai"); if (r && S.order === O) { O.reopenScan = false; odRender(); } if (r) status(`AI가 프롬프트를 쓰고 다시 읽어 확인했습니다 (약 ${usd(spent + r.usd)})`);
+  O.say = "프롬프트를 쓰는 중"; const r = await odDo(() => api.order_ai(), "ai"); if (r && S.order === O) { O.reopenScan = false; odRender(); } if (r) status(`${r.order && r.order.mend && r.order.mend.take === "orig" ? "원래 프롬프트에서 바꿀 것만 고쳤습니다" : "AI가 프롬프트를 쓰고 다시 읽어 확인했습니다"} (약 ${usd(spent + r.usd)})`);
 }
 function odRoom(v) {                           // 넣을 자리: 말보다 그림으로
   const [a, b] = v.keep, no = !(a || b), one = (k, on, t, bar, say, dis) => `<button data-od="room" data-v="${k}" class="${on ? "on" : ""}" ${dis ? "disabled" : ""}><b>${t}</b><span class="bar ${k}">${bar}</span><em>${say}</em></button>`;
@@ -4765,13 +4767,18 @@ function odRoom(v) {                           // 넣을 자리: 말보다 그�
 function odStep1(v) {
   const j = (k, name, auto) => v[k] === "none" ? "" : `<div class="odR"><span>${name === "앞" ? "앞" : "뒤"} 컷과</span>${odSeg(k, [["cont", "이어짐", "같은 화면이 계속되는 컷"], ["shot", "다른 장면", "각도나 장소가 바뀌는 컷"]], v[k])}<em class="dim">${esc(v[name === "앞" ? "prev" : "next"] || "")}${auto === v[k] ? " · 자동 판단" : ""}</em></div>`;
   const field = (x, k, ph) => `<input data-odadd="${x.add}" data-k="${k}" value="${esc(x[k])}" maxlength="${k === "who" ? 30 : 200}" placeholder="${esc(ph)}">`;
-  const it = v.items.map(x => { const own = x.add !== undefined; return `<div class="odI"><div class="ofi" data-odpic="${x.id}">화면 준비 중…</div>
-      <div class="odD"><div class="t"><b>${esc(x.token)}</b> ${esc(own ? x.label : x.title)}${x.note ? ` <span class="dim">${esc(x.note)}</span>` : ""}${own ? `<button class="mini" data-oddrop="${x.add}">빼기</button>` : ""}</div>
+  const canOff = x => x.add !== undefined || (v.kind === "redo" && v.model !== "kling"), b = S.order.busy ? "disabled" : "";
+  const types = x => v.add_types.filter(([k]) => ({ image: ["sheet", "place", "prop"], video: ["motion"], audio: ["voice", "sound"] }[x.kind] || []).concat("free").includes(k));
+  const it = v.items.map(x => { const own = x.add !== undefined && x.type !== "orig", orig = x.type === "orig", name = orig ? `${x.title === "원래 레퍼런스" ? "" : x.title}` : own ? x.label : x.title;
+    if (x.off) return `<div class="odI gone" data-refkey=""><div class="ofi" data-odpic="${x.id}"></div><div class="odD"><div class="t"><s>${esc(name || x.tag || "레퍼런스")}</s> <span class="dim">뺌</span><button class="mini" data-refon="${esc(x.key)}" ${b}>다시 넣기</button></div></div></div>`;
+    return `<div class="odI ${x.empty ? "void" : ""}" data-refkey="${x.add !== undefined ? esc(x.key) : ""}"><div class="ofi" data-odpic="${x.id}">${x.empty ? "파일 없음" : "화면 준비 중…"}</div>
+      <div class="odD"><div class="t"><b>${esc(x.token)}</b> <span class="nm" title="${esc(name)}">${esc(name)}</span>${x.note ? ` <span class="dim">${esc(x.note)}</span>` : ""}<span class="rb">${x.add !== undefined ? `<button class="mini ${x.empty ? "need" : ""}" data-refswap="${esc(x.key)}" ${b} title="파일만 바꿉니다. 번호와 쓰임은 그대로입니다">${x.empty ? "파일 넣기" : "교체"}</button>` : ""}${canOff(x) ? `<button class="mini" data-refoff="${esc(x.key)}" ${b} title="이번에 쓰지 않습니다. 파일은 지워지지 않고, 다시 넣으실 수 있습니다">빼기</button>` : ""}</span></div>
+      ${orig ? `<div class="k en" title="${esc(x.line)}">${esc(x.line || "원래 프롬프트의 본문에서 부르는 레퍼런스")}</div>` : `${own && types(x).length > 1 ? `<div class="odSg ty">${types(x).map(([k, n]) => `<button data-odty="${x.add}:${k}" class="${x.type === k ? "on" : ""}" ${b}>${esc(n)}</button>`).join("")}</div>` : ""}
       ${own ? `<div class="k f"><u>이름</u>${field(x, "who", x.hint)}</div>` : ""}
-      <div class="k${own ? " f" : ""}"><u class="y">가져올 것</u>${own ? field(x, "take", x.std[0] || "예: 창밖의 노을빛") : esc(x.take)}</div><div class="k${own ? " f" : ""}"><u>가져오지 않을 것</u>${own ? field(x, "leave", x.std[1] || "예: 사람, 구도") : esc(x.leave)}</div></div></div>`; }).join("");
+      <div class="k${own ? " f" : ""}"><u class="y">가져올 것</u>${own ? field(x, "take", x.std[0] || "예: 창밖의 노을빛") : esc(x.take)}</div><div class="k${own ? " f" : ""}"><u>가져오지 않을 것</u>${own ? field(x, "leave", x.std[1] || "예: 사람, 구도") : esc(x.leave)}</div>`}</div></div>`; }).join("");
   return `<div class="odG"><div><div class="ofh"><b>첨부 목록</b><span>이 순서대로 넣습니다</span></div>
       <div class="odM"><b>${esc(v.method)}</b> ${esc(v.method_why)}</div>${it}
-      ${v.add_ok ? `<button class="small" id="odAdd">+ 첨부 추가</button>${S.order.adding ? `<div class="odT">${v.add_types.map(([k, n, t]) => `<button data-odtype="${k}"><b>${esc(n)}</b><span>${esc(t)}</span></button>`).join("")}</div>` : ""}` : ""}
+      ${v.add_ok ? `<button class="odDz" id="odAdd" ${b}>+ 첨부 추가 <span>또는 파일을 여기로 끌어다 놓기. 칸 위에 놓으면 그 레퍼런스를 바꿉니다</span></button>${S.order.adding ? `<div class="odT">${v.add_types.map(([k, n, t]) => `<button data-odtype="${k}"><b>${esc(n)}</b><span>${esc(t)}</span></button>`).join("")}</div>` : ""}` : ""}
       ${v.notes.map(n => `<div class="note warnNote">${esc(n)}</div>`).join("")}</div>
     <div><div id="odPre">${odPre(v)}</div><div class="ofh"><b>설정</b></div>
       <div class="odR"><span>모델</span>${odSeg("model", v.models, v.model)}</div>
@@ -4780,34 +4787,35 @@ function odStep1(v) {
       <div class="odR"><span>해상도</span>${odSeg("res", v.ress.map(x => [x, x === "480p" && v.model === "seedance" ? "480p 초안" : x]), v.res)}</div>
       ${v.can_sound ? `<div class="odR"><span>소리</span>${odSeg("sound", [[true, "켬"], [false, "끔"]], v.sound)}</div>` : ""}
       ${v.defects.length ? `<div class="ofh sp"><b>고칠 결함</b><span>생성 결함 찾기에서 찾은 것</span></div>${v.defects.map(d => `<label class="odC"><input type="checkbox" data-oddef="${esc(d.id)}" ${d.on ? "checked" : ""}><span><b>${esc(d.name)}</b> ${esc(d.what)} <em class="dim">${d.at.toFixed(1)}초</em></span></label>`).join("")}` : ""}
-      ${v.kind === "redo" ? `<div class="ofh sp"><b>지금 컷에서 아쉬운 점</b><span>고르지 않아도 됩니다</span></div><div class="odSg wr">${v.reasons.map(([k, n]) => `<button data-nowwhy="${k}" class="${v.why.codes.includes(k) ? "on" : ""}" aria-pressed="${v.why.codes.includes(k)}">${esc(n)}</button>`).join("")}</div>
-        <input type="text" id="nowNote" maxlength="200" value="${esc(v.why.note)}" placeholder="더 적으실 것이 있으면"><div class="odP dim" style="margin-left:0">아래에 원래 프롬프트까지 넣으시면, AI로 쓸 때 지금 컷과 견주어 지켜지지 않은 문장을 찾아 고칩니다.</div>` : ""}
-      ${v.kind === "redo" ? `<div class="ofh sp"><b>이 컷에서 일어날 일</b><span>한두 문장, 비워 두어도 됩니다</span></div><textarea id="odAct" rows="2" placeholder="예: 장군이 주먹을 내리고, 카메라가 가슴 위까지 다가간다">${esc(v.action)}</textarea>`
+      ${v.kind === "redo" ? `<div class="odTip">무엇을 고칠지 둘 중 하나는 알려 주세요. 레퍼런스만 바꾸셔도 됩니다.</div><div class="ofh sp"><b>지금 컷에서 아쉬운 점</b><span>원래 프롬프트대로 안 나온 것을 고르세요.</span></div><div class="odSg wr">${v.reasons.map(([k, n]) => `<button data-nowwhy="${k}" class="${v.why.codes.includes(k) ? "on" : ""}" aria-pressed="${v.why.codes.includes(k)}">${esc(n)}</button>`).join("")}</div>
+        <input type="text" id="nowNote" maxlength="200" value="${esc(v.why.note)}" placeholder="더 적으실 것이 있으면"><div class="odP dim" style="margin-left:0">AI로 쓸 때 지금 컷과 원래 프롬프트를 견주어, 지켜지지 않은 문장을 찾아 고칩니다.</div>` : ""}
+      ${v.kind === "redo" ? `<div class="ofh sp"><b>이 컷에서 일어날 일</b><span>바꾸고 싶은 내용을 적으세요</span></div><textarea id="odAct" rows="2" placeholder="예: 장군이 주먹을 내리고, 카메라가 가슴 위까지 다가간다">${esc(v.action)}</textarea>`
       : `<div class="ofh sp"><b>사이에서 일어날 일</b><span>비워 두면 하던 움직임을 그대로 잇습니다</span></div><textarea id="odAct" rows="2">${esc(v.action)}</textarea>`}
       <div class="ofh sp"><b>${v.kind === "link" ? "앞 컷을 만든 프롬프트" : "원래 프롬프트"}</b><span>붙여 넣으면 인물·장소·카메라 말투를 이어 씁니다</span></div><div class="odSk" id="odSeek">${odSeek(v)}</div>
       <textarea id="odOld" rows="7" placeholder="이 컷을 만들 때 쓴 프롬프트가 있으면 붙여 넣으세요">${esc(v.prompt)}</textarea></div></div>`;
 }
-async function onSeek() {                       // 생성 기록에서 찾기가 끝남: 쓰시던 칸은 그대로 두고 그 자리만 바꾼다 (중간본 60-1)
+async function onSeek(e) {                      // 생성 기록에서 찾기가 끝남: 쓰시던 칸은 그대로 두고 그 자리만 바꾼다 (중간본 60-1)
   const O = S.order; if (!O) return; await odFlush(); const r = await api.order_view(); if (!r.ok || S.order !== O) return;
   O.v = r.order; const t = $("odOld"), k = $("odSeek"), a = $("odAi");
+  if (e && e.n) { if (k) k.innerHTML = odSeek(O.v); return; } if (O.step === 1 && !O.busy && !O.view) { const a = document.activeElement, id = a && (a.id || ""), p = a && a.selectionStart, el = document.querySelector("#mBody .odScroll"), y = el ? el.scrollTop : 0; O.pics = {}; odRender(); const q = id && $(id), z = document.querySelector("#mBody .odScroll"); if (z) z.scrollTop = y; if (q) { q.focus({ preventScroll: true }); try { q.setSelectionRange(p, p); } catch (_) { } } return; }
   if (t && !(odWait && "prompt" in odWait)) t.value = O.v.prompt; if (k) k.innerHTML = odSeek(O.v); if (a && !O.busy && O.step === 2) { a.disabled = !O.v.ai.on; a.textContent = odAiLabel(O.v); }
 }
 function odSeek(v) {
   const f = v.found || {}, can = !v.prompt.trim();
-  if (f.st === "run") return `<i class="spin"></i> Higgsfield 생성 기록에서 찾는 중… <em>크레딧은 들지 않습니다</em>`;
-  if (f.st === "hit") return `<i class="ok">✓</i> Higgsfield 생성 기록에서 가져왔습니다 <em>${esc([f.at, f.model, f.by].filter(Boolean).join(" · "))}</em>`;
+  if (f.st === "run") return `<i class="spin"></i> Higgsfield 생성 기록에서 찾는 중…${f.n ? ` ${f.n}개째` : ""} <em>크레딧은 들지 않습니다</em> <button class="small" data-odseek="halt">그만 찾기</button>`;
+  if (f.st === "hit") return `<i class="ok">✓</i> Higgsfield 생성 기록에서 가져왔습니다 <em>${esc([f.at, f.model, f.by].filter(Boolean).join(" · "))}</em>${f.refs === "run" ? '<br><i class="spin"></i> 그때 쓴 레퍼런스를 받는 중…' : v.items.some(x => x.empty && !x.off) ? "<br>받지 못한 레퍼런스는 왼쪽에 빈칸으로 두었습니다. 한 번만 넣어 주시면 기억합니다" : f.refs && f.refs !== "none" && f.refs[0] !== "0" ? `<br><i class="ok">✓</i> 레퍼런스 ${f.refs.split("/")[0]}개도 가져왔습니다` : ""}`;
   if (!can) return "";
   if (f.st === "off") return `Higgsfield를 연결하시면 생성 기록에서 찾아 넣어 드립니다 <button class="small" data-odseek="hf">연결하기</button>`;
   if (f.st === "err") return `${esc(f.why)} <button class="small" data-odseek="0">다시 찾기</button>`;
-  if (f.st === "miss") return `${f.blank ? "기록은 찾았지만 프롬프트가 비어 있습니다." : `최근 기록 ${f.miss}개에서 찾지 못했습니다. 아래에 붙여 넣으셔도 됩니다.`} ${f.more ? '<button class="small" data-odseek="1" title="파일을 키우거나 다시 압축하셨으면 크기가 달라 바로 찾지 못합니다. 길이가 같은 영상들의 화면을 견줍니다. 1분쯤 걸릴 수 있습니다">화면으로 더 찾기</button>' : '<button class="small" data-odseek="0">다시 찾기</button>'}`;
+  if (f.st === "miss") return `${f.blank ? "기록은 찾았지만 프롬프트가 비어 있습니다." : f.stopped ? "찾기를 멈췄습니다. 아래에 붙여 넣으셔도 됩니다." : `생성 기록 ${f.miss}개를 끝까지 견주었지만 같은 영상이 없습니다. 아래에 붙여 넣으셔도 됩니다.`} <button class="small" data-odseek="0">다시 찾기</button>`;
   return `<button class="small" data-odseek="0" title="Higgsfield에서 만든 컷이면 생성 기록에서 그때의 프롬프트를 찾습니다. 크레딧은 들지 않습니다">Higgsfield 기록에서 찾기</button>`;
 }
 const odAiLabel = v => v.found && v.found.st === "run" ? "원래 프롬프트를 찾는 중…" : (v.text && v.how !== "base" ? "AI로 다시 쓰기" : "AI로 쓰기") + (v.ai.on ? ` (약 ${usd(v.ai.usd)})` : "");
 function odStep2(v) {
-  const O = S.order, b = O.busy, ai = v.ai, how = { base: "기본 틀", hand: "직접 고침", claude: "Claude", openai: "ChatGPT" }[v.how] || "";
-  return `<div class="odG two"><div>${odDenied(v)}${odMend(v)}<div id="odPre">${odPre(v)}</div>${odScan(v)}
+  const O = S.order, b = O.busy, ai = v.ai, how = { base: "기본 틀", same: "원래 프롬프트 그대로", hand: "직접 고침", claude: "Claude", openai: "ChatGPT" }[v.how] || "";
+  return `<div class="odG two"><div>${odDenied(v)}${odAsk(v)}${odMend(v)}<div id="odPre">${odPre(v)}</div>${odScan(v)}
       <div class="odB"><button class="primary" id="odAi" ${odScanOpen(v) ? "hidden" : ""} ${ai.on && !b && !(v.found && v.found.st === "run") ? "" : "disabled"} title="${esc(ai.on ? "두 컷을 먼저 견주어 문제를 찾고, 프롬프트를 쓴 뒤 다시 읽어 확인합니다. 작은 정지 화면 몇 장과 붙여 넣은 프롬프트를 보냅니다" : ai.why)}">${b === "ai" && !odScanOpen(v) ? `<i class="spin"></i> <span id="odSay">${esc(O.say)}</span>…` : `${odAiLabel(v)}`}</button>
-        <button id="odBase" ${b ? "disabled" : ""} title="AI 없이 정해진 틀로 채웁니다">기본 틀로 채우기</button>
+        ${v.kind === "redo" && v.prompt.trim() && v.model !== "kling" ? `<button id="odSame" ${b ? "disabled" : ""} title="글은 바꾸지 않고 첨부 번호만 맞춥니다. AI 비용이 들지 않습니다">원래 프롬프트 그대로</button>` : ""}<button id="odBase" ${b ? "disabled" : ""} title="AI 없이 정해진 틀로 채웁니다">기본 틀로 채우기</button>
         <button id="odAsk" ${b ? "disabled" : ""} title="만들 내용과 규칙을 복사하고 Claude를 엽니다. 폴더의 첨부 파일을 함께 올리시면 됩니다">AI에게 넘기기 · Claude</button><button id="odAskG" ${b ? "disabled" : ""} title="만들 내용과 규칙을 복사하고 ChatGPT를 엽니다">ChatGPT</button></div>
       <div class="odDic"><button class="rcSw" role="switch" id="odDicSw" aria-checked="${v.refs.on}" aria-label="사전 참고" title="${v.refs.on ? "끄면 사전을 찾지 않고 씁니다" : "켜면 성공한 프롬프트를 모은 사전에서 비슷한 예를 찾아 참고합니다"}" ${b ? "disabled" : ""}></button><span>사전 참고</span>${v.refs.on && v.refs.why ? `<em>${esc(v.refs.why)}</em>` : ""}<button class="mini" id="odDic" ${b ? "disabled" : ""}>${v.refs.on && v.refs.why ? "사전 고르기" : "설정"}${v.cands ? ` · 교훈 후보 ${v.cands}` : ""}</button></div>${v.refs.on && !v.refs.why ? `<label class="odMu"><span>꼭 찾을 말</span><input type="text" id="odMust" maxlength="120" value="${esc(v.refs.must)}" placeholder="예: 이마의 피, limping (비우면 AI가 정합니다)" title="쉼표로 나눠 네 개까지, 한글이나 영어로. 어느 쪽으로 적으셔도 두 언어로 모두 찾습니다. 적으신 말은 AI의 판단과 상관없이 사전에서 반드시 찾습니다" ${b ? "disabled" : ""}></label>` : ""}
       ${ai.on ? "" : `<div class="note">${esc(ai.why)} — 기본 틀이나 AI에게 넘기기는 그대로 쓰실 수 있습니다.</div>`}
@@ -4817,7 +4825,7 @@ function odStep2(v) {
       <div class="odB end">${how ? `<span class="dim">${how}</span>` : ""}${odLesBtn(b)}<span class="g"></span><button id="odCopy" ${v.text ? "" : "disabled"} title="Higgsfield 웹에 붙여 넣을 때 (@이미지 1)">복사</button><button id="odMcp" ${v.text ? "" : "disabled"} title="Claude에서 Higgsfield를 바로 부를 때 쓰는 표기 (<<<image_1>>>)">MCP 표기로 복사</button>
         <button id="odMake" title="웹사이트에서 직접 만들 때: 첨부 파일과 프롬프트를 폴더 하나에 모읍니다" ${v.text && !b ? "" : "disabled"}>${b === "make" ? "만드는 중…" : "폴더에 모으기"}</button></div>
       ${odLes(v)}${O.made ? odMade(O.made) : ""}</div>
-    <div><div class="ofh"><b>첨부</b></div>${v.items.map(x => `<div class="odS"><b>${esc(x.token)}</b> ${esc(x.title)}</div>`).join("")}
+    <div><div class="ofh"><b>첨부</b></div>${v.items.filter(x => !x.off).map(x => `<div class="odS"><b>${esc(x.token)}</b> ${esc(x.title)}</div>`).join("")}
       ${v.about ? `<div class="ofh sp"><b>설명</b></div><div class="note">${esc(v.about)}</div>` : ""}
       ${v.ask.length ? `<div class="ofh sp"><b>정해 주시면 좋은 것</b></div><div class="odQ">${v.ask.map((q, i) => `<label>${esc(q)}<textarea rows="2" data-odans="${i}" placeholder="비워 두면 AI가 화면을 보고 정합니다">${esc(v.answers[i] || "")}</textarea></label>`).join("")}
         <button class="primary" id="odAns" ${ai.on && !b && v.answers.some(x => x.trim()) ? "" : "disabled"} title="지금 글은 그대로 두고, 답과 관련된 문장만 고칩니다">${b === "answer" ? "고쳐 쓰는 중…" : `답을 넣어 고쳐 쓰기${ai.on ? ` (약 ${usd(ai.fix)})` : ""}`}</button></div>` : ""}
@@ -4850,7 +4858,7 @@ function odCheck() {
   const v = S.order.v, el = $("odCheck"); if (!el) return;
   const mark = { bad: "!", warn: "?", ok: "✓" }, bad = v.check.some(c => c.refit);
   el.innerHTML = (v.check.length ? "" : '<div class="note">프롬프트를 채우면 바로 검사합니다.</div>') + v.check.map(c => `<div class="odK ${c.lv}"><i>${mark[c.lv]}</i><span>${esc(c.t)}${c.hit ? `<em ${c.more ? `title="${esc(c.more.join("\n"))}"` : ""}>${esc(c.hit)}</em>` : ""}${c.again && v.ai.on ? '<button class="small" data-odagain="1">지금 설정으로 다시 쓰기</button>' : ""}</span></div>`).join("") +
-    v.left.map(x => `<div class="odR"><span class="odL">${esc(x)}</span><select data-odswap="${esc(x)}"><option value="">이번 번호로 바꾸기…</option>${v.items.map(q => `<option value="${esc(q.token)}">${esc(q.token)} ${esc(q.title)}</option>`).join("")}</select></div>`).join("") +
+    v.left.map(x => `<div class="odR"><span class="odL">${esc(x)}</span><select data-odswap="${esc(x)}"><option value="">이번 번호로 바꾸기…</option>${v.items.filter(q => !q.off).map(q => `<option value="${esc(q.token)}">${esc(q.token)} ${esc(q.title)}</option>`).join("")}</select></div>`).join("") +
     (bad ? '<button class="small" id="odRefit" title="머리줄과 REFERENCES 묶음만 지금 설정과 첨부 목록으로 바꿉니다">머리줄·첨부 설명을 지금 설정으로</button>' : "");
   for (const id of ["odCopy", "odMcp", "odMake"]) if ($(id)) $(id).disabled = !v.text.trim() || !!S.order.busy;
 }
@@ -4894,9 +4902,27 @@ function odWhy(v) {                             // 마음에 안 드는 이유 �
       <button class="primary" id="whFix" ${any && v.ai.on && !b ? "" : "disabled"} title="${esc(v.ai.on ? "영상의 작은 화면 몇 장과 그 영상을 만든 프롬프트를 견주어, 지켜지지 않은 문장만 고칩니다. 영상은 만들지 않습니다" : v.ai.why)}">${b === "mend" ? `<i class="spin"></i> <span id="odSay">${esc(O.say)}</span>…` : f ? "그래도 고쳐 쓰기" : "그 부분만 고쳐 쓰기"}${v.ai.on && b !== "mend" ? ` (약 ${usd(f ? v.ai.fix : v.ai.mend)})` : ""}</button></div></div>`;
 }
 const odMarks = f => { const m = f.marks.filter(x => x.got === "no" || x.got === "part"), n = f.marks.filter(x => x.got === "ok").length; return m.length || n ? `<div class="odMk">${m.map(x => `<div class="${x.got}"><i>${x.got === "no" ? "!" : "?"}</i><span>${esc(x.why)}<em>${esc(x.text)}</em></span></div>`).join("")}${n ? `<div class="ok"><i>✓</i><span>그대로 나온 문장 ${n}개</span></div>` : ""}</div>` : ""; };
+function odAsk(v) {                             // 무엇을 고칠지 알려 주지 않은 채 AI로 쓰기를 눌렀을 때
+  if (!S.order.ask || !v.idle) return ""; const has = !!v.prompt.trim();
+  return `<div class="odW" id="odAskBox"><div class="ofh"><b>무엇을 고칠지 아직 알려 주지 않으셨습니다</b><button class="mini" id="odAskNo" aria-label="닫기">✕</button></div>
+    <p class="odP" style="margin:0">${has ? "이대로 쓰면 원래와 거의 같은 글이 나옵니다. ①에서 아쉬운 점을 고르거나 바꾸고 싶은 내용을 적어 주세요. 글은 그대로 두고 영상만 다시 뽑으실 수도 있습니다." : "원래 프롬프트도 없어서, 지금은 화면만 보고 비슷한 컷을 쓰게 됩니다. ①에서 아쉬운 점을 고르거나 바꾸고 싶은 내용을 적어 주세요."}</p>
+    <div class="odB">${has ? '<button data-odsame="1">원래 프롬프트 그대로 다시 뽑기 (AI 비용 없음)</button>' : `<button id="odAskGo">화면만 보고 쓰기 (약 ${usd(v.ai.usd)})</button>`}<span class="g"></span><button class="primary" data-odstep="1">① 고칠 것 적기</button></div></div>`;
+}
+async function odFiles(paths) {                // 창으로 끌어다 놓은 파일
+  const O = S.order; if (!O || O.busy) return; if (O.step !== 1 || O.view) return toast("① 첨부와 설정에서 끌어다 놓으시면 레퍼런스로 넣습니다");
+  const key = O.dropKey || null; O.dropKey = ""; await odFlush(); O.pics = {}; if (key && paths.length > 1) toast("여러 개를 놓으셔서 새 첨부로 더했습니다");
+  const r = await odDo(() => api.order_files(paths, paths.length === 1 ? key : null)); if (r && r.bad && r.bad.length) toast(r.bad.join("\n"), { err: true, long: true });
+}
+function odOver(e) {                            // 파일을 끌고 있는 칸을 밝힌다
+  const O = S.order; if (!O || !e.dataTransfer || ![...e.dataTransfer.types].includes("Files")) return; e.preventDefault();
+  const c = e.target.closest && e.target.closest(".odI[data-refkey]"), on = c && c.dataset.refkey ? c : document.getElementById("odAdd"); O.dropKey = c ? c.dataset.refkey : "";
+  for (const x of document.querySelectorAll(".odI.over, .odDz.over")) if (x !== on) x.classList.remove("over"); if (on) on.classList.add("over");
+}
+document.addEventListener("dragover", odOver, true);
+for (const k of ["drop", "dragend"]) document.addEventListener(k, () => { for (const x of document.querySelectorAll(".odI.over, .odDz.over")) x.classList.remove("over"); }, true);
 function odMend(v) {                            // 견주어 고친 결과: 무엇이 왜 바뀌었나
   const f = v.mend; if (!f) return "";
-  return `<div class="odFd odFx"><div class="ofh"><b>${f.take === "now" ? "지금 컷과 견주어 찾은 것" : `${f.n}번 영상과 견주어 ${f.new.length || f.was.length ? "이 부분만 고쳤습니다" : "찾은 것"}`}</b><button class="mini" id="mdMore" aria-expanded="${!!S.order.mdOpen}">${S.order.mdOpen ? "접기" : "자세히"}</button></div><p>${esc(f.say)}</p>
+  return `<div class="odFd odFx"><div class="ofh"><b>${f.take === "orig" ? "원래 프롬프트에서 이 부분만 고쳤습니다" : f.take === "now" ? f.new.length || f.was.length ? "지금 컷과 견주어 이 부분만 고쳤습니다" : "지금 컷과 견주어 찾은 것" : `${f.n}번 영상과 견주어 ${f.new.length || f.was.length ? "이 부분만 고쳤습니다" : "찾은 것"}`}</b><button class="mini" id="mdMore" aria-expanded="${!!S.order.mdOpen}">${S.order.mdOpen ? "접기" : "자세히"}</button></div><p>${esc(f.say)}</p>
     ${S.order.mdOpen ? odMarks(f) + (f.was.length || f.new.length ? `<div class="odDf">${f.was.map(x => `<del>${esc(x)}</del>`).join("")}${f.new.map(x => `<ins>${esc(x)}</ins>`).join("")}</div>` : "") : ""}</div>`;
 }
 async function copyText(t) {
@@ -4922,7 +4948,12 @@ $("modal").addEventListener("click", async e => {
   if (d.tkdrop) return odDo(() => api.take_drop(d.tkdrop));
   if (d.od) { const k = d.od, raw = d.v; if (k === "draft") return odDo(() => api.order_draft(+raw)); return odSet({ [k]: k === "sound" ? raw === "true" : raw }); }
   if (d.odsec) return odSet({ sec: O.v.sec + +d.odsec });
-  if (d.oddrop !== undefined) { O.pics = {}; return odSet({ drop: +d.oddrop }); }
+  if (d.refoff || d.refon) { O.pics = {}; await odFlush(); return odDo(() => api.order_ref(d.refoff || d.refon, !!d.refon)); }
+  if (d.refswap) { await odFlush(); O.pics = {}; return odDo(() => api.order_swap(d.refswap)); }
+  if (d.odty) { const [i, k] = d.odty.split(":"); return odSet({ type: [+i, k] }); }
+  if (b.id === "odSame" || b.dataset.odsame) { O.ask = false; O.made = null; await odFlush(); if (await odDo(() => api.order_same())) status("원래 프롬프트를 그대로 넣었습니다. 첨부 번호만 맞췄습니다"); return; }
+  if (b.id === "odAskNo") { O.ask = false; return odRender(); }
+  if (b.id === "odAskGo") { O.ask = false; return odAiWrite(true); }
   if (d.odunqa !== undefined) return odSet({ unqa: +d.odunqa });
   if (b.id === "odDic") return openDict(true);
   if (b.id === "odLes") {
@@ -4942,11 +4973,11 @@ $("modal").addEventListener("click", async e => {
     if (r.lines) { O.why = null; O.mdOpen = true; O.step = 2; odRender(); const e = document.querySelector("#mBody .odScroll"); if (e) e.scrollTop = 0; toast(`${r.lines}줄을 고쳤습니다 (약 ${usd(r.usd)}). 나머지 글은 그대로입니다`); } else { w.found = r.found; odRender(); status(`영상과 프롬프트를 견주었습니다 (약 ${usd(r.usd)})`); }
     return;
   }
-  if (d.odseek) { await odFlush(); if (d.odseek === "hf") { O.view = "hf"; O.seek = true; O.hf = null; odRender(); return odHfLoad(); } return odDo(() => api.order_seek(d.odseek === "1")); }
+  if (d.odseek) { await odFlush(); if (d.odseek === "hf") { O.view = "hf"; O.seek = true; O.hf = null; odRender(); return odHfLoad(); } if (d.odseek === "halt") { api.order_halt(); b.disabled = true; return; } return odDo(() => api.order_seek()); }
   if (b.id === "mdMore") { O.mdOpen = !O.mdOpen; return odRender(); }
   if (b.id === "odDicSw") { const on = b.getAttribute("aria-checked") !== "true"; return odDo(async () => { const r = await api.dict_set(on); return r.ok ? api.order_view() : r; }); }
   if (b.id === "odAdd") { O.adding = !O.adding; return odRender(); }
-  if (d.odtype) { O.adding = false; await odDo(() => api.order_attach(d.odtype)); const t = [...document.querySelectorAll('[data-odadd][data-k="who"]')].pop(); if (t) t.focus({ preventScroll: true }); return; }
+  if (d.odtype) { O.adding = false; const r = await odDo(() => api.order_attach(d.odtype)); if (r && r.bad && r.bad.length) toast(r.bad.join("\n"), { err: true, long: true }); const t = [...document.querySelectorAll('[data-odadd][data-k="who"]')].pop(); if (t) t.focus({ preventScroll: true }); return; }
   if (b.id === "odBack") { O.made = null; return odDo(() => api.order_back()); }
   if (b.id === "odAns") { O.made = null; const r = await odDo(() => api.order_answer(), "answer"); if (r) toast(`답을 넣어 ${r.lines}줄을 고쳤습니다 (약 ${usd(r.usd)}). 나머지 글은 그대로입니다`); return; }
   if (b.id === "odBase") { O.made = null; return odDo(() => api.order_base()); }
@@ -4985,5 +5016,5 @@ $("modal").addEventListener("change", e => {
   else if (t.dataset.odswap && t.value) odSet({ swap: [t.dataset.odswap, t.value] });
 });
 
-window.__nfcTest = { S: () => S, canvasClick, setNobgm, nobgmDefault, partsAsk, onTasks, renderDiag, diagAsk, api, apply: r => apply(r) };
+window.__nfcTest = { S: () => S, canvasClick, setNobgm, nobgmDefault, partsAsk, onTasks, renderDiag, diagAsk, odFiles, api, apply: r => apply(r) };
 })();

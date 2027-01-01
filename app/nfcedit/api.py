@@ -26,7 +26,7 @@ from . import prep
 from .player import NullViewer
 from .outfitdesk import OutfitDesk
 from .gendesk import GenDesk
-from .regendesk import OrderDesk
+from .regendesk import EXTS, OrderDesk
 from .takedesk import TakeDesk
 from .punchdesk import PunchDesk
 from .trimdesk import TrimDesk
@@ -2147,10 +2147,62 @@ class Api:
         return {"order": self._order.set(vals)}
 
     @safe
-    def order_seek(self, look=False):
-        """원래 프롬프트를 Higgsfield 생성 기록에서 찾기 (중간본 60-1). 끝나면 seek 알림."""
-        self._order.seek(bool(look), True)
+    def order_seek(self):
+        """원래 프롬프트와 레퍼런스를 Higgsfield 생성 기록에서 찾기 (중간본 60-1). 끝나면 seek 알림."""
+        self._order.seek(True)
         return {"order": self._order.view()}
+
+    @safe
+    def order_halt(self):
+        self._order.halt()
+        return {"order": self._order.view()}
+
+    @safe
+    def order_same(self):
+        """원래 프롬프트 그대로 다시 뽑기 (중간본 60-2)."""
+        return {"order": self._order.same()}
+
+    @safe
+    def order_ref(self, key, on):
+        """레퍼런스 빼기 · 다시 넣기."""
+        return {"order": self._order.toggle(key, bool(on))}
+
+    @safe
+    def order_swap(self, key, path=None):
+        """레퍼런스 파일 바꾸기 (빈 자리면 넣기)."""
+        if path is None:
+            path = self._pick_refs(self._order.kind_of(key), False)
+            if not path:
+                return {"cancel": True}
+            path = path[0]
+        return {"order": self._order.replace(key, path)}
+
+    def _pick_refs(self, kind, many):
+        r = self._dialogs.open_ref(self._settings.get("ref_dir") or self._settings.get("last_dir", ""), kind, many) if self._dialogs else None
+        if r:
+            self._settings["ref_dir"] = os.path.dirname(r[0])
+            self._save_settings()
+        return r
+
+    @safe
+    def order_files(self, paths, key=None):
+        """끌어다 놓은 파일들: 칸 위에 놓으면 그 칸을 바꾸고, 아니면 새로 더한다 (무엇인지는 칸에서 고른다)."""
+        if key and len(paths) == 1:
+            return {"order": self._order.replace(key, paths[0])}
+        return self._attach_all(None, paths)
+
+    def _attach_all(self, typ, paths):
+        bad, n = [], 0
+        for p in paths:
+            kind = next((k for k, v in EXTS.items() if os.path.splitext(p)[1].lower() in v), "")
+            try:
+                self._order.attach(typ or {"image": "free", "video": "motion", "audio": "voice"}.get(kind, "free"), p)
+                n += 1
+            except ValueError as e:
+                bad.append(f"{os.path.basename(p)}: {e}")
+        if bad and not n:
+            raise ValueError(bad[0])
+        return {"order": self._order.view(), "n": n, "bad": bad}
 
     @safe
     def order_picture(self, iid):
@@ -2161,13 +2213,10 @@ class Api:
         """첨부 더하기. typ: regen.ADD의 종류."""
         from . import regen
         if path is None:
-            kind = regen.ADD[typ][1]
-            path = self._dialogs.open_ref(self._settings.get("ref_dir") or self._settings.get("last_dir", ""), kind) if self._dialogs else None
+            path = self._pick_refs(regen.ADD[typ][1], True)
             if not path:
                 return {"cancel": True}
-            self._settings["ref_dir"] = os.path.dirname(path)
-            self._save_settings()
-        return {"order": self._order.attach(typ, path)}
+        return self._attach_all(typ, path if isinstance(path, list) else [path])
 
     @safe
     def order_base(self):

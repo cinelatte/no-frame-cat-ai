@@ -33,7 +33,7 @@ try:
     ev("__nfcTest.api.dict_folder()"); wait(1500); ev("__nfcTest.api.ai_key('claude', 'sk-ant-fake-0123456789abcdefTEST', false)"); wait(300); ev("__nfcTest.api.ai_set('claude', {on: true, limit: 5, notice: true})"); wait(2500)
     page.keyboard.press("Control+i"); page.wait_for_function("__nfcState.v.tracks.some(t => t.kind === 'video' && t.clips.length === 3)", timeout=120000); wait(1500)
     c = ev("__nfcState.v.tracks.find(t => t.kind === 'video').clips")[1]["id"]
-    ck(f'.clip[data-cid="{c}"]').click(button="right", position={"x": 30, "y": 22}); wait(400); page.get_by_text("이 컷 다시 만들기…").last.click(); page.wait_for_function("!!__nfcState.order", timeout=30000); wait(1200)
+    ck(f'.clip[data-cid="{c}"]').click(button="right", position={"x": 30, "y": 22}); wait(400); page.get_by_text("이 컷 다시 만들기…").last.click(); page.wait_for_function("!!__nfcState.order", timeout=30000); wait(1200); ck("#odAct").count() and not ck("#odAct").input_value() and (ck("#odAct").fill("주먹을 내린다"), wait(900))
     page.click('[data-od="before"][data-v="shot"]'); idle(); page.click('[data-od="after"][data-v="cont"]'); idle(); wait(); page.get_by_text("다음: 프롬프트").click(); wait()
     w, t = ck("#odMust").bounding_box(), ck("#odText").bounding_box(); check("꼭 찾을 말: 프롬프트 칸과 같은 폭의 한 줄", abs(w["width"] - t["width"]) < 3 and w["height"] >= 36, (w["width"], w["height"], t["width"])); page.screenshot(path=OUT + "/1_must.png")
     page.click("#odAi"); idle(); wait(900); v = od(); check("무리라고 알리고 멈춤", v["apart"] and v["apart"]["sec"] == 10 and not v["text"] and ck('[data-odfar]').count() == 3, v["apart"]); page.screenshot(path=OUT + "/2_apart.png")

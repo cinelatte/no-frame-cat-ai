@@ -20,7 +20,7 @@ import cv2
 
 from nfcore.time import TPS
 
-from . import hfcli, media, prep, regen
+from . import hfcli, media, prep, regen, regenrefs
 from .regendesk import FPS, _jpg, clean, still
 
 EVERY = float(os.environ.get("NFC_HF_EVERY") or 6)      # 몇 초마다 물어볼지
@@ -203,12 +203,20 @@ class TakeDesk:
         o = desk._need()
         if not o["text"].strip():
             raise ValueError("프롬프트가 비어 있습니다")
+        void, left = [x["token"] for x in regen.items(o) if x.get("empty")], regenrefs.gone(o["text"])
+        if void:                                                    # 크레딧이 드는 일이므로, 반드시 어긋나는 것은 올리기 전에 막는다
+            raise ValueError(f"파일이 비어 있는 레퍼런스가 있습니다: {', '.join(void)}. ①에서 파일을 넣거나 빼 주세요")
+        if left:
+            raise ValueError(f"뺀 레퍼런스({left[0][0]})를 말하는 문장이 프롬프트에 남아 있습니다. ②에서 그 문장을 지우거나 고쳐 주세요")
         try:
             self._say("Higgsfield 연결 확인하는 중")
             sc = self._schema(o["model"])
             its, up, tmp = regen.items(o), {}, None
             try:
                 for i, x in enumerate(its, 1):
+                    if self._there(o, x):
+                        up[x["token"]] = self._there(o, x)
+                        continue
                     k = desk.stamp(x)
                     if k not in self.up:
                         self._say(f"첨부 올리는 중 {i} / {len(its)}")
@@ -273,6 +281,12 @@ class TakeDesk:
         self.quote = Quote(args, each, bal, {"root": r["root"], "sec": r["sec"], "res": res, "model": "seedance", "draft": False, "from": tid})
         return {"each": each, "balance": bal, "bad": [], "model": "Seedance 2.5", "sec": r["sec"], "res": "4K" if res == "4k" else res, "max": 1, "final": True, "n": r.get("n")}
 
+    @staticmethod
+    def _there(o, x):
+        """Higgsfield에 이미 올라가 있는 원래 레퍼런스의 번호 (파일은 받지 못한 것)."""
+        a = o["adds"][x["add"]] if "add" in x else None
+        return a.get("media", "") if a and not a["path"] else ""
+
     def start(self, count, total):
         """비용표대로 생성. count: 몇 개, total: 화면에 보여 드린 합계(다르면 보내지 않는다)."""
         q, desk = self.quote, self.api._order
@@ -284,7 +298,7 @@ class TakeDesk:
             raise ValueError("비용이 화면과 다릅니다. 다시 확인해 주세요")
         if q.what["root"] != o["root"]:
             raise ValueError("다른 컷의 비용표입니다. 다시 확인해 주세요")
-        if not q.what["from"] and q.args != hfcli.fit(regen.cli_args(o, {x["token"]: self.up.get(desk.stamp(x), "") for x in regen.items(o)}), self.sc.get(regen.CLI_MODEL[o["model"]])):
+        if not q.what["from"] and q.args != hfcli.fit(regen.cli_args(o, {x["token"]: self._there(o, x) or self.up.get(desk.stamp(x), "") for x in regen.items(o)}), self.sc.get(regen.CLI_MODEL[o["model"]])):
             raise ValueError("그사이 프롬프트나 설정이 바뀌었습니다. 비용을 다시 확인해 주세요")
         if q.balance is not None and q.balance < q.each * count:
             raise ValueError("크레딧이 모자랍니다")

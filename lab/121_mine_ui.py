@@ -63,7 +63,7 @@ try:
     menu(1); seek("hit"); wait(400); v = od(); check("이름의 번호로 바로 찾아 칸에 들어감", ck("#odOld").input_value() == TXT[1].replace("<<<video_1>>>", "@동영상 1") == v["prompt"], ck("#odOld").input_value()[:60]); check("무엇으로 찾았는지 보임", "작업 번호" in say() and "Seedance 2.5" in say(), say())
     check("목록은 부르지 않음, 크레딧 드는 명령도 없음", not any(x in ("generate list", "generate create", "generate cost") for x in cli()), cli()); ck("#odSeek").scroll_into_view_if_needed(); shot("1_id")
     # 2. 성공한 내 프롬프트가 먼저
-    page.click('[data-odstep="2"]'); wait(500); page.click("#odAi"); page.wait_for_function("__nfcState.order.busy !== 'ai'", timeout=90000); idle(); wait(500)
+    ck("#odAct").fill("주먹을 내린다"); wait(900); page.click('[data-odstep="2"]'); wait(500); page.click("#odAi"); page.wait_for_function("__nfcState.order.busy !== 'ai'", timeout=90000); idle(); wait(500)
     if ck("#odWrite").count() and ck("#odWrite").is_visible():
         for x in ck('[data-odfar="ok"]').all(): x.click(); idle(); wait(300)
         page.click("#odWrite"); idle(); wait(800)
@@ -72,9 +72,8 @@ try:
     menu(2); wait(300); check("찾는 동안 알림", "찾는 중" in say(), say()); page.click('[data-odstep="2"]'); wait(200); check("찾는 동안 AI로 쓰기는 기다림", ck("#odAi").is_disabled() and "찾는 중" in ck("#odAi").inner_text(), ck("#odAi").inner_text()); shot("3_wait")
     seek("hit"); wait(500); check("끝나면 단추가 풀림", ck("#odAi").is_enabled() and "AI로 쓰기" in ck("#odAi").inner_text(), ck("#odAi").inner_text()); page.click('[data-odstep="1"]'); wait(300); check("파일 크기로 찾음, 잘리지 않은 전문", ck("#odOld").input_value() == TXT[2] and "파일 크기" in say() and heads, say()); ck("#odSeek").scroll_into_view_if_needed(); shot("3_bytes")
     ck("#odOld").fill(TXT[2] + " More."); wait(1300); check("직접 고치면 가져왔다는 말이 사라짐", od()["found"] is None and od()["prompt"].endswith("More.")); close(); n = len(cli()); menu(2); wait(900); check("적어 둔 글이 있으면 다시 찾지 않음", len(cli()) == n and od()["prompt"].endswith("More.")); close()
-    # 4. 다시 압축한 컷: 못 찾음 → 화면으로
-    menu(0); seek("miss"); wait(400); check("못 찾으면 붙여 넣을 수 있다고 알리고 화면 찾기를 권함", "3개에서 찾지 못" in say() and "화면으로 더 찾기" in say(), say()); ck("#odSeek").scroll_into_view_if_needed(); shot("4_miss"); page.click('[data-odseek="1"]'); seek("hit"); wait(400)
-    check("화면이 같은 기록으로 찾음", ck("#odOld").input_value() == TXT[0].replace("<<<image_1>>>", "@이미지 1") and "화면이 같은" in say(), say()); shot("4_look"); ck("#odOld").fill(""); wait(1300)
+    # 4. 다시 압축한 컷: 누르지 않아도 화면까지 견주어 찾음
+    menu(0); seek("hit"); wait(900); check("다시 압축한 컷도 저절로 찾음", ck("#odOld").input_value() == TXT[0].replace("<<<image_1>>>", "@이미지 1") and "처음부터 끝까지 화면이 같은" in say(), say()); ck("#odSeek").scroll_into_view_if_needed(); shot("4_look"); ck("#odOld").fill(""); wait(1300)
     # 5. 한 번 찾은 것은 다시 묻지 않음
     close(); n = len(cli()); menu(0); seek("hit"); check("한 번 찾은 것은 기억함", len(cli()) == n and bool(od()["prompt"]))
     # 6. 연결되지 않음 → 연결 → 이어서 찾기

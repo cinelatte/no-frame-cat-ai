@@ -46,6 +46,7 @@ ADD = {
     "sound": ("소리", "audio", "소리의 종류와 느낌", "음악, 말소리",
               "the sound only: what kind of sound it is and how it feels. Do not take any music or speech from it.", "어떤 소리인지 (예: 바람)"),
     "free": ("직접 적기", "any", "", "", "", "무엇인지"),
+    "orig": ("원래 레퍼런스", "any", "", "", "", ""),                       # 이 컷을 만들 때 쓴 것 (중간본 60-2). 설명은 원래 프롬프트의 줄
 }
 ADD_MAX = {"image": 30, "video": 10, "audio": 10}      # Seedance 2.5가 한 번에 받는 수 (2026-12-28 모델 정보)
 KIND_KO = {"image": "이미지", "video": "동영상", "audio": "오디오"}
@@ -81,46 +82,65 @@ def limit(model, sec):
 def method(o):
     if o["model"] == "kling":
         return "frames"
-    return "extend" if o["kind"] == "link" or o["before"] == "cont" else "ref"
+    return "extend" if o["kind"] == "link" or (o["before"] == "cont" and "prev" not in (o.get("noframe") or [])) else "ref"
 
 
 def cont(o, side):
     return o["kind"] == "link" or o[side] == "cont"
 
 
-def items(o):
-    """첨부 목록 [{id, kind, token, title, take, leave, en}] — 넣는 순서대로, 번호는 종류마다 1부터."""
-    m, out = method(o), []
+def items(o, ghost=False):
+    """첨부 목록 [{id, key, tag, kind, token, title, take, leave, en}] — 넣는 순서대로, 번호는 종류마다 1부터. ghost: 뺀 것도 그 자리에 (off, 번호 없음)."""
+    m, out, no = method(o), [], set(o.get("noframe") or []) if o["kind"] == "redo" and o["model"] != "kling" else set()
 
-    def add(iid, kind, title, take, leave, en, **kw):
-        n = 1 + sum(x["kind"] == kind for x in out)
-        out.append({"id": iid, "kind": kind, "token": f"@{KIND_KO[kind]} {n}", "title": title, "take": take, "leave": leave, "en": en, **kw})
-    if m == "extend":
+    def add(iid, kind, title, take, leave, en, off=False, key="", tag="", **kw):
+        off = off or iid in no
+        if off and not ghost:
+            return
+        n = 1 + sum(x["kind"] == kind and not x["off"] for x in out)
+        out.append({"id": iid, "key": key or iid, "tag": tag or title, "kind": kind, "token": "" if off else f"@{KIND_KO[kind]} {n}", "title": title, "take": take, "leave": leave, "en": en, "off": off, **kw})
+
+    def adds(orig):
+        many, k = sum(a["type"] == "sheet" and not a.get("off") for a in o["adds"]) > 1, 0
+        for i, a in enumerate(o["adds"]):
+            if (a["type"] == "orig") != orig:
+                continue
+            name, _kind, take, leave, en, _ex = ADD[a["type"]]
+            k += a["type"] == "sheet" and not a.get("off")
+            en = en.replace("{who}", f"person {k}'s" if many else "the main person's")
+            if orig:
+                take, en = "원래 프롬프트에 적힌 대로", a["orig"]["line"] or "used exactly as the text says."
+            elif own(a):                                            # 사용자가 고쳐 쓴 글 (비운 칸은 정해진 글)
+                take, leave = a.get("take") or take, a.get("leave") or leave
+                en = f"only this: {take or a.get('who') or 'what it shows'}." + (f" Do not take: {leave}." if leave else "")
+            if a.get("line") and a.get("line_of") == mark(a):       # AI가 그 글을 영어로 옮긴 줄 (글을 고치면 버린다)
+                en = a["line"]
+            title = (a["who"] or name) if a["type"] in ("free", "orig") and a.get("who") else name + (" · " + a["who"] if a.get("who") else "")
+            add(f"add{i}", a["kind"], title, take or "(적어 주세요)", leave or "—", en, off=bool(a.get("off")), key=a.get("uid", ""), tag=a.get("tag", ""), add=i, type=a["type"], empty=not (a["path"] or a.get("media")))
+    if m == "extend" or (ghost and "prev" in no and o["before"] == "cont"):
         add("prev", "video", "앞 컷 영상", "마지막 화면, 인물과 자세, 장소, 렌즈, 빛과 색", "앞부분의 동작과 대사",
             "the shot to extend. This take extends {t} forward from its last frame and does not repeat it. It sets the people, their poses, the place, the lens, the light and the colour. "
             "Do not repeat its dialogue or its earlier action.")
+    if m != "frames":
+        adds(True)
+    if m == "extend":
+        pass
     elif m == "frames" and cont(o, "before"):
         add("prevlast", "image", "시작 화면 (앞 컷의 마지막 화면)", "첫 화면 그대로: 구도, 인물, 장소, 빛과 색", "—",
             "the first frame. The shot begins exactly on this picture: the same framing, the same people and poses, the same place, light and colour.")
-    else:
+    elif not ("prev" in no and o["before"] == "cont"):            # 앞 컷 영상을 뺐다고 지금 컷의 첫 화면이 대신 들어오지는 않는다
         add("first", "image", "시작 화면 (지금 컷의 첫 화면)", "첫 화면 그대로: 구도, 인물, 장소, 빛과 색", "—",
             "the first frame. The shot begins exactly on this picture: the same framing, the same people and poses, the same place, light and colour.")
     if cont(o, "after"):
         add("nextfirst", "image", "끝 화면 (뒤 컷의 첫 화면)", "마지막 순간의 구도와 자세", "처음과 중간 장면에는 쓰지 않음",
             "the last frame. At {sec} seconds the picture arrives at this framing, with everyone in the same place, pose and size. It is not used before the end.")
     if m != "frames":
-        many, k = sum(a["type"] == "sheet" for a in o["adds"]) > 1, 0
-        for i, a in enumerate(o["adds"]):
-            name, _kind, take, leave, en, _ex = ADD[a["type"]]
-            k += a["type"] == "sheet"
-            en = en.replace("{who}", f"person {k}'s" if many else "the main person's")
-            if own(a):                                              # 사용자가 고쳐 쓴 글 (비운 칸은 정해진 글)
-                take, leave = a.get("take") or take, a.get("leave") or leave
-                en = f"only this: {take or a.get('who') or 'what it shows'}." + (f" Do not take: {leave}." if leave else "")
-            if a.get("line") and a.get("line_of") == mark(a):       # AI가 그 글을 영어로 옮긴 줄 (글을 고치면 버린다)
-                en = a["line"]
-            title = (a["who"] or name) if a["type"] == "free" and a.get("who") else name + (" · " + a["who"] if a.get("who") else "")
-            add(f"add{i}", a["kind"], title, take or "(적어 주세요)", leave or "—", en, add=i, type=a["type"])
+        adds(False)
+    was = {f"@{KIND_KO[a['orig']['kind']]} {a['orig']['n']}": a for a in o["adds"] if a["type"] == "orig"}
+    now = {x["key"]: x["token"] for x in out}
+    for x in out:
+        if x.get("type") == "orig":                                # 설명 줄 안에서 부르는 다른 첨부의 번호도 이번 것으로
+            x["en"] = TOKEN.sub(lambda g: (lambda a: now.get(a["uid"]) or a["tag"] if a else g[0])(was.get(f"@{g[1]} {g[2]}")), x["en"])
     for x in out:
         x["en"] = f"{x['token']} — " + x["en"].replace("{t}", x["token"]).replace("{sec}", str(o["sec"]))
     return out
@@ -138,8 +158,8 @@ def mark(a):
 
 def to_line(o):
     """AI가 영어 한 줄로 옮겨 줄 첨부들: 사용자가 이름이나 글을 적은 것 (시트가 한 장이면 정해진 줄로 충분하다)."""
-    one = sum(a["type"] == "sheet" for a in o["adds"]) == 1
-    return [x for x in items(o) if "add" in x and (own(o["adds"][x["add"]]) or (o["adds"][x["add"]].get("who") and not (x["type"] == "sheet" and one)))]
+    one = sum(a["type"] == "sheet" and not a.get("off") for a in o["adds"]) == 1
+    return [x for x in items(o) if "add" in x and x["type"] != "orig" and (own(o["adds"][x["add"]]) or (o["adds"][x["add"]].get("who") and not (x["type"] == "sheet" and one)))]
 
 
 def head(o):
@@ -194,7 +214,7 @@ def cli_args(o, up):
             text = re.sub(re.escape(x["token"]) + r"(?!\d)", _FRAME[x["id"]], text)
             out += ["--end-image" if x["id"] == "nextfirst" else "--start-image", up[x["token"]]]
     else:
-        out += ["--mode", "video_extension", "--extension_mode", "forward"] if m == "extend" else ["--mode", "omni_reference", "--aspect_ratio", o["ratio"]]
+        out += ["--mode", "video_extension", "--extension_mode", "forward"] if m == "extend" else ["--mode", "omni_reference" if its or "<<<" in text else "t2v", "--aspect_ratio", o["ratio"]]
         out += ["--generate_audio", "true" if o["sound"] else "false"]
         for x in its:
             out += [f"--{x['kind']}-references", up[x["token"]]]
@@ -280,7 +300,8 @@ def hold(o):
     """맨 끝의 '지킬 것' (2~3줄): 새로운 내용 없이, 가장 틀리기 쉬운 것을 되어야 할 상태로."""
     it, m = {x["id"]: x["token"] for x in items(o)}, method(o)
     end, sh = it.get("nextfirst"), [x["token"] for x in items(o) if x.get("type") == "sheet"]
-    out = [f"The first frame has the same size and position as the last frame of {it['prev']}." if m == "extend" else f"The first frame is exactly {it.get('prevlast') or it['first']}."]
+    first = it.get("prevlast") or it.get("first")
+    out = [f"The first frame has the same size and position as the last frame of {it['prev']}."] if m == "extend" else [f"The first frame is exactly {first}."] if first else []
     if end:
         out.append(f"At {o['sec']} seconds the picture arrives at the framing of {end}.")
     if sh:
@@ -292,7 +313,7 @@ def base(o):
     """AI 없이 만드는 기본 프롬프트: 정해진 것(머리줄·첨부·이음·결함·STYLE·지킬 것)은 모두 채우고, 내용은 사용자가 붙여 넣은 글에서."""
     it = {x["id"]: x["token"] for x in items(o)}
     m, end = method(o), it.get("nextfirst")
-    start = it.get("prev") or it.get("prevlast") or it["first"]
+    start = it.get("prev") or it.get("prevlast") or it.get("first") or "the first moment"
     shot = []
     if o.get("action", "").strip():
         shot.append(o["action"].strip())
@@ -362,11 +383,11 @@ def notes(o, need=None, bad_start=False):
     out, m = [], MODELS[o["model"]]
     if o["model"] == "kling" and o["adds"]:
         out.append("Kling 4.0의 시작·끝 화면 방식에서는 더 넣은 이미지가 '중간 장면'으로 쓰이고, 동작 영상과 소리는 넣는 칸이 없습니다. 그래서 더 넣은 첨부는 뺐습니다. 인물과 소품은 Higgsfield의 Element로 넣으시면 됩니다.")
-    if method(o) == "extend" and any(a["kind"] == "video" for a in o["adds"]):
+    if method(o) == "extend" and any(a["kind"] == "video" and not a.get("off") for a in o["adds"]):
         out.append("동영상이 둘 이상이면 이어 만들 원본(@동영상 1)을 Higgsfield에 맨 먼저 올리셔야 합니다.")
-    if not o.get("sound") and any(a["kind"] == "audio" for a in o["adds"]):
+    if not o.get("sound") and any(a["kind"] == "audio" and not a.get("off") for a in o["adds"]):
         out.append("소리를 '끔'으로 두셨습니다. 목소리나 소리 첨부를 쓰려면 '켬'으로 바꾸셔야 합니다.")
-    if method(o) != "frames" and any(a["type"] == "free" and not a.get("take") for a in o["adds"]):
+    if method(o) != "frames" and any(a["type"] == "free" and not a.get("off") and not a.get("take") for a in o["adds"]):
         out.append("'직접 적기'로 넣은 첨부에 무엇을 가져올지 아직 적지 않으셨습니다.")
     if method(o) == "extend" and cont(o, "after"):
         out.append("Seedance 2.5의 이어 만들기에는 끝 화면을 넣는 칸이 없어, 뒤 컷의 첫 화면은 참고 이미지로만 들어갑니다. 끝을 정확히 맞춰야 하면 Kling 4.0(시작·끝 화면)도 있습니다.")
@@ -444,7 +465,8 @@ def check(text, o, words=()):
     top = next(ln for ln in t.splitlines() if ln.strip())
     miss = [n for n, ok in ((m["name"], m["head"].lower() in top.lower()), (o["res"], o["res"].lower() in top.lower()),
                             (f"{o['sec']}초", re.search(rf"\b{o['sec']}\s*(seconds?|s|초)\b", top, re.I)), (o["ratio"], o["ratio"] in top)) if not ok]
-    row("bad" if miss else "ok", f"머리줄에 {', '.join(miss)}가 없거나 지금 설정과 다릅니다" if miss else "머리줄이 설정과 맞습니다", _cut(top) if miss else "", **({"refit": True} if miss else {}))
+    orig = o.get("form") == "orig" and not _HEAD.search(top)        # 원래 프롬프트의 형식을 그대로 쓴 글에는 머리줄이 없다 (설정은 따로 보낸다)
+    row("ok", "원래 프롬프트의 형식을 그대로 씁니다") if orig else row("bad" if miss else "ok", f"머리줄에 {', '.join(miss)}가 없거나 지금 설정과 다릅니다" if miss else "머리줄이 설정과 맞습니다", _cut(top) if miss else "", **({"refit": True} if miss else {}))
     have = {x["token"] for x in items(o)}
     used = {f"@{a} {b}" for a, b in TOKEN.findall(t)}
     if used - have:
@@ -452,9 +474,14 @@ def check(text, o, words=()):
     if have - used:
         row("bad", "첨부했지만 프롬프트에 나오지 않습니다", ", ".join(sorted(have - used)), refit=True)
     flat = " ".join(t.split())
-    stale = [x["token"] for x in items(o) if "add" in x and x["token"] in used and " ".join(x["en"].split()) not in flat]
+    stale = [x["token"] for x in items(o) if "add" in x and not orig and x["type"] != "orig" and x["token"] in used and " ".join(x["en"].split()) not in flat]
     if stale and not have - used:
         row("warn", "첨부 설명이 ①에 적으신 내용과 다릅니다", ", ".join(stale), refit=True)
+    void = [f"{x['token']} {x['title']}" for x in items(o) if x.get("empty")]
+    if void:
+        row("bad", "파일이 비어 있는 레퍼런스가 있습니다. ①에서 파일을 넣거나 빼야 만들 수 있습니다", ", ".join(void))
+    for tag, s in dict.fromkeys((g, " ".join(s.split())) for s in re.split(r"(?<=[.!?;])\s+|\n", t) for g in re.findall(r"\[뺀 레퍼런스: ([^\]\n]+)\]", s)):
+        row("bad", f"뺀 레퍼런스를 말하는 문장이 남아 있습니다 ({tag}) → 이 문장을 지우거나 고치기", _cut(s, 120), gone=True)
     if used == have:
         row("ok", f"첨부 번호가 목록과 맞습니다 ({len(have)}개)")
     for x in dict.fromkeys(re.findall(r"@\[[^\]\n]{1,60}\]", t)):
@@ -555,8 +582,8 @@ def blunt(t):
     return [(g[0], w) for p, w in BLOCK if (g := re.search(p, web(t), re.I))]
 
 
-def brief(o, need=None):
-    """AI에게 줄 만들 내용 (파일 이름·경로 없음)."""
+def brief(o, need=None, edit=False):
+    """AI에게 줄 만들 내용 (파일 이름·경로 없음). edit: 원래 프롬프트를 고쳐 쓰는 일이라 머리줄과 첨부 묶음을 따로 주지 않는다."""
     m, ls = method(o), []
     ls.append("할 일: " + ("앞 컷과 뒤 컷 사이를 잇는 연결 컷" if o["kind"] == "link" else "지금 컷을 다시 만들기"))
     ls.append(f"만드는 방법: {MODELS[o['model']]['name']} · {METHODS[m][0]} · {o['sec']}초" + (f" (지금 컷은 {need:.1f}초)" if need else ""))
@@ -583,6 +610,8 @@ def brief(o, need=None):
     q = to_line(o)
     if q:
         ls += ["", "영어로 옮길 첨부 (lines에)", *(f"- {x['token']} ({x['title']}): 가져올 것 {x['take']} / 가져오지 않을 것 {x['leave']}" for x in q)]
+    if edit:
+        return "\n".join(ls)
     was = TOKEN.sub(lambda m: OLD.format(f"{m[1]} {m[2]}"), web(o.get("prompt", "")).strip())                # 옛 번호를 이번 번호로 읽지 않게
     ls += ["", "원래 프롬프트 (사용자가 붙여 넣음)", was or "(비어 있음)"]
     ls += ["", "그대로 옮길 머리줄과 REFERENCES", head(o), "", refs(o), "", "STYLE 묶음에 그대로 넣을 줄 (화면의 느낌은 고쳐 써도 됨)", style(o, "the last frame of @동영상 1" if m == "extend" else "@이미지 1"),

@@ -44,7 +44,7 @@ try:
     k = len(FILES.split("|")); page.keyboard.press("Control+i"); page.wait_for_function(f"__nfcState.v.tracks.some(t => t.kind === 'video' && t.clips.length === {k})", timeout=120000); wait(1500)
     clips = ev("__nfcState.v.tracks.find(t => t.kind === 'video').clips"); od = lambda: ev("__nfcState.order && __nfcState.order.v"); idle = lambda: page.wait_for_function("__nfcState.order && !__nfcState.order.busy", timeout=90000)
     ev("__nfcTest.api.ai_key('claude', 'sk-ant-fake-0123456789abcdefTEST', false)"); wait(300); ev("__nfcTest.api.ai_set('claude', {on: true, limit: 5, notice: true})"); wait(2500)
-    ck(f'.clip[data-cid="{clips[1]["id"]}"]').click(button="right", position={"x": 30, "y": 22}); wait(400); page.get_by_text("이 컷 다시 만들기…").last.click(); page.wait_for_function("!!__nfcState.order", timeout=30000); wait(1200)
+    ck(f'.clip[data-cid="{clips[1]["id"]}"]').click(button="right", position={"x": 30, "y": 22}); wait(400); page.get_by_text("이 컷 다시 만들기…").last.click(); page.wait_for_function("!!__nfcState.order", timeout=30000); wait(1200); ck("#odAct").count() and not ck("#odAct").input_value() and (ck("#odAct").fill("주먹을 내린다"), wait(900))
     ck("#odAct").fill("장군이 주먹을 내린다"); wait(900); page.get_by_text("다음: 프롬프트").click(); wait()
     c1 = ck("#odAi").inner_text(); page.click("#odDicSw"); idle(); wait(300); c0 = ck("#odAi").inner_text(); num = lambda s: float(s.split("$")[1].split()[0].strip(")·,")); check("사전을 끄면 예상 비용이 줄어듦", num(c0) < num(c1), (c1, c0))
     page.click("#odAi"); idle(); wait(); v = od(); check("사전 없이도 씀: 까닭과 워크숍 자료가 보임", v["refs"]["ready"] and not v["refs"]["items"] and v["refs"]["topics"] and "사전 없이 썼습니다" in ck("#mBody").inner_text(), v["refs"]["topics"]); page.screenshot(path=OUT + "/5_without.png")

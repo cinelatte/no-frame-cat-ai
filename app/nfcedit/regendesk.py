@@ -26,7 +26,7 @@ from nfcore import ops
 from nfcore.model import Clip, new_id
 from nfcore.time import TPS
 
-from . import aiapi, dictfind, gencheck, media, prep, hfcli, hffind, promptkit, recycle, regen, regenmine, regenplan, regenscan, regenwhy, seamfit, seamkind
+from . import aiapi, dictfind, gencheck, media, prep, hfcli, hffind, promptkit, recycle, regen, regenmine, regenplan, regenrefs, regenscan, regenwhy, seamfit, seamkind
 
 LABEL = "연결 컷 프롬프트"
 FPS = 24
@@ -34,11 +34,11 @@ PREV_MAX = 10.0          # 이어 만들 원본으로 넣는 앞 컷의 길이 (
 SEND_MAX = 9             # 더 넣은 첨부에서 AI에 보내는 화면 수
 SHOW = 2.0               # 이어 볼 때 앞뒤 컷에서 보여 주는 길이 (초)
 KEEP_MIN = 1.0           # 연결 컷 자리를 내느라 자를 때 컷마다 남길 길이 (초)
-SAVE = ("model", "sec", "res", "sound", "before", "after", "prompt", "action", "adds", "off", "room", "text", "how", "about", "ask", "answers", "qa", "back", "drafts", "folder", "room_by", "scan", "skip", "made", "review", "study", "used", "fresh", "must", "softer", "denied", "calm", "why", "found", "mend")
+SAVE = ("model", "sec", "res", "sound", "before", "after", "prompt", "action", "adds", "off", "room", "text", "how", "about", "ask", "answers", "qa", "back", "drafts", "folder", "room_by", "scan", "skip", "made", "review", "study", "used", "fresh", "must", "softer", "denied", "calm", "why", "found", "noframe", "form", "mend")
 FIT_W = 640
 FIT_OK = (.008, .006)    # 맞음: 크기 ±0.8%, 위치 0.6%(화면 너비)
 FIT_SEARCH = 1.5         # 튀면 앞에서 이만큼 안에서 맞는 자리를 찾는다 (초)
-BACK = ("text", "how", "about", "ask", "answers", "qa", "made", "review", "used", "fresh", "softer", "calm", "mend")            # '이전 글로' 돌아갈 때 함께 돌아가는 것
+BACK = ("text", "how", "about", "ask", "answers", "qa", "made", "review", "used", "fresh", "softer", "calm", "mend", "form")            # '이전 글로' 돌아갈 때 함께 돌아가는 것
 _LIST = "첨부 목록.txt"
 _PROMPT = "프롬프트.txt"
 DONE = "연결 컷 넣기"       # 되돌리기 목록의 이름 (되돌리면 성공 기록도 뺀다)
@@ -209,7 +209,7 @@ class OrderDesk:
         self.o = None                # 지금 열린 것 (regen의 o + 저장하지 않는 것들)
         self.past, self.next_ = [], []                              # '완료' 기록의 앞뒤 (되돌리기·다시 하기)
         self._lock = threading.RLock()
-        self.seeking, self._goods = "", None
+        self.seeking, self.stop, self._goods = "", False, None
 
     # ── 열기 ──
     def _dir(self):
@@ -315,14 +315,19 @@ class OrderDesk:
         o = {"kind": kind, "key": key, "ratio": ratio, "need": need, "now": now, "prev": P, "next": N, "auto": [before, after], "before": before, "after": after,
              "model": "seedance", "res": "480p", "sound": True, "prompt": (now or P)["prompt"] or "", "action": "", "adds": [], "off": [], "room": "keep", "mid": mid, "root": origin.get("root") or key,
              "text": "", "how": "", "about": "", "ask": [], "answers": [], "qa": [], "back": "", "drafts": [], "cuts": 0, "new": None, "pick": "", "looks": {}, "folder": "",
-             "room_by": "", "scan": None, "skip": [], "made": None, "review": None, "fixes": [], "talk": "", "study": None, "used": [], "fresh": [], "must": "", "softer": False, "denied": "", "calm": [], "why": {}, "found": None, "mend": None}
+             "room_by": "", "scan": None, "skip": [], "made": None, "review": None, "fixes": [], "talk": "", "study": None, "used": [], "fresh": [], "must": "", "softer": False, "denied": "", "calm": [], "why": {}, "found": None, "noframe": [], "form": "", "mend": None}
         o["sec"] = regen.ask_sec("seedance", need or 4)
         o["defects"] = self._defects(ids[0]) if now else []
         d = self._load(key)
         if not d and origin.get("order"):                           # 다시 만들어 넣은 컷: 그 컷을 만들 때 쓴 내용을 이어받는다 (길이·이음은 지금 자리대로)
             d = {k: v for k, v in self._load(origin["order"]).items() if k not in ("sec", "before", "after", "off", "folder", "room", "room_by", "scan", "skip", "made", "review")}
         o.update({k: d[k] for k in SAVE if k in d})
-        o["adds"] = [a for a in o["adds"] if a.get("type") in regen.ADD and os.path.exists(a.get("path", ""))]
+        o["adds"] = [a for a in o["adds"] if a.get("type") in regen.ADD and (a["type"] == "orig" or (os.path.exists(a.get("path", "")) and not a.get("off")))]
+        for i, a in enumerate(o["adds"]):
+            a.setdefault("uid", f"a{i}{_of(a['path'])[:6]}")
+            a.setdefault("tag", a.get("who") or os.path.splitext(a.get("name", ""))[0])
+            if a["type"] == "orig" and a["path"] and not os.path.exists(a["path"]):      # 옮겨졌거나 지워진 파일: 자리는 남긴다
+                a.update(path="", name="")
         o["found"] = o["found"] if (o["found"] or {}).get("st") == "hit" else None
         o["answers"] = (list(o["answers"]) + [""] * len(o["ask"]))[:len(o["ask"])]
         if not P:
@@ -345,6 +350,9 @@ class OrderDesk:
         self.api._dict.ready()                                      # 사전을 뒤에서 미리 읽어 둔다
         if not o["prompt"].strip() and not o["text"].strip():
             self.seek()
+        elif o["kind"] == "redo" and o["prompt"].strip() and not any(a["type"] == "orig" for a in o["adds"]) and not o["text"].strip():      # 60-1까지 찾아 둔 프롬프트: 레퍼런스 자리를 만든다
+            self._slots(o)
+            self.seek()
         self.api._log.info("연결 컷 생성 열기: %s · 앞 %s · 뒤 %s · 결함 %d", kind, before, after, len(o["defects"]))
         return self.view()
 
@@ -360,54 +368,71 @@ class OrderDesk:
         except (OSError, ValueError):
             return {}
 
-    def seek(self, look=False, again=False):
-        """원래 프롬프트를 뒤에서 찾기 시작한다 (크레딧은 들지 않는다). look: 화면까지 견준다."""
+    def seek(self, again=False):
+        """원래 프롬프트와 레퍼런스를 뒤에서 끝까지 찾는다 (크레딧은 들지 않는다)."""
         o = self._need()
         s = o["now"] or o["prev"]
         if not s or self.seeking == o["key"]:
             return
         was = self._finds().get(s["sig"])
         if was and was.get("prompt"):
-            self._fill(o, was)
-            return
-        if not hfcli.find():
+            got = was
+        elif not hfcli.find():
             o["found"] = {"st": "off"}
             return
-        if was and not look and not again and time.time() - was.get("t", 0) < 3600:      # 조금 전에 찾아보고 없던 것
+        elif was and not again and time.time() - was.get("t", 0) < 3600:      # 조금 전에 끝까지 찾아보고 없던 것
             o["found"] = {"st": "miss", **was}
             return
-        o["found"], self.seeking = {"st": "run", "look": look}, o["key"]
-
-        def work():
+        else:
             got = None
+        o["found"], self.seeking, self.stop = {"st": "run", "n": 0}, o["key"], False
+
+        def tell(n):
+            if self.o is o and (o["found"] or {}).get("st") == "run":
+                o["found"]["n"] = n
+                self.api._notify({"type": "seek", "n": n})
+
+        def work(got):
+            st = None
             try:
-                got = hffind.find(s["path"], self._whole(s), look, self.api._log)
-                st = None
+                if not got:
+                    got = hffind.find(s["path"], self._whole(s), hffind.Store(os.path.join(self._dir(), "history.json")), self.api._log, tell, lambda: self.stop)
+                    if not got.get("stopped"):
+                        self._remember(s["sig"], got)
             except hfcli.HfError as e:
-                st = {"st": "off" if e.code in ("none", "login", "workspace") else "err", "why": str(e)}
+                got, st = None, {"st": "off" if e.code in ("none", "login", "workspace") else "err", "why": str(e)}
             except Exception as e:      # noqa: BLE001
                 self.api._log.warning("생성 기록 찾기 오류: %s", e)
-                st = {"st": "err", "why": "생성 기록을 읽지 못했습니다"}
+                got, st = None, {"st": "err", "why": "생성 기록을 읽지 못했습니다"}
             with self._lock:
-                if got:
-                    try:
-                        d = self._finds()
-                        d[s["sig"]] = dict(got, t=int(time.time()))
-                        os.makedirs(self._dir(), exist_ok=True)
-                        with open(self._found_p() + ".tmp", "w", encoding="utf-8") as f:
-                            json.dump(dict(list(d.items())[-500:]), f, ensure_ascii=False)
-                        os.replace(self._found_p() + ".tmp", self._found_p())
-                    except OSError:
-                        self.api._log.warning("찾은 프롬프트를 저장하지 못했습니다")
                 self.seeking = ""
+                if got and got.get("prompt"):
+                    self._fill(o, got)
+                else:
+                    o["found"] = st or {"st": "miss", **(got or {})}
+            self.api._notify({"type": "seek"})
+            if got and got.get("prompt") and o["found"]:
+                self._bring(o, got.get("medias") or {})
+            with self._lock:
                 if self.o is o:
-                    if got and got.get("prompt"):
-                        self._fill(o, got)
-                    else:
-                        o["found"] = st or {"st": "miss", **got}
                     self._store()
             self.api._notify({"type": "seek"})
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, args=(got,), daemon=True).start()
+
+    def halt(self):
+        """그만 찾기."""
+        self.stop = True
+
+    def _remember(self, sig, got):
+        try:
+            d = self._finds()
+            d[sig] = dict(got, t=int(time.time()))
+            os.makedirs(self._dir(), exist_ok=True)
+            with open(self._found_p() + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(dict(list(d.items())[-500:]), f, ensure_ascii=False)
+            os.replace(self._found_p() + ".tmp", self._found_p())
+        except OSError:
+            self.api._log.warning("찾은 프롬프트를 저장하지 못했습니다")
 
     def _whole(self, s):
         m = media.probe(s["path"], self.api._ed.timeline.fps)
@@ -418,8 +443,192 @@ class OrderDesk:
         o["found"] = {"st": "hit", **{k: got.get(k, "") for k in ("at", "model")}, "by": hffind.BY.get(got.get("by"), "")}
         if not o["prompt"].strip():
             o["prompt"] = regen.web(got["prompt"])
+            self._slots(o)
         elif " ".join(o["prompt"].split()) != " ".join(regen.web(got["prompt"]).split()):
             o["found"] = None
+
+    # ── 원래 레퍼런스 (중간본 60-2) ──
+    def _refs_p(self):
+        return os.path.join(self._dir(), "refs.json")
+
+    def _ref_memo(self):
+        """{원래 프롬프트의 표시: {"이미지 1": 경로}} — 한 번 넣은 파일을 그 프롬프트의 레퍼런스로 기억한다."""
+        try:
+            with open(self._refs_p(), encoding="utf-8") as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _slots(self, o):
+        """원래 프롬프트가 부르는 첨부들로 자리를 만든다. 이미 있던 자리의 파일은 그대로 둔다."""
+        was = {(a["orig"]["kind"], a["orig"]["n"]): a for a in o["adds"] if a["type"] == "orig"}
+        rest, new = [a for a in o["adds"] if a["type"] != "orig"], []
+        memo = self._ref_memo().get(_of(o["prompt"].strip()), {})
+        for s in regenrefs.slots(o["prompt"]) if o["kind"] == "redo" else []:
+            if s["frame"]:                                          # NFC가 그때 넣은 시작·끝 화면은 이번 것을 쓴다
+                continue
+            a = was.get((s["kind"], s["n"]))
+            n, who = s["token"][1:], regenrefs.label(s)
+            if a and a["orig"]["line"] != s["line"] and regenrefs.near(a["orig"]["line"], s["line"]):       # 설명을 조금 고친 것: 넣은 파일은 그대로
+                a["who"], a["tag"], a["orig"]["line"] = who, f"원래 {n}" + (f" · {who}" if who else ""), s["line"]
+            if not a or a["orig"]["line"] != s["line"]:
+                a = {"type": "orig", "kind": s["kind"], "path": "", "name": "", "who": who, "take": "", "leave": "", "uid": f"o{s['kind'][0]}{s['n']}", "tag": f"원래 {n}" + (f" · {who}" if who else ""),
+                     "orig": {"kind": s["kind"], "n": s["n"], "line": s["line"]}}
+                if os.path.exists(memo.get(n, "")):
+                    try:
+                        self._put_file(a, memo[n])
+                    except ValueError:
+                        pass
+            new.append(a)
+        if bool(new) != bool(was) or (regenrefs.saved(o["prompt"]) and not new and o["kind"] == "redo" and not o["text"]):                                  # 원래 레퍼런스로 다시 만드는 컷에는 지금 컷의 첫 화면을 넣지 않는다 (잘못 나온 화면에서 다시 시작하지 않게). 다시 넣을 수 있다
+            o["noframe"] = [x for x in o["noframe"] if x != "first"] + (["first"] if new or regenrefs.saved(o["prompt"]) else [])
+        o["adds"] = new + rest
+
+    def _bring(self, o, medias):
+        """기록에 남은 첨부를 받아 빈 자리에 넣는다."""
+        todo = [a for a in o["adds"] if a["type"] == "orig" and not a["path"] and not a.get("media")]
+        if not todo:
+            return
+        o["found"]["refs"] = "run" if any(medias.values()) else "none"
+        self.api._notify({"type": "seek"})
+        ok = 0
+        for a in todo:
+            q = medias.get(a["kind"]) or []
+            x = q[a["orig"]["n"] - 1] if len(q) >= a["orig"]["n"] else None
+            if not x:
+                continue
+            try:
+                if x["url"]:
+                    self._put_file(a, hffind.fetch(x["url"], os.path.join(self._dir(), "refs")))
+                    a["name"] = "생성 기록에서 받음"
+                    self._keep_ref(o, a)
+                else:                                               # 주소가 없으면 Higgsfield에 올라가 있는 것을 그대로 쓴다
+                    a["media"], a["name"] = x["id"], "Higgsfield에 올라가 있는 파일"
+                ok += 1
+            except (ValueError, OSError) as e:
+                self.api._log.warning("원래 첨부를 받지 못함 (%s %d): %s", a["kind"], a["orig"]["n"], e)
+        if o["found"]:
+            o["found"]["refs"] = f"{ok}/{len(todo)}"
+        self.api._log.info("원래 첨부: 자리 %d개 가운데 %d개를 가져옴", len(todo), ok)
+
+    def _put_file(self, a, path):
+        """첨부 자리에 파일을 넣는다 (열어 보고 맞는 파일인지 확인)."""
+        kind = next((k for k, v in EXTS.items() if os.path.splitext(path)[1].lower() in v), "")
+        if kind != a["kind"]:
+            raise ValueError(f"{regen.KIND_KO[a['kind']]} 자리에는 {'·'.join(x[1:] for x in EXTS[a['kind']])} 파일을 넣을 수 있습니다")
+        got = {"path": path, "name": os.path.basename(path)}
+        if kind == "image":
+            f = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+            if f is None:
+                raise ValueError("이미지를 열지 못했습니다")
+            if f.shape[1] / f.shape[0] < .4:
+                raise ValueError("세로로 너무 긴 이미지는 Higgsfield에 올라가지 않습니다 (가로가 세로의 0.4배 이상이어야 합니다)")
+        else:
+            m = media.probe(path, self.api._ed.timeline.fps)
+            if m.kind != kind:
+                raise ValueError("영상이 들어 있지 않은 파일입니다" if kind == "video" else "소리 파일이 아닙니다")
+            got.update(dur=round(m.dur / TPS, 2), size=list(m.size) if m.size else None)
+        a.pop("media", None)
+        a.update(got)
+
+    def _one(self, key):
+        o = self._need()
+        a = next((a for a in o["adds"] if a["uid"] == key), None)
+        if not a:
+            raise ValueError("바꿀 수 없는 첨부입니다")
+        return a
+
+    def _keep_ref(self, o, a):
+        """이 프롬프트의 레퍼런스로 기억한다: 같은 프롬프트로 만든 다른 컷에서 다시 넣지 않아도 된다."""
+        try:
+            d = self._ref_memo()
+            d.setdefault(_of(o["prompt"].strip()), {})[regen.KIND_KO[a["kind"]] + f" {a['orig']['n']}"] = a["path"]
+            os.makedirs(self._dir(), exist_ok=True)
+            with open(self._refs_p(), "w", encoding="utf-8") as f:
+                json.dump(dict(list(d.items())[-300:]), f, ensure_ascii=False)
+        except OSError:
+            self.api._log.warning("레퍼런스를 기억하지 못했습니다")
+
+    def kind_of(self, key):
+        return self._one(key)["kind"]
+
+    def replace(self, key, path):
+        """파일만 바꾼다. 번호와 쓰임은 그대로."""
+        o, a = self._need(), self._one(key)
+        empty = not (a["path"] or a.get("media"))
+        self._put_file(a, path)
+        if a["type"] == "orig":
+            if empty:                                               # 빈 자리를 채운 것: 이 프롬프트의 레퍼런스로 기억한다
+                self._keep_ref(o, a)
+            else:
+                a["swapped"] = True
+        else:
+            a.pop("line", None)
+        self._store()
+        return self.view()
+
+    def toggle(self, key, on):
+        """빼기 · 다시 넣기. 글 속의 번호가 따라간다. 시작·끝 화면도 뺄 수 있다."""
+        o = self._need()
+        if o["kind"] != "redo" and key in ("prev", "nextfirst"):
+            raise ValueError("연결 컷에는 앞뒤 컷의 화면이 꼭 있어야 합니다")
+        was = regenrefs.tokens(o)
+        if key in ("prev", "first", "nextfirst"):
+            o["noframe"] = [x for x in o["noframe"] if x != key] + ([] if on else [key])
+        else:
+            a = self._one(key)
+            if on and sum(x["kind"] == a["kind"] for x in regen.items(o)) >= regen.ADD_MAX[a["kind"]]:
+                raise ValueError(f"{regen.KIND_KO[a['kind']]}는 {regen.ADD_MAX[a['kind']]}개까지 넣을 수 있습니다")
+            a["off"] = not on
+        self._follow(o, was)
+        self._store()
+        return self.view()
+
+    def _follow(self, o, was):
+        """첨부가 달라진 뒤 쓰던 글과 되돌릴 글의 번호를 맞춘다."""
+        o["text"] = regenrefs.follow(o["text"], was, o)
+        if o["back"]:
+            o["back"]["text"] = regenrefs.follow(o["back"]["text"], was, o)
+
+    def idle(self, o):
+        """다시 만들기인데 무엇을 고칠지 알려 준 것이 없는지."""
+        return o["kind"] == "redo" and not (o["why"].get("codes") or (o["why"].get("note") or "").strip() or o["action"].strip() or o["must"].strip() or any(d["on"] for d in o["defects"]) or regenrefs.changes(o))
+
+    def same(self):
+        """원래 프롬프트 그대로 다시 뽑기: 글은 바꾸지 않고 첨부 번호만 맞춘다 (AI 비용 없음)."""
+        o = self._need()
+        if not o["prompt"].strip():
+            raise ValueError("원래 프롬프트가 없습니다")
+        o["drafts"] = []
+        self._sync()
+        mine = [x["title"] for x in regen.items(o) if x["id"] in ("prev", "first", "nextfirst")]
+        self._put(regenrefs.edit_base(o), "same", "원래 프롬프트 그대로입니다. 첨부 번호만 이번 목록에 맞췄습니다." + (f" 이번에 함께 넣는 것({', '.join(mine)})의 설명 줄만 더했습니다. 필요 없으시면 ①에서 빼실 수 있습니다." if mine else ""))
+        o["used"], o["fresh"], o["calm"], o["mend"], o["form"] = [], [], [], None, "orig"
+        self._store()
+        return self.view()
+
+    def _edit(self, o):
+        """원래 프롬프트를 바탕으로 바꿀 것만 고쳐 쓴다 (원래 레퍼런스를 다시 쓸 때)."""
+        made, base = self._basis(o), regenrefs.edit_base(o)
+        hint, see, usd = self._judge_now(o)
+        st, u = self._study(o)
+        usd += u
+        self._say("원래 프롬프트에서 바꿀 것만 고치는 중")
+        asks = self._extra(o, st) + regenrefs.ask(o, base, hint)
+        o["form"] = "orig"
+        g, u = self._rewrite(base, asks, "claude" if self.api.ai_use() == "both" else None)
+        usd += u
+        a, b = ([x for x in t.splitlines() if x.strip()] for t in (base, g["prompt"]))
+        see = see or {"marks": [], "cause": "prompt", "say": g["about"], "fixes": [], "take": "orig", "n": None, "why": [], "draft": ""}
+        see["was"], see["new"] = [x for x in a if x not in b][:8], [x for x in b if x not in a][:8]
+        o["drafts"] = []
+        self._put(g["prompt"], g["who"], g["about"], g["ask"])
+        ids = {p["id"] for p in [*st["pick"], *(st.get("mine") or [])]}
+        o["made"], o["used"], o["fresh"], o["calm"], o["mend"], o["form"] = made, [x for x in g["used"] if x["id"] in ids], g["fresh"], [], see, "orig"
+        self._store()
+        self.api._log.info("원래 프롬프트 고쳐 쓰기: %d줄 바뀜 · 레퍼런스 달라진 것 %d · 약 $%.3f", regen.changed(base, g["prompt"]), len(regenrefs.changes(o)), usd)
+        return dict(self.view(), usd=round(usd, 4))
 
     def _load(self, key):
         """저장해 둔 내용 (53의 sheets는 더 넣은 첨부로 바꾼다). 없으면 빈 것."""
@@ -559,7 +768,7 @@ class OrderDesk:
         e = self._ends(o)
         if not e:
             return ""
-        sh = [a["path"] for a in o["adds"] if a["type"] == "sheet"][:regenscan.SHEETS]
+        sh = [a["path"] for a in o["adds"] if a["type"] == "sheet" and not a.get("off")][:regenscan.SHEETS]
         return hashlib.sha1(json.dumps([[self._shot(o, i)[0]["sig"], round(self._shot(o, i)[1], 2)] for i in e] + sh).encode()).hexdigest()[:12]
 
     def _sync(self):
@@ -606,7 +815,7 @@ class OrderDesk:
             parts.extend([label, aiapi.make_image(still(s["path"], s["size"], t, min(1280, s["size"][0]) // 2 * 2), 1024)])
         add("시작 화면", *self._shot(o, a))
         add("끝 화면", *self._shot(o, b))
-        for x in [x for x in o["adds"] if x["type"] == "sheet"][:regenscan.SHEETS]:
+        for x in [x for x in o["adds"] if x["type"] == "sheet" and not x.get("off")][:regenscan.SHEETS]:
             f = cv2.imdecode(np.fromfile(x["path"], np.uint8), cv2.IMREAD_COLOR)
             if f is not None:
                 parts += ["캐릭터 시트" + (f" ({x['who']})" if x.get("who") else ""), aiapi.make_image(f, 768)]
@@ -793,7 +1002,7 @@ class OrderDesk:
             return {"on": False, "why": why, "usd": 0}
         use = api.ai_use()
         look = bool(self.o) and not self._sync()
-        n = min(SEND_MAX, sum(3 if a["kind"] == "video" else 1 for a in self.o["adds"] if a["kind"] != "audio" and a["type"] != "sheet")) if self.o and self.o["model"] != "kling" else 0
+        n = min(SEND_MAX, sum(3 if a["kind"] == "video" else 1 for a in self.o["adds"] if self._shown(a))) if self.o and self.o["model"] != "kling" else 0
         pvs = [pv for pv in (["claude", "openai"] if use == "both" else [use]) if (api._settings.get(pv) or {}).get("on")]
         cost = lambda pv, size, more=0: aiapi.price(pv, api._feat_model("order", pv), size[0] + more, size[1]) or 0                         # noqa: E731
         fix = sum(cost(pv, regen.SIZE, n * 750) for pv in pvs)
@@ -804,7 +1013,10 @@ class OrderDesk:
         if self.o and pvs:                                          # 성공한 내 프롬프트: 고를 목록과 본문
             k = len(self._near(self.o))
             more += (cost(pvs[0], (0, 0), k * 110) if d else 0) + sum(cost(pv, (0, 0), min(k, regenmine.USE) * 1000) for pv in pvs)
-        usd = more + fix * 1.5 + sum(cost(pv, regenscan.SIZE_READ, n * 750) for pv in pvs)                                                    # 쓰기 + 다시 읽기 + 절반은 한 번 더 고친다
+        if self.o and pvs and regenrefs.editing(self.o):            # 원래 글에서 바꿀 것만: 하나가 한 번 쓰고, 다시 읽지 않는다
+            usd = more / len(pvs) + cost(pvs[0], regen.SIZE, n * 750)
+        else:
+            usd = more + fix * 1.5 + sum(cost(pv, regenscan.SIZE_READ, n * 750) for pv in pvs)                                                    # 쓰기 + 다시 읽기 + 절반은 한 번 더 고친다
         return {"on": True, "why": "", "usd": round(usd + (cost(pvs[0], regenscan.SIZE) if look and pvs else 0) + (cost(pvs[0], regenwhy.SIZE_JUDGE) if self.o and pvs and self._can_judge(self.o) and not self._judged(self.o) else 0), 3), "fix": round(fix, 3), "mend": round(cost(pvs[0], regenwhy.SIZE_JUDGE) + cost(pvs[0], regen.SIZE, n * 750), 3) if pvs else 0, "scan": look}
 
     def view(self):
@@ -812,7 +1024,7 @@ class OrderDesk:
         looked = self._sync()
         m = regen.method(o)
         ca, cb = self._cuts(o)
-        its = [{k: x[k] for k in ("id", "kind", "token", "title", "take", "leave")} for x in regen.items(o)]
+        its = [{k: x.get(k) for k in ("id", "key", "kind", "token", "title", "take", "leave", "off", "empty")} for x in regen.items(o, True)]
         for x in its:
             if x["id"] == "prev":
                 a, b = self._span(o)
@@ -820,7 +1032,7 @@ class OrderDesk:
             elif x["id"].startswith("add"):
                 i = int(x["id"][3:])
                 a = o["adds"][i]
-                x.update(note=a["name"], add=i, len=a.get("dur"), type=a["type"], who=a.get("who", ""), take=a.get("take", ""), leave=a.get("leave", ""), hint=regen.ADD[a["type"]][5], label=regen.ADD[a["type"]][0],
+                x.update(note=a["name"], add=i, len=a.get("dur"), type=a["type"], who=a.get("who", ""), take=a.get("take", ""), leave=a.get("leave", ""), hint=regen.ADD[a["type"]][5], label=regen.ADD[a["type"]][0], line=(a.get("orig") or {}).get("line", ""), tag=a["tag"],
                          std=list(regen.ADD[a["type"]][2:4]))
         start_bad = bool(o["now"]) and m != "extend" and not regen.cont(o, "before") and any(d["on"] and d["at"] < .15 for d in o["defects"])
         notes = regen.notes(o, o["need"], start_bad)
@@ -838,8 +1050,8 @@ class OrderDesk:
                 "models": [[k, v["name"]] for k, v in regen.MODELS.items()], "model": o["model"], "res": o["res"], "ress": md["res"], "secs": [md["min"], md["max"]], "sec": o["sec"],
                 "can_sound": md["sound"], "sound": o["sound"], "ratio": o["ratio"], "before": o["before"], "after": o["after"], "auto": o["auto"], "room": o["room"], "place": place, "cut": [ca, cb],
                 "room_by": o["room_by"], "keep": list(self._room(o)) if o["kind"] == "link" and not o["mid"] else [0, 0], "pre": self.pre(), "scan": [dict(r, name=regenscan.KIND[r["kind"]]) for r in o["fixes"]], "looked": looked and bool(self._ends(o)), "apart": self._apart(o), "why": {"codes": o["why"].get("codes") or [], "note": o["why"].get("note", "")}, "reasons": list(regenwhy.REASON.items()), "mend": o["mend"], "found": o["found"], "cands": len(self.api._dict.drafts.cands()),
-                "method": regen.METHODS[m][0], "method_why": regen.METHODS[m][1] if m != "frames" or regen.cont(o, "before") else "이 컷의 첫 화면에서 시작합니다.",
-                "items": its, "add_ok": m != "frames", "add_types": [[k, v[0], v[2] or "무엇을 가져올지 직접 씁니다"] for k, v in regen.ADD.items()], "notes": notes, "mid": bool(o["mid"]),
+                "method": regen.METHODS[m][0], "method_why": "원래 프롬프트와 레퍼런스로 다시 만듭니다. 바꿀 것만 바꾸시면 됩니다." if m == "ref" and regenrefs.editing(o) else "아래 첨부를 참고해 만듭니다." if m == "ref" and "first" in o["noframe"] else regen.METHODS[m][1] if m != "frames" or regen.cont(o, "before") else "이 컷의 첫 화면에서 시작합니다.",
+                "items": its, "add_ok": m != "frames", "add_types": [[k, v[0], v[2] or "무엇을 가져올지 직접 씁니다"] for k, v in regen.ADD.items() if k != "orig"], "editing": regenrefs.editing(o), "idle": self.idle(o), "notes": notes, "mid": bool(o["mid"]),
                 "defects": o["defects"], "prompt": o["prompt"], "action": o["action"], "text": o["text"], "how": o["how"], "about": o["about"], "ask": o["ask"], "answers": o["answers"], "qa": o["qa"], "back": bool(o["back"]),
                 "drafts": [d["who"] for d in o["drafts"]], "check": self.checks(), "left": regen.leftovers(o["text"]), "ai": self.ai_info(), "refs": self._refs(o), "denied": self._denied(o), "new": o["new"], "pick": o["pick"], "takes": self._takes(), "folder": o["folder"], "saved": bool(self.api._ed.path)}
 
@@ -849,6 +1061,11 @@ class OrderDesk:
         out = regen.check(o["text"], o, self.api._dict.words(o["text"]))
         if not out:
             return out
+        if o["form"] == "orig" and o["prompt"].strip():              # 원래 프롬프트에 본디 있던 말의 주의는 접는다 (이미 영상을 만든 글)
+            base = {(c["t"], c["hit"]) for c in regen.check(regenrefs.edit_base(o), o, self.api._dict.words(o["prompt"])) if c["lv"] == "warn"}
+            kept = [c for c in out if c["lv"] == "warn" and (c["t"], c["hit"]) in base]
+            if kept:
+                out = [c for c in out if c not in kept] + [{"lv": "ok", "t": f"원래 프롬프트에 본디 있던 말의 주의 {len(kept)}개는 접어 두었습니다", "hit": ", ".join(dict.fromkeys(c["hit"] for c in kept if c["hit"])), "more": [f"{c['hit']} — {c['t']}" for c in kept]}]
         off = {tuple(x) for x in o["calm"]}                          # AI가 이 컷과 상관없다고 본 주의는 한 줄로 접는다
         calm = [c for c in out if c["lv"] == "warn" and (c["t"], c["hit"]) in off]
         if calm:
@@ -874,7 +1091,7 @@ class OrderDesk:
         o = self._need()
         if iid.startswith("add"):
             a = o["adds"][int(iid[3:])]
-            if a["kind"] == "audio":
+            if a["kind"] == "audio" or not a["path"]:
                 return ""
             f = still(a["path"], a["size"], a["dur"] / 2, min(480, a["size"][0]) // 2 * 2) if a["kind"] == "video" else cv2.imdecode(np.fromfile(a["path"], np.uint8), cv2.IMREAD_COLOR)
             if f is None:
@@ -897,6 +1114,8 @@ class OrderDesk:
         o = self._need()
         if "add" in x:
             p = o["adds"][x["add"]]["path"]
+            if not p:
+                raise ValueError(f"{x['token']} {x['title']}: 파일이 비어 있습니다. ①에서 파일을 넣거나 빼 주세요")
             st = os.stat(p)
             return ("add", p, st.st_size, int(st.st_mtime))
         side, t = self._shot(o, x["id"])
@@ -971,6 +1190,7 @@ class OrderDesk:
     def set(self, vals):
         o = self._need()
         with self._lock:
+            had = regenrefs.tokens(o) if o["form"] == "orig" and {"model", "before", "after", "apart"} & set(vals) else None
             if {"model", "sec", "before", "after", "room"} & set(vals):          # 자리가 달라지면 잰 것을 버린다
                 o["looks"], o["pick"], o["new"] = {}, "", None
             if "model" in vals and vals["model"] in regen.MODELS and vals["model"] != o["model"]:
@@ -1017,6 +1237,10 @@ class OrderDesk:
                 o["must"] = " ".join(str(vals["must"]).split())[:120]
             if "prompt" in vals and str(vals["prompt"]).strip() != o["prompt"].strip():
                 o["found"] = None                                     # 직접 고치신 글
+                o["prompt"] = str(vals["prompt"])[:20000]
+                was = regenrefs.tokens(o)
+                self._slots(o)
+                self._follow(o, was)
             for k in ("prompt", "action"):
                 if k in vals:
                     o[k] = str(vals[k])[:20000]
@@ -1028,8 +1252,12 @@ class OrderDesk:
             for i, k, w in vals.get("add") or []:
                 if k in ("who", "take", "leave") and 0 <= int(i) < len(o["adds"]):
                     o["adds"][int(i)][k] = " ".join(str(w).split())[:30 if k == "who" else 200]
-            if "drop" in vals:
-                o["adds"].pop(int(vals["drop"]))
+            if "type" in vals:                                        # 끌어다 놓은 첨부가 무엇인지
+                i, typ = int(vals["type"][0]), vals["type"][1]
+                a = o["adds"][i]
+                if a["type"] != "orig" and typ in regen.ADD and regen.ADD[typ][1] in (a["kind"], "any") and typ != "orig":
+                    a.update(type=typ, take=regen.ADD[typ][2], leave=regen.ADD[typ][3])
+                    a.pop("line", None)
             for i, w in vals.get("answer") or []:
                 if 0 <= int(i) < len(o["answers"]):
                     o["answers"][int(i)] = str(w)[:400]
@@ -1042,6 +1270,8 @@ class OrderDesk:
             if "text" in vals:
                 o["text"] = str(vals["text"])[:30000]
                 o["how"] = vals.get("how") or o["how"] or "hand"
+            if had is not None:                                     # 원래 프롬프트를 바탕으로 쓴 글은 시작·끝 화면이 들고 날 때도 번호를 맞춘다
+                self._follow(o, had)
             self._store()
         return self.view()
 
@@ -1054,27 +1284,30 @@ class OrderDesk:
         if not kind or (want != "any" and kind != want):
             k = want if want != "any" else None
             raise ValueError(f"{name}에는 {'·'.join(x[1:] for v in ([EXTS[k]] if k else EXTS.values()) for x in v)} 파일을 넣을 수 있습니다")
-        a = {"type": typ, "kind": kind, "path": path, "name": os.path.basename(path), "who": "", "take": take, "leave": leave}
-        if kind == "image":
-            f = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
-            if f is None:
-                raise ValueError("이미지를 열지 못했습니다")
-            if f.shape[1] / f.shape[0] < .4:
-                raise ValueError("세로로 너무 긴 이미지는 Higgsfield에 올라가지 않습니다 (가로가 세로의 0.4배 이상이어야 합니다)")
-        else:
-            m = media.probe(path, self.api._ed.timeline.fps)
-            if m.kind != kind:
-                raise ValueError("영상이 들어 있지 않은 파일입니다" if kind == "video" else "소리 파일이 아닙니다")
-            a.update(dur=round(m.dur / TPS, 2), size=list(m.size) if m.size else None)
-        if any(x["path"] == path for x in o["adds"]):
+        twin = next((x for x in o["adds"] if x["path"] == path), None)
+        if twin:
+            if twin.get("off"):
+                return self.toggle(twin["uid"], True)
             raise ValueError("이미 넣은 파일입니다")
+        a = {"type": typ, "kind": kind, "path": path, "name": os.path.basename(path), "who": "", "take": take, "leave": leave, "uid": f"n{int(time.time() * 1000):x}{len(o['adds'])}"}
+        self._put_file(a, path)
+        names, tag = {x["tag"] for x in o["adds"]}, os.path.splitext(a["name"])[0]
+        a["tag"] = tag if tag not in names else f"{tag} ({len(names)})"
         if sum(x["kind"] == kind for x in regen.items(dict(o, model="seedance"))) >= regen.ADD_MAX[kind]:
             raise ValueError(f"{regen.KIND_KO[kind]}는 {regen.ADD_MAX[kind]}개까지 넣을 수 있습니다")
+        was = regenrefs.tokens(o)
         o["adds"].append(a)
+        if o["text"].strip():
+            self._follow(o, was)
         self._store()
         return self.view()
 
     # ── 프롬프트 ──
+    @staticmethod
+    def _shown(a):
+        """AI에게 보일 첨부: 장소·소품·동작과, 원래 레퍼런스 가운데 파일을 바꾼 것 (시트와 소리는 보내지 않는다)."""
+        return not a.get("off") and bool(a["path"]) and a["kind"] != "audio" and a["type"] != "sheet" and (a["type"] != "orig" or bool(a.get("swapped")))
+
     def _put(self, text, how, about="", ask=()):
         o = self._need()
         if o["text"].strip() and o["text"] != text:
@@ -1088,7 +1321,8 @@ class OrderDesk:
         o = self._need()
         o["drafts"] = []
         self._sync()
-        r = self._put(regen.base(o), "base")
+        o["form"] = ""
+        r = self._put(regenrefs.settle(regen.base(o), o) if any(a["type"] == "orig" for a in o["adds"]) else regen.base(o), "base")
         o["used"], o["fresh"], o["calm"], o["mend"] = [], [], [], None      # 틀로 채운 글은 사전을 참고한 글이 아니다
         self._store()
         return dict(r, refs=self._refs(o), check=self.checks())
@@ -1122,7 +1356,8 @@ class OrderDesk:
         """AI에게 보낼 글과 작은 화면들 (파일 이름·경로 없음)."""
         o = self._need()
         self._sync()
-        out = [regen.brief(o, o["need"])]
+        edit = o["form"] == "orig"
+        out = [regen.brief(o, o["need"], edit)]
         w = regenwhy.told(o["why"].get("codes"), o["why"].get("note")) if o["kind"] == "redo" else ""
         if w:
             out[0] += "\n\n" + w
@@ -1140,7 +1375,7 @@ class OrderDesk:
         left = SEND_MAX
         for x in regen.items(o):                                    # 더 넣은 첨부: 장소·소품·동작 (시트와 소리는 보내지 않는다)
             a = o["adds"][x["add"]] if "add" in x else None
-            if not a or a["type"] == "sheet" or a["kind"] == "audio" or left <= 0:
+            if not a or not self._shown(a) or left <= 0:
                 continue
             for i, q in enumerate((.1, .5, .9) if a["kind"] == "video" else (0,)):
                 f = still(a["path"], a["size"], a["dur"] * q, min(1280, a["size"][0]) // 2 * 2) if a["kind"] == "video" else cv2.imdecode(np.fromfile(a["path"], np.uint8), cv2.IMREAD_COLOR)
@@ -1156,7 +1391,7 @@ class OrderDesk:
             if len(ln) > 8 and not regen.TOKEN.search(ln):
                 a = o["adds"][x["add"]]
                 a.update(line=ln, line_of=regen.mark(a))
-        g["prompt"] = regen.refit(g["prompt"], o)
+        g["prompt"] = regen.web(g["prompt"]).strip() if o["form"] == "orig" else regen.refit(g["prompt"], o)
         return g
 
     def ai(self):
@@ -1165,6 +1400,14 @@ class OrderDesk:
         i = self.ai_info()
         if not i["on"]:
             raise ValueError(i["why"])
+        if regenrefs.editing(o):
+            was = o["form"]
+            try:
+                return self._edit(o)
+            except Exception:
+                o["form"] = was
+                raise
+        o["form"] = ""
         parts, got = self.parts(), []
         api, made = self.api, self._basis(o)
         hint, see, usd = self._judge_now(o)
@@ -1292,6 +1535,8 @@ class OrderDesk:
         now, was = o["now"], o["why"].get("judge")
         j, usd = self._judge(regen.web(o["prompt"]).strip(), w, round(now["b"] - now["a"], 1), lambda: self._clip_shots(now["path"], now["a"], now["b"]), "now:" + o["key"], self.short(), was)
         o["why"]["judge"] = j
+        if regenrefs.editing(o):                                    # 견준 것은 원래 글의 번호이고, 고칠 글은 이번 번호다
+            j = regenrefs.renumber(j, o)
         return "지금 컷과 원래 프롬프트를 견준 결과\n" + (regenwhy.fix_text(j) if j["fixes"] else j["say"] + "\n" + regenwhy.fix_text(j)), self._found(j, w, "now"), usd
 
     @staticmethod
@@ -1344,7 +1589,7 @@ class OrderDesk:
         """지금 글의 일부만 고쳐 받기 (검사에 새로 걸리면 한 번 더) → (답, 쓴 돈)."""
         o, usd, best = self._need(), 0.0, None
         parts = self.parts() + asks
-        old = {(c["t"], c["hit"]) for c in regen.check(before, o) if c["lv"] == "bad"}
+        old = {(c["t"], c["hit"]) for c in regen.check(before, o) if c["lv"] == "bad" and not c.get("gone")}
         for _n in range(2):
             rs = self._ask(parts, only)
             usd += sum(r.get("usd") or 0 for r in rs)
@@ -1484,6 +1729,8 @@ class OrderDesk:
         if "add" in x:
             add = o["adds"][x["add"]]
             src = add["path"]
+            if not src:
+                return "", "파일이 비어 있습니다" if not add.get("media") else "Higgsfield에 올라가 있는 파일이라 폴더에는 모을 수 없습니다", False
             out = os.path.join(d, x["token"][1:] + os.path.splitext(src)[1].lower())
             shutil.copyfile(src, out)
             if x["kind"] == "image":

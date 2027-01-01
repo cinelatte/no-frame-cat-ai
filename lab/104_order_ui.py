@@ -26,12 +26,8 @@ for _ in range(60):
         time.sleep(.5)
 OLD = """SEEDANCE 2.5 · 480p (Draft) · 10 seconds · 24 fps · ONE CONTINUOUS SHOT, no cuts.
 
-REFERENCES
-<<<image_1>>> — the first frame.
-<<<image_2>>> — the general's face.
-
 THE GENERAL
-A male army general, the man in <<<image_1>>> and <<<image_2>>>.
+A male army general, about fifty years old.
 
 CAMERA
 The camera is locked off.
@@ -87,10 +83,7 @@ try:
     page.get_by_text("다음: 프롬프트").click(); wait(); check("AI를 끄면 누를 수 없고 이유가 보임", ck("#odAi").is_disabled() and "odAi" and ck(".odG .note").first.is_visible())
     page.click("#odBase"); idle(); wait(); v = od(); t = v["text"]
     check("기본 틀: 머리줄·첨부·결함·원래 글", t.startswith("SEEDANCE 2.5 · 480p (Draft) · 4 seconds · 16:9") and "@동영상 1 — the shot to extend" in t and "THE GENERAL" in t and "10 seconds" not in t and "FAIL TEST" not in t and "POSITIVE CONSTRAINTS" in t and "No music, no music effects, only SFX." in t)
-    check("원래 첨부를 가리키는 말을 알림", v["left"] == ["이미지 1", "이미지 2"] and any(c["lv"] == "bad" for c in v["check"]), v["left"]); page.screenshot(path=OUT + "/4_base.png")
-    for x in v["left"]:
-        ck(f'[data-odswap="{x}"]').select_option(v["items"][0]["token"]); idle(); wait(300)
-    v = od(); check("고르면 이번 번호로 바뀌고 고칠 것이 없음", not v["left"] and not [c for c in v["check"] if c["lv"] == "bad"], [c for c in v["check"] if c["lv"] == "bad"])
+    page.screenshot(path=OUT + "/4_base.png"); check("기본 틀에 고칠 것이 없음", not v["left"] and not [c for c in v["check"] if c["lv"] == "bad"], [c for c in v["check"] if c["lv"] == "bad"])
     ck("#odText").fill(v["text"] + "\nHe walks toward the wall at 9 seconds with blood."); wait(1200)
     lv = [(c["lv"], c["hit"]) for c in od()["check"] if c["lv"] != "ok"]; check("직접 고치면 바로 검사: 시간·직접적인 말·주의할 말", ("bad", "9") in lv and ("ok", "blood") in [(c["lv"], c["hit"]) for c in od()["check"]] and ("warn", "toward") in lv, lv)
     page.screenshot(path=OUT + "/5_check.png"); ck("#odText").fill(v["text"]); wait(1200)

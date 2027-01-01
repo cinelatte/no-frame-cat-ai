@@ -41,9 +41,10 @@ class Dialogs:
     def open_image(self, start):
         return os.environ.get("NFC_DEV_IMAGE") or None
 
-    def open_ref(self, start, kind):                     # 시험: NFC_DEV_REF="image=길;video=길;audio=길"
+    def open_ref(self, start, kind, many=False):                     # 시험: NFC_DEV_REF="image=길;video=길;audio=길"
         d = dict(p.split("=", 1) for p in (os.environ.get("NFC_DEV_REF") or "").split(";") if "=" in p)
-        return d.get("image" if kind == "any" else kind) or None
+        r = d.get("image" if kind == "any" else kind)
+        return (r.split("+") if many else [r.split("+")[0]]) if r else None
 
     def open_project(self, start):
         return os.environ.get("NFC_DEV_OPEN") or None
@@ -125,6 +126,15 @@ if os.environ.get("NFC_DEV_FAKE_AI"):            # 시험: 진짜 API 대신 가
                                  "cause": "luck" if luck else "prompt", "say": "손을 언제 어디까지 내리는지가 분명하지 않아 중간에서 멈췄습니다." if not luck else "빛에 대한 문장은 분명하게 적혀 있습니다.",
                                  "fixes": [{"text": ln[0], "how": "2초에 손이 연단 뒤로 완전히 사라진다고 쓴다"}], "lesson": {"word": "lowers his hand", "what": "손이 중간에서 멈춤", "how": "몇 초에 손이 화면에서 사라지는지로 쓰기"},
                                  "same": 1 if _tn["j"] > 1 else 0}, ensure_ascii=False)
+            elif _json.dumps("원래 프롬프트를 바탕으로 이번에 바꿀 것만")[1:-1] in s:       # 원래 프롬프트 고쳐 쓰기 (60-2)
+                import re as _re
+                q = [x["text"] for m in body["messages"] for x in m["content"] if x.get("text", "").startswith(("원래 프롬프트 (번호는", "방금 고친 프롬프트\n"))]
+                p = q[-1].split("\n", 1)[1]
+                p = "\n".join(_re.sub(r"[^.\n]*\[뺀 레퍼런스: [^\]]+\][^.\n]*\.?", "", x) for x in p.splitlines())
+                ln = next((x for x in p.splitlines() if x.startswith("He ")), "")
+                if ln: p = p.replace(ln, "By 2.0 s his right hand is gone below the lectern, on the left side of the frame.")
+                t = _json.dumps({"prompt": p, "about": "손이 언제 사라지는지 적고, 뺀 레퍼런스를 말하던 문장을 지웠습니다.", "ask": [], "lines": [], "fresh": [],
+                                 "used": [{"id": i, "how": "손이 멈추는 순간을 먼저 적은 순서"} for i in _tn.get("ids", [])[:1]] + ([{"id": "내 1", "how": "손이 화면에서 사라지는 때를 적은 방식"}] if _json.dumps("(이 사용자가 만들어 영화에 넣은")[1:-1] in s else [])}, ensure_ascii=False)
             elif _json.dumps("만든 영상에서 지켜지지 않은 문장만 고치는")[1:-1] in s:
                 p = next(x["text"] for m in body["messages"] for x in m["content"] if x.get("text", "").startswith("지금 프롬프트\n")).split("\n", 1)[1]
                 ln = next((x for x in p.splitlines() if x.startswith(("He ", "By 2."))), "")

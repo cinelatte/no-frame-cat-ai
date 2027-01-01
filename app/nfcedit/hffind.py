@@ -1,12 +1,14 @@
-"""NFC 밖에서 만든 컷의 프롬프트를 Higgsfield 생성 기록에서 찾는다 (중간본 60-1). 크레딧은 들지 않는다.
+"""NFC 밖에서 만든 컷의 프롬프트와 첨부를 Higgsfield 생성 기록에서 찾는다 (중간본 60-1, 60-2). 크레딧은 들지 않는다.
 
-공식 CLI의 `generate list`(최근 것만)와 `generate get`만 쓴다. 영상 파일은 보내지 않는다. 짝짓는 순서:
-1. 파일 이름에 작업 번호가 있으면(hf_날짜_시각_번호.mp4, 웹에서 받은 이름 그대로) 그 작업을 바로 연다. 오래된 것도 된다.
-2. 이름을 바꿨으면: 최근 영상들의 파일 크기를 물어 지금 파일과 1바이트까지 같은 것.
-3. 다시 압축하거나 키운 파일이면(사용자가 누를 때만): 길이가 같은 것들의 작은 영상에서 세 곳의 화면을 견준다.
+공식 CLI의 `generate list`와 `generate get`만 쓴다. 영상 파일은 보내지 않는다. 짝짓는 순서 (모두 저절로):
+1. 파일 이름에 작업 번호가 있으면(hf_날짜_시각_번호.mp4) 그 작업을 바로 연다. 오래된 것도 된다.
+2. 이름을 바꿨으면 최근 100개에서 파일 크기가 1바이트까지 같은 것 → 없으면 처음부터 끝까지 화면이 같은 것(키우거나 다시 압축한 파일).
+3. 없으면 200 · 300…개로 늘려 받아 새로 나온 것만, 그다음 전에 받아 쌓아 둔 것.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import subprocess
@@ -19,10 +21,11 @@ import numpy as np
 
 from . import hfcli, media, prep
 
-SIZES = (100, 50, 20)                # 한 번에 받을 기록 수 (CLI에는 다음 쪽이 없다)
-LOOK = 16                            # 화면까지 견주는 수
-SAME = .985                          # 세 곳의 화면이 모두 이만큼 같아야 한다
-BY = {"id": "파일 이름의 작업 번호", "bytes": "파일 크기가 똑같은 기록", "look": "화면이 같은 기록"}
+STEP = 100                           # 한 번에 늘려 받는 수. CLI에는 다음 쪽이 없어 100 · 200 · 300…으로 받고 새로 나온 것만 본다
+KEEP = 5000                          # PC에 쌓아 두는 기록 수
+LOOKS = 12                           # 처음부터 끝까지 견주는 화면 수
+SAME, LOW = .985, .9                 # 거의 모든 화면이 SAME 이상, 가장 다른 화면도 LOW 이상이면 같은 영상
+BY = {"id": "파일 이름의 작업 번호", "bytes": "파일 크기가 똑같은 기록", "look": "처음부터 끝까지 화면이 같은 기록"}
 _len = {}                            # 주소 → 파일 크기 (이번에 켠 동안)
 
 
@@ -63,22 +66,68 @@ def record(d):
             "model": str(_first(d, ("display_name", "model", "job_set_type", "job_type")) or "")}
 
 
-def one(job, log=None):
+def raw(job, log=None):
     d = hfcli.js(hfcli.run(["generate", "get", job, "--json"], 30, log))
-    return record(d[0] if isinstance(d, list) and d else d)
+    d = d[0] if isinstance(d, list) and d else d
+    return d["job"] if isinstance(d, dict) and isinstance(d.get("job"), dict) else d
 
 
-def history(log=None):
-    """최근에 만든 영상들 (새것부터)."""
-    for n in SIZES:
-        try:
-            d = hfcli.js(hfcli.run(["generate", "list", "--video", "--size", str(n), "--json"], 45, log))
-            break
-        except hfcli.HfError as e:
-            if e.code != "bad" or n == SIZES[-1]:
-                raise
+def history(n, log=None):
+    """최근에 만든 영상 n개 (새것부터)."""
+    d = hfcli.js(hfcli.run(["generate", "list", "--video", "--size", str(n), "--json"], 60, log))
     rows = d if isinstance(d, list) else next((v for _k, v in hfcli._walk(d) if isinstance(v, list)), []) if d else []
     return [r for r in map(record, rows) if r]
+
+
+def medias(d):
+    """작업에 쓴 첨부 {"image": [{url, id}], "video": …, "audio": …} — 넣은 차례대로. 모양을 정확히 모르므로 이름과 주소로 읽는다."""
+    out, seen = {"image": [], "video": [], "audio": []}, set()
+
+    def kind_of(*names):
+        for x in names:
+            m = re.search(r"image|photo|picture|video|audio|voice|sound", str(x or "").lower())
+            if m:
+                return {"photo": "image", "picture": "image", "voice": "audio", "sound": "audio"}.get(m[0], m[0])
+        return ""
+
+    def leaf(v):
+        """{url, id, 종류를 말하는 글}"""
+        if isinstance(v, str):
+            return {"url": v if hfcli.good_url(v) else "", "id": v if hfcli.UUID.fullmatch(v) else "", "say": []}
+        got = {"url": "", "id": "", "say": []}
+        for k, x in v.items():
+            if isinstance(x, dict):
+                q = leaf(x)
+                got = {"url": got["url"] or q["url"], "id": got["id"] or q["id"], "say": got["say"] + q["say"] + [k]}
+            elif isinstance(x, str):
+                if hfcli.good_url(x) and not re.search("thumb|preview|min_|poster", k):
+                    got["url"] = got["url"] or x
+                elif hfcli.UUID.fullmatch(x) and re.search("id$|value", k):
+                    got["id"] = got["id"] or x
+                elif re.search("type|kind|role", k):
+                    got["say"].append(x)
+        return got
+
+    def take(v, hint):
+        q = leaf(v)
+        ext = os.path.splitext(q["url"].split("?")[0])[1].lower()
+        kind = kind_of(*q["say"], hint, {".mp4": "video", ".mov": "video", ".webm": "video", ".mp3": "audio", ".wav": "audio", ".m4a": "audio"}.get(ext, "image" if ext in (".png", ".jpg", ".jpeg", ".webp") else ""))
+        mark = q["id"] or q["url"]
+        if kind and mark and not {q["id"], q["url"]} & seen:
+            seen.update(x for x in (q["id"], q["url"]) if x)
+            out[kind].append({"url": q["url"], "id": q["id"]})
+    for k, v in ((d or {}).get("params") or {}).items():
+        if re.search("image|video|audio|media|reference|input", k) and isinstance(v, (list, dict, str)):
+            for x in v if isinstance(v, list) else [v]:
+                if isinstance(x, (dict, str)):
+                    take(x, k)
+    return out
+
+
+def shape(d):
+    """기록의 모양만 (값 없이) — 읽지 못했을 때 고칠 수 있게 기록에 남긴다."""
+    p = (d or {}).get("params") or {}
+    return ", ".join(k + ("[" + "·".join(sorted(v[0]))[:120] + "]" if isinstance(v, list) and v and isinstance(v[0], dict) else "[]" if isinstance(v, list) else "") for k, v in sorted(p.items()))[:700]
 
 
 def size_of(url):
@@ -103,63 +152,154 @@ def _eye(src, t):
 
 
 def alike(a, b):
-    """두 묶음의 화면이 얼마나 같은지 0~1 (가장 다른 곳의 값). 밝기·색을 만진 것은 같게 본다."""
+    """같은 때의 화면 묶음 둘이 같은 영상인지 → (열에 여덟은 이만큼 같음, 가장 다른 곳). 밝기·색·크기를 만진 것은 같게 본다."""
     q = []
     for x, y in zip(a, b):
-        if x is None or y is None or x.std() < 1 or y.std() < 1:
-            return 0.0
-        q.append(float(np.corrcoef(x, y)[0, 1]))
-    return min(q) if q else 0.0
+        if x is None or y is None:
+            q.append(0.0)
+        elif x.std() < 2 and y.std() < 2:                           # 둘 다 검은 화면: 견줄 것이 없다
+            continue
+        else:
+            q.append(float(np.corrcoef(x, y)[0, 1]) if min(x.std(), y.std()) > .5 else 0.0)
+    return (sorted(q)[len(q) // 5], min(q)) if len(q) >= max(1, len(a) // 4) else (0.0, 0.0)
 
 
-def _full(r, log):
-    """목록의 프롬프트는 잘려 있을 수 있어 그 작업을 열어 전문을 받는다."""
-    try:
-        x = one(r["id"], log)
-    except hfcli.HfError:
-        x = None
-    best = x if x and len(x["prompt"]) >= len(r["prompt"]) else r
-    return dict(r, prompt="" if best["cut"] and best is r else best["prompt"], model=r["model"] or best["model"], at=r["at"] or best["at"])
+class Store:
+    """받은 기록을 PC에 쌓아 둔다: 지금의 최근 컷이 나중에 한도 밖으로 밀려나도 찾을 수 있게."""
+
+    def __init__(self, path=""):
+        self.path, self.d = path, {}
+        try:
+            with open(path, encoding="utf-8") as f:
+                d = json.load(f)
+            self.d = d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            pass
+
+    def add(self, rows):
+        for r in rows:
+            was = self.d.get(r["id"]) or {}
+            self.d[r["id"]] = {**was, **{k: v for k, v in r.items() if v or k not in was}}
+
+    def save(self):
+        if not self.path:
+            return
+        keep = sorted(self.d.values(), key=lambda r: -r["at"])[:KEEP]
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({r["id"]: r for r in keep}, f, ensure_ascii=False)
+        os.replace(self.path + ".tmp", self.path)
 
 
-def find(path, dur, look=False, log=None):
-    """path(길이 dur초)를 만든 기록 → {prompt, model, at, by} 또는 {"miss": 살펴본 수, "more": 화면으로 더 찾아볼 수 있는지}."""
-    hit = None
+def _pick(hits, log):
+    """화면이 같은 기록들 가운데 원래 프롬프트가 있는 것 (업스케일한 기록에는 없을 수 있다)."""
+    best = None
+    for r in hits:
+        try:
+            d = raw(r["id"], log)
+            x = record(d)
+        except hfcli.HfError as e:
+            if e.code in ("login", "none", "workspace"):
+                raise
+            d, x = None, None
+        if not x or len(x["prompt"]) < len(r["prompt"]):
+            x = dict(r, prompt="" if r["cut"] else r["prompt"])      # 전문을 받지 못하면 잘린 글은 쓰지 않는다
+        if x["prompt"]:
+            got = dict(x, model=x["model"] or r["model"], at=x["at"] or r["at"], medias=medias(d), shape=shape(d))
+            if best is None or sum(map(len, got["medias"].values())) > sum(map(len, best["medias"].values())):
+                best = got
+    return best
+
+
+def find(path, dur, store=None, log=None, tell=None, stop=None):
+    """path(길이 dur초)를 만든 기록 → {prompt, model, at, by, medias} 또는 {"miss": 살펴본 수}. 불러온 영상과 화면이 같은 생성 영상은 하나뿐이므로 그것을 찾으면 끝이다.
+    tell(살펴본 수): 창에 알림. stop(): 사용자가 그만 찾기를 눌렀는지."""
+    store, seen, tell, stop = store or Store(), set(), tell or (lambda n: None), stop or (lambda: False)
     m = hfcli.UUID.search(os.path.basename(path))
+
+    def done(hits, by):
+        hit = _pick(hits, log) if hits else None
+        if hit and log:
+            log.info("생성 기록 찾기: %s · 살펴본 기록 %d개 · 첨부 %s · 기록의 모양 %s", BY[by], len(seen), {k: len(v) for k, v in hit["medias"].items()}, hit["shape"])
+        return hit and {"prompt": hit["prompt"], "model": hit["model"], "at": time.strftime("%Y-%m-%d %H:%M", time.localtime(hit["at"])) if hit["at"] else "", "by": by, "medias": hit["medias"]}
     if m:
         try:
-            hit = one(m[0], log)
+            got = done([{"id": m[0], "prompt": "", "cut": False, "model": "", "at": 0}], "id")
         except hfcli.HfError as e:
             if e.code != "bad":
                 raise
-    by, rows = "id", []
-    if not (hit and hit["prompt"]):
-        rows = history(log)
-        size, mine = os.path.getsize(path), os.path.getmtime(path)
-        rows.sort(key=lambda r: (abs(r["dur"] - dur) > 1.01 if r["dur"] else 0, abs(r["at"] - mine)))
-        hit, by = next((r for r in rows if m and r["id"].lower() == m[0].lower()), None), "id"
-        if not hit:
-            by = "bytes"
-            with ThreadPoolExecutor(8) as ex:
-                for i in range(0, len(rows), 16):
-                    part = [r for r in rows[i:i + 16] if r["url"]]
-                    hit = next((r for r, n in zip(part, ex.map(lambda r: size_of(r["url"]), part)) if n == size), None)
-                    if hit:
-                        break
-        if not hit and look:
-            by, at = "look", [dur * k for k in (.08, .5, .92)]
-            near = [r for r in rows if (r["small"] or r["url"]) and (not r["dur"] or abs(r["dur"] - dur) < .6)][:LOOK]
-            me = [_eye(path, t) for t in at]
-            with ThreadPoolExecutor(4) as ex:
-                q = list(ex.map(lambda r: alike(me, [_eye(r["small"] or r["url"], t) for t in at]), near))
-            k = int(np.argmax(q)) if q else -1
-            if log:
-                log.info("생성 기록 찾기: 화면을 견준 것 %d개, 가장 같은 값 %.3f", len(q), q[k] if q else 0)
-            hit = near[k] if q and q[k] >= SAME else None
-        if hit:
-            hit = _full(hit, log)
-    if log:
-        log.info("생성 기록 찾기: %s (살펴본 기록 %d개)", BY[by] if hit else "없음", len(rows))
-    if not hit or not hit["prompt"]:
-        return {"miss": len(rows), "blank": bool(hit), "more": not look and not hit and bool(rows)}
-    return {"prompt": hit["prompt"], "model": hit["model"], "at": time.strftime("%Y-%m-%d %H:%M", time.localtime(hit["at"])) if hit["at"] else "", "by": by}
+            got = None
+        if got:
+            return got
+    size = os.path.getsize(path)
+    at = [dur * (.04 + .92 * k / (LOOKS - 1)) for k in range(LOOKS)]
+    mine = []
+
+    def among(rows):
+        """이 기록들 가운데 같은 영상."""
+        new = [r for r in rows if r["id"] not in seen and (r["small"] or r["url"])]
+        seen.update(r["id"] for r in rows)
+        tell(len(seen))
+        new = [r for r in new if not r["dur"] or abs(r["dur"] - dur) < 1.01]
+        with ThreadPoolExecutor(8) as ex:
+            for r, n in zip(new, ex.map(lambda r: r.get("n") or size_of(r["url"]) if r["url"] else 0, new)):
+                r["n"] = n
+        store.add(new)
+        same = [r for r in new if r["n"] == size]
+        got = done(same, "bytes")
+        if got or stop():
+            return got
+        if not mine:
+            mine.extend(_eye(path, t) for t in at)
+        mid = LOOKS // 2
+        src = lambda r: r["small"] or r["url"]                                          # noqa: E731
+        with ThreadPoolExecutor(6) as ex:                           # 가운데 한 장으로 거르고, 남은 것만 처음부터 끝까지
+            near = [r for r, f in zip(new, ex.map(lambda r: None if stop() else _eye(src(r), at[mid]), new)) if f is not None and mine[mid] is not None and (alike([mine[mid]], [f])[0] > LOW or mine[mid].std() < 2)]
+            hits, top = [], 0.0
+            for r in near:
+                lo, worst = alike(mine, list(ex.map(lambda t, r=r: _eye(src(r), t), at)))
+                top = max(top, lo)
+                if lo >= SAME and worst >= LOW:
+                    hits.append(r)
+        if log and new:
+            log.info("생성 기록 찾기: 길이가 맞는 %d개 가운데 %d개를 끝까지 견줌, 가장 같은 값 %.3f", len(new), len(near), top)
+        return done(hits, "look")
+    n, got, last = STEP, None, 0
+    try:
+        while not stop():
+            try:
+                rows = history(n, log)
+            except hfcli.HfError as e:
+                if e.code != "bad":
+                    raise
+                if not last and n > 20:                             # 처음부터 거절되면 줄여서
+                    n = 50 if n > 50 else 20
+                    continue
+                if not last and not store.d:
+                    raise
+                if log:
+                    log.info("생성 기록 찾기: 한 번에 %d개는 받지 못함", n)
+                break
+            store.add(rows)
+            got = among(rows)
+            if got or len(rows) <= last or len(rows) < n:           # 찾음 · 더 늘지 않음(한도) · 기록이 여기까지
+                if log and not got and len(rows) >= STEP and len(rows) < n:
+                    log.info("생성 기록 찾기: %d개를 달라고 했는데 %d개를 받음", n, len(rows))
+                break
+            last, n = len(rows), n + STEP
+        if not got and not stop():                                  # 전에 받아 쌓아 둔 것 (지금은 한도 밖)
+            got = among([r for r in store.d.values() if r["id"] not in seen])
+    finally:
+        store.save()
+    if log and not got:
+        log.info("생성 기록 찾기: 없음 (살펴본 기록 %d개)%s", len(seen), " · 그만 찾기" if stop() else "")
+    return got or {"miss": len(seen), "stopped": bool(stop())}
+
+
+def fetch(url, folder):
+    """첨부 하나를 받아 둔다 → 경로. 같은 주소는 한 번만."""
+    ext = os.path.splitext(url.split("?")[0])[1].lower()
+    out = os.path.join(folder, hashlib.sha1(url.encode()).hexdigest()[:16] + (ext if re.fullmatch(r"\.[a-z0-9]{2,4}", ext) else ".png"))
+    if not os.path.exists(out):
+        hfcli.download(url, out)
+    return out

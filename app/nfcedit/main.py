@@ -170,12 +170,12 @@ def main():
                                                file_types=("이미지 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)", "모든 파일 (*.*)"))
             return r[0] if r else None
 
-        def open_ref(self, start, kind):
-            """연결 컷의 첨부 (image | video | audio | any)."""
+        def open_ref(self, start, kind, many=False):
+            """연결 컷의 첨부 (image | video | audio | any). 여러 개를 한꺼번에 고를 수 있다."""
             t = {"image": "이미지 (*.png;*.jpg;*.jpeg;*.webp)", "video": "영상 (*.mp4;*.mov)", "audio": "소리 (*.mp3;*.wav;*.m4a)",
                  "any": "첨부 파일 (*.png;*.jpg;*.jpeg;*.webp;*.mp4;*.mov;*.mp3;*.wav;*.m4a)"}[kind]
-            r = holder["w"].create_file_dialog(webview.FileDialog.OPEN, directory=start or "", file_types=(t, "모든 파일 (*.*)"))
-            return r[0] if r else None
+            r = holder["w"].create_file_dialog(webview.FileDialog.OPEN, directory=start or "", allow_multiple=many, file_types=(t, "모든 파일 (*.*)"))
+            return list(r) if r else None
 
         def open_project(self, start):
             r = holder["w"].create_file_dialog(webview.FileDialog.OPEN, directory=start or "",
@@ -232,7 +232,9 @@ def main():
     def on_drop(e):
         files = (e.get("dataTransfer") or {}).get("files") or []
         paths = [f.get("pywebviewFullPath") for f in files if f.get("pywebviewFullPath")]
-        if paths:
+        if paths and api._order.o:                                  # 연결 컷 생성 창이 열려 있으면 레퍼런스로 (중간본 60-2)
+            push({"type": "odfiles", "paths": paths})
+        elif paths:
             r = api.import_media(paths)
             push({"type": "refresh"})
             if r.get("added"):

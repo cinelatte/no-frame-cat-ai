@@ -33,7 +33,7 @@ try:
     page.keyboard.press("Control+i"); page.wait_for_function("__nfcState.v.tracks.some(t => t.kind === 'video' && t.clips.length === 3)", timeout=120000); wait(1500); page.keyboard.press("Control+s"); wait(900)
     c = ev("__nfcState.v.tracks.find(t => t.kind === 'video').clips")[1]["id"]
     def menu():
-        ck(f'.clip[data-cid="{c}"]').click(button="right", position={"x": 30, "y": 22}); wait(400); page.get_by_text("이 컷 다시 만들기…").last.click(); page.wait_for_function("!!__nfcState.order", timeout=30000); wait(1200)
+        ck(f'.clip[data-cid="{c}"]').click(button="right", position={"x": 30, "y": 22}); wait(400); page.get_by_text("이 컷 다시 만들기…").last.click(); page.wait_for_function("!!__nfcState.order", timeout=30000); wait(1200); ck("#odAct").count() and not ck("#odAct").input_value() and (ck("#odAct").fill("주먹을 내린다"), wait(900))
     menu(); ck("#odAct").fill("이마에서 피가 한 줄 흘러내린다"); wait(900); page.get_by_text("다음: 프롬프트").click(); wait()
     # 꼭 찾을 말
     check("'꼭 찾을 말' 칸이 보임", ck("#odMust").is_visible()); page.click("#odAi"); idle(); wait(); v = od(); c1 = ck("#odAi").inner_text(); check("비우면 AI가 정한 말만", not any(e["must"] for e in v["refs"]["els"]))
