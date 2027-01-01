@@ -3,7 +3,8 @@
 공식 CLI의 `generate list`와 `generate get`만 쓴다. 영상 파일은 보내지 않는다. 짝짓는 순서 (모두 저절로):
 1. 파일 이름에 작업 번호가 있으면(hf_날짜_시각_번호.mp4) 그 작업을 바로 연다. 오래된 것도 된다.
 2. 이름을 바꿨으면 최근 100개에서 파일 크기가 1바이트까지 같은 것 → 없으면 처음부터 끝까지 화면이 같은 것(키우거나 다시 압축한 파일).
-3. 없으면 200 · 300…개로 늘려 받아 새로 나온 것만, 그다음 전에 받아 쌓아 둔 것.
+3. 없으면 전에 받아 쌓아 둔 것, 그다음 공식 연결(hfmcp)로 파일의 날짜부터 거슬러 올라가며 전체 기록. CLI의 목록은 100개가 끝이고 다음 쪽이 없다(사용자의 PC에서 확인).
+4. 업스케일한 기록처럼 프롬프트가 없으면, 그 기록이 재료로 쓴 영상의 작업을 연다.
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ import numpy as np
 
 from . import hfcli, media, prep
 
-STEP = 100                           # 한 번에 늘려 받는 수. CLI에는 다음 쪽이 없어 100 · 200 · 300…으로 받고 새로 나온 것만 본다
+STEP = 100                           # CLI가 한 번에 주는 최근 기록의 수
 KEEP = 5000                          # PC에 쌓아 두는 기록 수
 LOOKS = 12                           # 처음부터 끝까지 견주는 화면 수
 SAME, LOW = .985, .9                 # 거의 모든 화면이 SAME 이상, 가장 다른 화면도 LOW 이상이면 같은 영상
@@ -191,9 +192,18 @@ class Store:
         os.replace(self.path + ".tmp", self.path)
 
 
-def _pick(hits, log):
-    """화면이 같은 기록들 가운데 원래 프롬프트가 있는 것 (업스케일한 기록에는 없을 수 있다)."""
-    best = None
+def _source(d, skip):
+    """이 작업이 재료로 쓴 영상을 만든 작업의 번호들 (주소의 파일 이름이나 첨부의 번호에서)."""
+    out = []
+    for x in medias(d)["video"]:
+        name = hfcli.UUID.findall(x["url"].split("?")[0].rsplit("/", 1)[-1])
+        out += [v for v in name + [x["id"]] if v and v not in skip and v not in out]
+    return out[:4]
+
+
+def _pick(hits, log, deep=3):
+    """화면이 같은 기록들 가운데 원래 프롬프트가 있는 것. 업스케일한 기록에는 없으므로 그 바탕이 된 작업을 따라간다."""
+    best, more, been = None, [], {r["id"] for r in hits}
     for r in hits:
         try:
             d = raw(r["id"], log)
@@ -208,13 +218,19 @@ def _pick(hits, log):
             got = dict(x, model=x["model"] or r["model"], at=x["at"] or r["at"], medias=medias(d), shape=shape(d))
             if best is None or sum(map(len, got["medias"].values())) > sum(map(len, best["medias"].values())):
                 best = got
+        elif d and deep:
+            more += [{"id": v, "prompt": "", "cut": False, "model": "", "at": 0} for v in _source(d, been)]
+    if best is None and more:
+        best = _pick(more, log, deep - 1)
+        if log:
+            log.info("생성 기록 찾기: 프롬프트가 없는 기록(업스케일)이라 바탕이 된 작업 %d개를 엶 · %s", len(more), "찾음" if best else "없음")
     return best
 
 
-def find(path, dur, store=None, log=None, tell=None, stop=None):
+def find(path, dur, store=None, log=None, tell=None, stop=None, past=None):
     """path(길이 dur초)를 만든 기록 → {prompt, model, at, by, medias} 또는 {"miss": 살펴본 수}. 불러온 영상과 화면이 같은 생성 영상은 하나뿐이므로 그것을 찾으면 끝이다.
-    tell(살펴본 수): 창에 알림. stop(): 사용자가 그만 찾기를 눌렀는지."""
-    store, seen, tell, stop = store or Store(), set(), tell or (lambda n: None), stop or (lambda: False)
+    tell(살펴본 수, 모두): 창에 알림 (모두는 화면을 견줄 때만). stop(): 사용자가 그만 찾기를 눌렀는지. past(시각): 그보다 앞에 만든 기록 한 쪽 (hfmcp.Link.page, 로그인했을 때만)."""
+    store, seen, tell, stop = store or Store(), set(), tell or (lambda n, of=0: None), stop or (lambda: False)
     m = hfcli.UUID.search(os.path.basename(path))
 
     def done(hits, by):
@@ -235,8 +251,8 @@ def find(path, dur, store=None, log=None, tell=None, stop=None):
     at = [dur * (.04 + .92 * k / (LOOKS - 1)) for k in range(LOOKS)]
     mine = []
 
-    def among(rows):
-        """이 기록들 가운데 같은 영상."""
+    def among(rows, look=True):
+        """이 기록들 가운데 같은 영상. look=False면 파일 크기만 보고 화면은 미룬다."""
         new = [r for r in rows if r["id"] not in seen and (r["small"] or r["url"])]
         seen.update(r["id"] for r in rows)
         tell(len(seen))
@@ -249,11 +265,15 @@ def find(path, dur, store=None, log=None, tell=None, stop=None):
         got = done(same, "bytes")
         if got or stop():
             return got
+        return eyes(new) if look else later.extend(new)
+
+    def eyes(new):
+        """처음부터 끝까지 화면이 같은 영상."""
         if not mine:
             mine.extend(_eye(path, t) for t in at)
         mid = LOOKS // 2
         src = lambda r: r["small"] or r["url"]                                          # noqa: E731
-        with ThreadPoolExecutor(6) as ex:                           # 가운데 한 장으로 거르고, 남은 것만 처음부터 끝까지
+        with ThreadPoolExecutor(8) as ex:                           # 가운데 한 장으로 거르고, 남은 것만 처음부터 끝까지
             near = [r for r, f in zip(new, ex.map(lambda r: None if stop() else _eye(src(r), at[mid]), new)) if f is not None and mine[mid] is not None and (alike([mine[mid]], [f])[0] > LOW or mine[mid].std() < 2)]
             hits, top = [], 0.0
             for r in near:
@@ -264,36 +284,43 @@ def find(path, dur, store=None, log=None, tell=None, stop=None):
         if log and new:
             log.info("생성 기록 찾기: 길이가 맞는 %d개 가운데 %d개를 끝까지 견줌, 가장 같은 값 %.3f", len(new), len(near), top)
         return done(hits, "look")
-    n, got, last = STEP, None, 0
+
+    got, deep, later, pages = None, False, [], 0
     try:
-        while not stop():
+        for n in () if stop() else (STEP, 50, 20):                  # 최근 것: CLI. 이보다 많이는 받지 못한다
             try:
                 rows = history(n, log)
             except hfcli.HfError as e:
                 if e.code != "bad":
                     raise
-                if not last and n > 20:                             # 처음부터 거절되면 줄여서
-                    n = 50 if n > 50 else 20
-                    continue
-                if not last and not store.d:
+                if n == 20 and not store.d and not past:
                     raise
-                if log:
-                    log.info("생성 기록 찾기: 한 번에 %d개는 받지 못함", n)
-                break
+                continue
             store.add(rows)
             got = among(rows)
-            if got or len(rows) <= last or len(rows) < n:           # 찾음 · 더 늘지 않음(한도) · 기록이 여기까지
-                if log and not got and len(rows) >= STEP and len(rows) < n:
-                    log.info("생성 기록 찾기: %d개를 달라고 했는데 %d개를 받음", n, len(rows))
-                break
-            last, n = len(rows), n + STEP
-        if not got and not stop():                                  # 전에 받아 쌓아 둔 것 (지금은 한도 밖)
+            break
+        if not got and not stop():                                  # 전에 받아 쌓아 둔 것
             got = among([r for r in store.d.values() if r["id"] not in seen])
+        if not got and past and not stop():                         # 오래된 것: 공식 연결. 파일의 날짜부터 거슬러 올라간 다음, 그 뒤에 만든 것
+            day = min(time.time(), os.path.getmtime(path) + 86400)
+            for when, end in ((day, 0), (time.time() + 60, day)):
+                while when and when > end and not got and not stop():
+                    rows, nxt = past(when)
+                    store.add(rows)
+                    got = among(rows, pages < 2)                    # 가까운 두 쪽은 화면까지, 그 앞은 빠른 것(크기)부터 끝까지
+                    pages += 1
+                    when = nxt if nxt and nxt < when else None
+            for k in range(0, len(later), 40):
+                if got or stop():
+                    break
+                tell(k, len(later))
+                got = eyes(later[k:k + 40])
+            deep = not got and not stop()
     finally:
         store.save()
     if log and not got:
-        log.info("생성 기록 찾기: 없음 (살펴본 기록 %d개)%s", len(seen), " · 그만 찾기" if stop() else "")
-    return got or {"miss": len(seen), "stopped": bool(stop())}
+        log.info("생성 기록 찾기: 없음 (살펴본 기록 %d개 · %s)%s", len(seen), "전체" if deep else "최근 것만", " · 그만 찾기" if stop() else "")
+    return got or {"miss": len(seen), "stopped": bool(stop()), "deep": deep}
 
 
 def fetch(url, folder):

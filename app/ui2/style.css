@@ -1115,3 +1115,16 @@ h4.aiH { font-size: 16px; font-weight: 800; letter-spacing: .01em; color: #fff; 
 .odI.over, .odDz.over { outline: 2px solid #3fb8a8; outline-offset: 2px; } .odDz { width: 100%; height: auto; min-height: 46px; padding: 10px 12px; border: 1px dashed var(--line2); background: transparent; border-radius: 9px; font-size: 13px; text-align: center; } .odDz span { color: var(--text2); font-size: 12px; }
 .odTip { margin: 16px 0 -4px; padding: 9px 12px; border-left: 3px solid #ffd666; background: var(--field); font-size: 12.5px; color: #ffe9ae; }
 .odI .odD { min-width: 0; }
+/* ── 중간본 60-3: 창이 열려 있을 때의 알림 · 생성을 막은 까닭 ── */
+body:has(#modal:not([hidden])) #toasts { z-index: 70; right: auto; left: 16px; bottom: 16px; align-items: flex-start; }
+body:has(#modal:not([hidden])) #tcards { display: none; }
+.odBar { display: flex; align-items: center; gap: 10px; margin: 10px 0 0; padding: 10px 12px; border-radius: 6px; background: #5a1a22; color: #fff; font-size: 13.5px; line-height: 1.5; box-shadow: inset 0 0 0 1px var(--accent); }
+.odBar[hidden] { display: none; }
+.odBar > i { flex: none; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); color: #fff; font: 700 12px/18px sans-serif; text-align: center; }
+.odBar > span { flex: 1; min-width: 0; }
+.odBar button { flex: none; } .odBar .x { background: transparent; color: #fff; padding: 0 6px; font-size: 16px; }
+.odI.hit { box-shadow: 0 0 0 2px var(--accent); }
+.hfHi { margin-top: 10px; color: var(--mute); }
+.odSk .small.on { background: var(--accent); color: #fff; }
+#mBody:has(.odBar:not([hidden])) .odScroll { max-height: calc(100vh - 306px); }       /* 경고 띠와 단추가 늘 함께 보이게 */
+body:has(#modal.wide:not([hidden])) #toasts { left: max(16px, calc(50vw - 570px)); bottom: 34px; }      /* 넓은 창: 단추 줄의 빈 왼쪽 */

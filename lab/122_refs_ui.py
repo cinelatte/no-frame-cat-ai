@@ -70,7 +70,7 @@ try:
     page.keyboard.press("Control+i"); page.wait_for_function("__nfcState.v.tracks.some(t => t.kind === 'video' && t.clips.length === 3)", timeout=120000); wait(1500); page.keyboard.press("Control+s"); wait(900)
     cs = [c["id"] for c in ev("__nfcState.v.tracks.find(t => t.kind === 'video').clips")]
     def menu(k, one=True):
-        x = ck(f'.clip[data-cid="{cs[k]}"]'); x.scroll_into_view_if_needed(); x.click(button="right", position={"x": 30, "y": 22}); wait(400); page.get_by_text("이 컷 다시 만들기…").last.click(); page.wait_for_function("!!__nfcState.order" + (" && !!document.getElementById('odOld')" if one else ""), timeout=30000)
+        wait(900); x = ck(f'.clip[data-cid="{cs[k]}"]'); x.scroll_into_view_if_needed(); x.click(button="right", position={"x": 30, "y": 22}); wait(400); page.get_by_text("이 컷 다시 만들기…").last.click(); page.wait_for_function("!!__nfcState.order" + (" && !!document.getElementById('odOld')" if one else ""), timeout=30000)
     def close(): page.keyboard.press("Escape"); page.wait_for_function("!__nfcState.order"); wait(500)
     its = lambda: [(x["token"], x.get("tag") or x["id"], bool(x["off"]), bool(x["empty"])) for x in od()["items"]]; text = lambda: od()["text"]; top = lambda: ev("document.querySelector('#mBody .odScroll') && (document.querySelector('#mBody .odScroll').scrollTop = 0)")
     step = lambda n: (page.click(f'[data-odstep="{n}"]'), idle(), wait(400))

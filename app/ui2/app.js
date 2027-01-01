@@ -4343,8 +4343,8 @@ function odRender() {
   const vd = $("tkV"), going = vd && !vd.paused && !vd.ended;
   $("mBody").innerHTML = `<h3>${v.kind === "link" ? "연결 컷 생성" : "연결 컷 생성 · 이 컷 다시 만들기"} <span class="dim">${esc(v.name)}</span></h3>
     <div class="odTabs">${tab(1, "첨부와 설정")}${tab(2, "프롬프트")}${tab(3, "새 영상 확인")}</div>
-    <div class="odScroll">${step === 1 ? odStep1(v) : step === 2 ? odStep2(v) : odStep3(v)}</div>`;
-  O.drawn = step; const el = document.querySelector("#mBody .odScroll"); if (el) el.scrollTop = top;
+    <div class="odScroll">${step === 1 ? odStep1(v) : step === 2 ? odStep2(v) : odStep3(v)}</div><div class="odBar" id="odBar" role="alert" hidden></div>`;
+  odBar(); O.drawn = step; const el = document.querySelector("#mBody .odScroll"); if (el) el.scrollTop = top;
   if (step === 1 || step === 2 && v.scan.length) for (const x of v.items) odPic(x);
   if (step === 2) odCheck();
   if (step === 3) odPlayer(vd, going);
@@ -4365,12 +4365,33 @@ const cr = n => (Math.round(n * 100) / 100).toLocaleString("ko-KR") + "크레딧
 async function odAskCost(call, retry) {
   const O = S.order; if (!O || O.busy) return;
   await odFlush(); if (S.order !== O) return;
-  O.view = "gen"; O.q = null; O.busy = "quote"; O.say = "Higgsfield 연결 확인하는 중"; O.retry = retry; odRender();
+  O.warn = null; O.view = "gen"; O.q = null; O.busy = "quote"; O.say = "Higgsfield 연결 확인하는 중"; O.retry = retry; odRender();
   const r = await call(); if (S.order !== O) return;
   O.busy = "";
   if (r.ok) { O.q = r.quote; O.count = Math.min(O.count, O.q.max); return odRender(); }
   if (["none", "login", "workspace"].includes(r.code)) { O.view = "hf"; O.hf = null; odRender(); return odHfLoad(); }
-  O.view = ""; toast(r.error, { err: true, long: true }); odRender();
+  O.view = ""; O.warn = { t: r.error, k: O.v.items.some(x => x.empty && !x.off) ? "void" : O.v.text.includes(OD_GONE) ? "gone" : "" };
+  if (!O.fin && O.warn.k) O.step = O.warn.k === "void" ? 1 : 2;
+  odRender(); odPoint();
+}
+// 영상 생성을 막은 까닭: 창 안, 누른 단추 바로 위에. 고치면 저절로 없어진다 (중간본 60-3)
+const OD_GONE = "[뺀 레퍼런스:";
+function odBar() {
+  const O = S.order, el = $("odBar"); if (!O || !el) return;
+  const w = O.warn, t = $("odText") ? $("odText").value : O.v.text;
+  if (w && (w.k === "void" && !O.v.items.some(x => x.empty && !x.off) || w.k === "gone" && !t.includes(OD_GONE))) O.warn = null;
+  const say = { void: "빈 칸 보기", gone: "그 문장 보기" };
+  el.hidden = !O.warn;
+  el.innerHTML = O.warn ? `<i>!</i><span>${esc(O.warn.t)}</span>${say[O.warn.k] ? `<button class="small" data-odbar="go">${say[O.warn.k]}</button>` : ""}<button class="x" data-odbar="x" aria-label="닫기" title="닫기">×</button>` : "";
+}
+function odPoint() {                            // 고칠 곳으로 데려간다
+  const O = S.order, w = O && O.warn; if (!w || !w.k) return;
+  const to = w.k === "void" ? 1 : 2; if (O.step !== to) { O.step = to; odRender(); }
+  if (w.k === "void") { const x = O.v.items.find(q => q.empty && !q.off), r = x && document.querySelector(`[data-refkey="${x.key}"]`); if (r) { r.scrollIntoView({ block: "center" }); r.classList.add("hit"); } return; }
+  const el = $("odText"); if (!el) return;
+  const i = el.value.indexOf(OD_GONE), j = el.value.indexOf("]", i) + 1; if (i < 0) return;
+  el.scrollIntoView({ block: "nearest" }); el.focus({ preventScroll: true }); el.setSelectionRange(i, j || i + OD_GONE.length);
+  el.scrollTop = Math.max(0, el.scrollHeight * i / el.value.length - el.clientHeight / 2);
 }
 const odGen = () => { S.order.fin = null; return odAskCost(() => api.hf_quote(), odGen); };
 const odFinal = (id, res) => { S.order.fin = { id, res }; return odAskCost(() => api.hf_quote_final(id, res), () => odFinal(id, res)); };
@@ -4408,7 +4429,7 @@ function hfHtml(h) {
     ${step(2, cli, !cli && h.node, "Higgsfield CLI 설치", `<p>① 키보드의 <kbd>Windows</kbd> 키를 누르고 <b>cmd</b>를 친 뒤 <kbd>Enter</kbd>를 누르면 검은 창(명령 프롬프트)이 열립니다.<br>② 아래 줄을 복사해 붙여 넣고 <kbd>Enter</kbd>를 누릅니다.</p><div class="hfCmd"><code>${HF_CMD}</code><button class="small" data-hf="copy">복사</button></div><p>③ 글자가 멈추면 이 창에서 '다시 확인'을 누릅니다.</p>`)}
     ${step(3, inn, h.st === "login", "로그인", h.logging ? `<p>열린 브라우저에서 Higgsfield에 로그인하고 허용을 눌러 주세요. 끝나면 이 창이 저절로 바뀝니다.</p>` : `<p>브라우저가 열리면 평소처럼 로그인합니다. NFC는 비밀번호를 받지도 보지도 않습니다.</p><button class="primary" data-hf="login">브라우저에서 로그인</button>`)}
     ${h.st === "workspace" ? step(4, false, true, "쓸 작업 공간 고르기", `<p>크레딧을 쓸 곳을 고릅니다.</p>${h.spaces.map(w => `<button data-hfspace="${esc(w.id)}">${esc(w.name)}</button>`).join(" ") || "<p>작업 공간을 읽지 못했습니다. '다시 확인'을 눌러 주세요.</p>"}`) : ""}
-    ${done ? `<div class="hfOk">연결되었습니다${h.credits != null ? ` · 남은 크레딧 ${Math.round(h.credits).toLocaleString("ko-KR")}` : ""}</div>` : ["net", "busy", "bad"].includes(h.st) ? `<div class="note warnNote">${esc(h.why)}</div>` : ""}</div>`;
+    ${done ? `<div class="hfOk">연결되었습니다${h.credits != null ? ` · 남은 크레딧 ${Math.round(h.credits).toLocaleString("ko-KR")}` : ""}</div>${h.hist ? `<div class="hfHi">오래된 생성 기록 보기: 로그인됨 <button class="small" data-hf="hist">로그아웃</button></div>` : ""}` : ["net", "busy", "bad"].includes(h.st) ? `<div class="note warnNote">${esc(h.why)}</div>` : ""}</div>`;
 }
 function odHfDraw() {
   const O = S.order;
@@ -4431,6 +4452,7 @@ document.addEventListener("click", async e => {
   if (b.dataset.hfspace) { b.disabled = true; const r = await api.hf_space(b.dataset.hfspace); return r.ok ? show(r.hf) : toast(r.error, { err: true }); }
   const k = b.dataset.hf;
   if (k === "set") hfDialog(); else if (k === "node") api.open_link("node"); else if (k === "copy") toast(await copyText(HF_CMD) ? "복사했습니다. 명령 프롬프트에 붙여 넣으세요" : "복사하지 못했습니다. 글을 직접 골라 복사해 주세요");
+  else if (k === "hist") { const r = await api.hist_out(); r.ok ? show({ ...(S.hf || {}), hist: r.hist }) : toast(r.error, { err: true }); }
   else if (k === "login") { const r = await api.hf_login(); r.ok ? show({ ...(S.hf || { spaces: [], node: true }), ...r.hf, st: "login", logging: true }) : toast(r.error, { err: true }); }
 });
 function onTakes(e) {                          // 만드는 일의 알림
@@ -4802,12 +4824,15 @@ async function onSeek(e) {                      // 생성 기록에서 찾기가
 }
 function odSeek(v) {
   const f = v.found || {}, can = !v.prompt.trim();
-  if (f.st === "run") return `<i class="spin"></i> Higgsfield 생성 기록에서 찾는 중…${f.n ? ` ${f.n}개째` : ""} <em>크레딧은 들지 않습니다</em> <button class="small" data-odseek="halt">그만 찾기</button>`;
+  if (f.st === "run") return `<i class="spin"></i> Higgsfield 생성 기록에서 찾는 중…${f.of ? ` 화면을 처음부터 끝까지 견주는 중 ${f.n}/${f.of}` : f.n ? ` ${f.n}개째` : ""} <em>크레딧은 들지 않습니다</em> <button class="small" data-odseek="halt">그만 찾기</button>`;
   if (f.st === "hit") return `<i class="ok">✓</i> Higgsfield 생성 기록에서 가져왔습니다 <em>${esc([f.at, f.model, f.by].filter(Boolean).join(" · "))}</em>${f.refs === "run" ? '<br><i class="spin"></i> 그때 쓴 레퍼런스를 받는 중…' : v.items.some(x => x.empty && !x.off) ? "<br>받지 못한 레퍼런스는 왼쪽에 빈칸으로 두었습니다. 한 번만 넣어 주시면 기억합니다" : f.refs && f.refs !== "none" && f.refs[0] !== "0" ? `<br><i class="ok">✓</i> 레퍼런스 ${f.refs.split("/")[0]}개도 가져왔습니다` : ""}`;
+  if (v.older) return `이 컷의 글은 원래 레퍼런스를 불러오기 전 판에서 쓴 것입니다 <button class="small" data-odseek="renew" title="지금 쓴 글은 ②의 '이전 글로 바꾸기'에 남습니다">레퍼런스를 불러와 새로 쓰기</button>`;
   if (!can) return "";
+  const dig = `<button class="small on" data-odseek="dig" title="크레딧은 들지 않습니다">오래된 기록까지 찾기</button>${v.hist ? "" : "<br><em>처음 한 번만 브라우저에서 Higgsfield에 로그인하시면 됩니다. 크레딧은 들지 않습니다</em>"}`;
+  if (f.st === "login") return `<i class="spin"></i> 열린 브라우저에서 Higgsfield에 로그인하고 허용해 주세요. 끝나면 이어서 찾습니다 <button class="small" data-odseek="halt">그만</button>`;
   if (f.st === "off") return `Higgsfield를 연결하시면 생성 기록에서 찾아 넣어 드립니다 <button class="small" data-odseek="hf">연결하기</button>`;
   if (f.st === "err") return `${esc(f.why)} <button class="small" data-odseek="0">다시 찾기</button>`;
-  if (f.st === "miss") return `${f.blank ? "기록은 찾았지만 프롬프트가 비어 있습니다." : f.stopped ? "찾기를 멈췄습니다. 아래에 붙여 넣으셔도 됩니다." : `생성 기록 ${f.miss}개를 끝까지 견주었지만 같은 영상이 없습니다. 아래에 붙여 넣으셔도 됩니다.`} <button class="small" data-odseek="0">다시 찾기</button>`;
+  if (f.st === "miss") return `${f.blank ? "기록은 찾았지만 프롬프트가 비어 있습니다." : f.stopped ? "찾기를 멈췄습니다. 아래에 붙여 넣으셔도 됩니다." : f.why ? esc(f.why) : f.deep ? `생성 기록 전체(${f.miss}개)를 견주었지만 같은 영상이 없습니다. 아래에 붙여 넣으셔도 됩니다.` : `최근 생성 기록 ${f.miss}개에는 없습니다.`} ${f.blank || f.deep ? '<button class="small" data-odseek="0">다시 찾기</button>' : dig}`;
   return `<button class="small" data-odseek="0" title="Higgsfield에서 만든 컷이면 생성 기록에서 그때의 프롬프트를 찾습니다. 크레딧은 들지 않습니다">Higgsfield 기록에서 찾기</button>`;
 }
 const odAiLabel = v => v.found && v.found.st === "run" ? "원래 프롬프트를 찾는 중…" : (v.text && v.how !== "base" ? "AI로 다시 쓰기" : "AI로 쓰기") + (v.ai.on ? ` (약 ${usd(v.ai.usd)})` : "");
@@ -4855,7 +4880,7 @@ function odMade(m) {
     ${m.bad ? `<div class="bad"><i>!</i>고쳐야 할 것이 ${m.bad}가지 남은 채로 저장했습니다</div>` : ""}</div>`;
 }
 function odCheck() {
-  const v = S.order.v, el = $("odCheck"); if (!el) return;
+  odBar(); const v = S.order.v, el = $("odCheck"); if (!el) return;
   const mark = { bad: "!", warn: "?", ok: "✓" }, bad = v.check.some(c => c.refit);
   el.innerHTML = (v.check.length ? "" : '<div class="note">프롬프트를 채우면 바로 검사합니다.</div>') + v.check.map(c => `<div class="odK ${c.lv}"><i>${mark[c.lv]}</i><span>${esc(c.t)}${c.hit ? `<em ${c.more ? `title="${esc(c.more.join("\n"))}"` : ""}>${esc(c.hit)}</em>` : ""}${c.again && v.ai.on ? '<button class="small" data-odagain="1">지금 설정으로 다시 쓰기</button>' : ""}</span></div>`).join("") +
     v.left.map(x => `<div class="odR"><span class="odL">${esc(x)}</span><select data-odswap="${esc(x)}"><option value="">이번 번호로 바꾸기…</option>${v.items.filter(q => !q.off).map(q => `<option value="${esc(q.token)}">${esc(q.token)} ${esc(q.title)}</option>`).join("")}</select></div>`).join("") +
@@ -4973,7 +4998,8 @@ $("modal").addEventListener("click", async e => {
     if (r.lines) { O.why = null; O.mdOpen = true; O.step = 2; odRender(); const e = document.querySelector("#mBody .odScroll"); if (e) e.scrollTop = 0; toast(`${r.lines}줄을 고쳤습니다 (약 ${usd(r.usd)}). 나머지 글은 그대로입니다`); } else { w.found = r.found; odRender(); status(`영상과 프롬프트를 견주었습니다 (약 ${usd(r.usd)})`); }
     return;
   }
-  if (d.odseek) { await odFlush(); if (d.odseek === "hf") { O.view = "hf"; O.seek = true; O.hf = null; odRender(); return odHfLoad(); } if (d.odseek === "halt") { api.order_halt(); b.disabled = true; return; } return odDo(() => api.order_seek()); }
+  if (d.odbar) { if (d.odbar === "go") return odPoint(); S.order.warn = null; return odBar(); }
+  if (d.odseek) { await odFlush(); if (d.odseek === "hf") { O.view = "hf"; O.seek = true; O.hf = null; odRender(); return odHfLoad(); } if (d.odseek === "halt") { api.order_halt(); b.disabled = true; return; } if (d.odseek === "dig") return odDo(() => api.order_dig()); if (d.odseek === "renew") return odDo(() => api.order_renew()); return odDo(() => api.order_seek()); }
   if (b.id === "mdMore") { O.mdOpen = !O.mdOpen; return odRender(); }
   if (b.id === "odDicSw") { const on = b.getAttribute("aria-checked") !== "true"; return odDo(async () => { const r = await api.dict_set(on); return r.ok ? api.order_view() : r; }); }
   if (b.id === "odAdd") { O.adding = !O.adding; return odRender(); }

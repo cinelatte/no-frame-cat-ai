@@ -26,7 +26,7 @@ from nfcore import ops
 from nfcore.model import Clip, new_id
 from nfcore.time import TPS
 
-from . import aiapi, dictfind, gencheck, media, prep, hfcli, hffind, promptkit, recycle, regen, regenmine, regenplan, regenrefs, regenscan, regenwhy, seamfit, seamkind
+from . import aiapi, dictfind, gencheck, media, prep, hfcli, hffind, hfmcp, promptkit, recycle, regen, regenmine, regenplan, regenrefs, regenscan, regenwhy, seamfit, seamkind
 
 LABEL = "연결 컷 프롬프트"
 FPS = 24
@@ -210,6 +210,7 @@ class OrderDesk:
         self.past, self.next_ = [], []                              # '완료' 기록의 앞뒤 (되돌리기·다시 하기)
         self._lock = threading.RLock()
         self.seeking, self.stop, self._goods = "", False, None
+        self.link = hfmcp.Link(getattr(api, "_log", None))
 
     # ── 열기 ──
     def _dir(self):
@@ -374,33 +375,46 @@ class OrderDesk:
         s = o["now"] or o["prev"]
         if not s or self.seeking == o["key"]:
             return
-        was = self._finds().get(s["sig"])
-        if was and was.get("prompt"):
+        was, deep = self._finds().get(s["sig"]), self.link.on()
+        old = was if was and was.get("prompt") and "medias" not in was else None      # 60-1에서 찾아 둔 것: 프롬프트만 있으므로 레퍼런스를 다시 묻는다
+        if old and (not hfcli.find() or not again and time.time() - was.get("again", 0) < 3600):
+            got = old
+        elif was and was.get("prompt") and not old:
             got = was
         elif not hfcli.find():
             o["found"] = {"st": "off"}
             return
-        elif was and not again and time.time() - was.get("t", 0) < 3600:      # 조금 전에 끝까지 찾아보고 없던 것
+        elif was and not old and not again and (was.get("deep") or not deep) and time.time() - was.get("t", 0) < 3600:      # 조금 전에 찾아보고 없던 것
             o["found"] = {"st": "miss", **was}
             return
         else:
             got = None
         o["found"], self.seeking, self.stop = {"st": "run", "n": 0}, o["key"], False
 
-        def tell(n):
+        def tell(n, of=0):
             if self.o is o and (o["found"] or {}).get("st") == "run":
-                o["found"]["n"] = n
-                self.api._notify({"type": "seek", "n": n})
+                o["found"].update(n=n, of=of)
+                self.api._notify({"type": "seek", "n": n or 1})
+
+        def past(at):
+            try:
+                return self.link.page(at)
+            except hfcli.HfError as e:
+                raise hfcli.HfError(str(e), "past") from e
 
         def work(got):
             st = None
             try:
                 if not got:
-                    got = hffind.find(s["path"], self._whole(s), hffind.Store(os.path.join(self._dir(), "history.json")), self.api._log, tell, lambda: self.stop)
+                    got = hffind.find(s["path"], self._whole(s), hffind.Store(os.path.join(self._dir(), "history.json")), self.api._log, tell, lambda: self.stop, past if deep else None)
+                    if old and not got.get("prompt"):               # 이번에 찾지 못해도 전에 찾은 프롬프트는 잃지 않는다
+                        got = dict(old, again=int(time.time()))
                     if not got.get("stopped"):
                         self._remember(s["sig"], got)
             except hfcli.HfError as e:
-                got, st = None, {"st": "off" if e.code in ("none", "login", "workspace") else "err", "why": str(e)}
+                if old:
+                    self.api._log.info("생성 기록 찾기: 레퍼런스를 다시 묻지 못함 (%s)", e)
+                got, st = old, None if old else {"st": "off" if e.code in ("none", "login", "workspace") else "err", "why": str(e)}
             except Exception as e:      # noqa: BLE001
                 self.api._log.warning("생성 기록 찾기 오류: %s", e)
                 got, st = None, {"st": "err", "why": "생성 기록을 읽지 못했습니다"}
@@ -420,8 +434,38 @@ class OrderDesk:
         threading.Thread(target=work, args=(got,), daemon=True).start()
 
     def halt(self):
-        """그만 찾기."""
+        """그만 찾기 (로그인을 기다리는 중이면 그것도)."""
         self.stop = True
+        self.link.stop()
+
+    def dig(self):
+        """오래된 기록까지 찾기 (중간본 60-3): 로그인이 필요하면 브라우저에서 하고, 끝나면 이어서 찾는다."""
+        o = self._need()
+        if self.link.on():
+            return self.seek(True)
+        if self.seeking:
+            return None
+        o["found"], self.seeking = {"st": "login"}, o["key"]
+
+        def work():
+            why = ""
+            try:
+                self.link.login()
+            except hfcli.HfError as e:
+                why = str(e)
+            except Exception as e:      # noqa: BLE001
+                self.api._log.warning("공식 연결 로그인 오류: %s", type(e).__name__)
+                why = "로그인을 시작하지 못했습니다"
+            self.seeking = ""
+            if self.o is not o:
+                return
+            if why:
+                o["found"] = {"st": "miss", "miss": 0, "why": why}
+            else:
+                self.seek(True)
+            self.api._notify({"type": "seek"})
+        threading.Thread(target=work, daemon=True).start()
+        return None
 
     def _remember(self, sig, got):
         try:
@@ -566,6 +610,22 @@ class OrderDesk:
         else:
             a.pop("line", None)
         self._store()
+        return self.view()
+
+    def older(self, o):
+        """60-1까지 쓴 글: 원래 프롬프트에 레퍼런스가 있는데 이 컷에는 그 자리가 없다."""
+        return o["kind"] == "redo" and o["model"] != "kling" and bool(o["text"].strip()) and not any(a["type"] == "orig" for a in o["adds"]) and any(not s["frame"] for s in regenrefs.slots(o["prompt"]))
+
+    def renew(self):
+        """원래 레퍼런스를 불러와 새로 쓴다. 쓰던 글은 '이전 글로'에 남는다."""
+        o = self._need()
+        self._put("", "")
+        was = regenrefs.tokens(o)
+        o.update(form="", mend=None, drafts=[], made=None)
+        self._slots(o)
+        self._follow(o, was)
+        self._store()
+        self.seek()
         return self.view()
 
     def toggle(self, key, on):
@@ -1051,7 +1111,7 @@ class OrderDesk:
                 "can_sound": md["sound"], "sound": o["sound"], "ratio": o["ratio"], "before": o["before"], "after": o["after"], "auto": o["auto"], "room": o["room"], "place": place, "cut": [ca, cb],
                 "room_by": o["room_by"], "keep": list(self._room(o)) if o["kind"] == "link" and not o["mid"] else [0, 0], "pre": self.pre(), "scan": [dict(r, name=regenscan.KIND[r["kind"]]) for r in o["fixes"]], "looked": looked and bool(self._ends(o)), "apart": self._apart(o), "why": {"codes": o["why"].get("codes") or [], "note": o["why"].get("note", "")}, "reasons": list(regenwhy.REASON.items()), "mend": o["mend"], "found": o["found"], "cands": len(self.api._dict.drafts.cands()),
                 "method": regen.METHODS[m][0], "method_why": "원래 프롬프트와 레퍼런스로 다시 만듭니다. 바꿀 것만 바꾸시면 됩니다." if m == "ref" and regenrefs.editing(o) else "아래 첨부를 참고해 만듭니다." if m == "ref" and "first" in o["noframe"] else regen.METHODS[m][1] if m != "frames" or regen.cont(o, "before") else "이 컷의 첫 화면에서 시작합니다.",
-                "items": its, "add_ok": m != "frames", "add_types": [[k, v[0], v[2] or "무엇을 가져올지 직접 씁니다"] for k, v in regen.ADD.items() if k != "orig"], "editing": regenrefs.editing(o), "idle": self.idle(o), "notes": notes, "mid": bool(o["mid"]),
+                "items": its, "add_ok": m != "frames", "add_types": [[k, v[0], v[2] or "무엇을 가져올지 직접 씁니다"] for k, v in regen.ADD.items() if k != "orig"], "editing": regenrefs.editing(o), "hist": self.link.on(), "older": self.older(o), "idle": self.idle(o), "notes": notes, "mid": bool(o["mid"]),
                 "defects": o["defects"], "prompt": o["prompt"], "action": o["action"], "text": o["text"], "how": o["how"], "about": o["about"], "ask": o["ask"], "answers": o["answers"], "qa": o["qa"], "back": bool(o["back"]),
                 "drafts": [d["who"] for d in o["drafts"]], "check": self.checks(), "left": regen.leftovers(o["text"]), "ai": self.ai_info(), "refs": self._refs(o), "denied": self._denied(o), "new": o["new"], "pick": o["pick"], "takes": self._takes(), "folder": o["folder"], "saved": bool(self.api._ed.path)}
 

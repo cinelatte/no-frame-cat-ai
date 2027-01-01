@@ -2153,6 +2153,23 @@ class Api:
         return {"order": self._order.view()}
 
     @safe
+    def order_dig(self):
+        """오래된 기록까지 찾기: 공식 연결에 로그인하고 이어서 찾는다 (중간본 60-3)."""
+        self._order.dig()
+        return {"order": self._order.view()}
+
+    @safe
+    def order_renew(self):
+        """60-1까지 쓴 컷: 원래 레퍼런스를 불러와 새로 쓰기 (중간본 60-3)."""
+        return {"order": self._order.renew()}
+
+    @safe
+    def hist_out(self):
+        """오래된 기록 보기의 로그아웃."""
+        self._order.link.logout()
+        return {"hist": self._order.link.on()}
+
+    @safe
     def order_halt(self):
         self._order.halt()
         return {"order": self._order.view()}
@@ -2325,7 +2342,7 @@ class Api:
 
     @safe
     def hf_state(self, fresh=True):
-        return {"hf": self._takes.state(bool(fresh))}
+        return {"hf": dict(self._takes.state(bool(fresh)), hist=self._order.link.on())}
 
     @safe
     def hf_login(self):

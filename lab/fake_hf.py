@@ -51,7 +51,7 @@ H = json.load(open(os.path.join(D, "hist.json"), encoding="utf-8")) if os.path.e
 if a[:2] == ["generate", "list"]:
     f = flags([x for x in a[2:] if x != "--video"]); n = int(f.get("size", ["20"])[0])
     if "slowlist" in M: time.sleep(2)
-    end([dict(x, params=dict(x["params"], prompt=x["params"]["prompt"][:60], prompt_truncated=True)) for x in H[:n]])
+    end([dict(x, params=dict(x["params"], prompt=x["params"]["prompt"][:60], prompt_truncated=True)) for x in H[:min(n, 100)]])
 if a[:2] == ["generate", "get"] and any(x["id"] == a[2] for x in H): end(next(x for x in H if x["id"] == a[2]))
 if a[:2] == ["generate", "get"]:
     j = S["jobs"].get(a[2])

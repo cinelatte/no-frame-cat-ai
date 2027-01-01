@@ -16,6 +16,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent / "app"
 sys.path.insert(0, str(ROOT))
 from nfcedit.api import Api  # noqa: E402
+if os.environ.get("NFC_HF_MCP"):                 # 가짜 브라우저: 로그인 주소를 1.5초 뒤에 그대로 따라간다 (60-3)
+    import threading as _th, urllib.request as _ur, webbrowser as _wb
+    _wb.open = lambda u, *a: _th.Timer(1.5, lambda: _ur.urlopen(u).read()).start()
 from nfcedit import takedesk as _td  # noqa: E402
 if os.environ.get("NFC_DEV_PLAY") == "webm":             # 시험용 크로뮴은 H.264를 틀지 못한다 (진짜 창인 Edge는 튼다)
     _td.PLAY, _td.PLAY_EXT, _td.PLAY_TYPE = ["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "1M", "-c:a", "libopus"], ".webm", "video/webm"

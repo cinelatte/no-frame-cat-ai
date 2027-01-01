@@ -2364,6 +2364,100 @@ class PromptDict(unittest.TestCase):
         self.assertTrue("drags his left leg" in t and "넘어짐" in t and "입김" in t and "조심해서 씀" in t)
 
 
+class Link(unittest.TestCase):
+    """중간본 60-3: 공식 연결 로그인과 기록 목록 (가짜 서버)."""
+    def link(self, n=150):
+        import importlib.util
+        from unittest import mock
+        from nfcedit import hfmcp
+        spec = importlib.util.spec_from_file_location("fake_hfmcp", os.path.join(os.path.dirname(__file__), "..", "..", "lab", "fake_hfmcp.py"))
+        if not spec or not os.path.exists(spec.origin):
+            self.skipTest("lab 없음")
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        ids = [f"{k:08x}-3333-4333-8333-333333333333" for k in range(n)]
+        f = m.Fake([{"id": i, "url": f"https://x/hf_{i}.mp4", "at": 1794840000.5 - k} for k, i in enumerate(ids)])
+        self.addCleanup(f.close)
+        p = mock.patch.dict(os.environ, {"NFC_HF_MCP": f.url, "NFC_HF_CLI": "x"})
+        p.start()
+        self.addCleanup(p.stop)
+        self.said = []
+        log = mock.Mock()
+        log.info = log.warning = lambda t, *a: self.said.append(t % a if a else t)
+        return hfmcp.Link(log), f, ids
+
+    def go(self, url):
+        import threading
+        import urllib.request
+        self.opened = url
+        threading.Thread(target=lambda: urllib.request.urlopen(url).read(), daemon=True).start()
+
+    def test_all(self):
+        from nfcedit import hfcli
+        k, f, ids = self.link()
+        with self.assertRaises(hfcli.HfError) as e:
+            k.page(2e9)
+        self.assertEqual((e.exception.code, k.on(), f.log), ("login", False, []))                # 로그인 전에는 아무것도 부르지 않는다
+        k.login(self.go)
+        self.assertTrue(k.on() and "code_challenge_method=S256" in self.opened)
+        rows, nxt = k.page(2e9)
+        self.assertEqual((len(rows), rows[0]["id"], rows[0]["url"], rows[0]["at"]), (100, ids[0], f"https://x/hf_{ids[0]}.mp4", 1794840000.5))
+        rows, end = k.page(nxt)
+        self.assertEqual((len(rows), rows[0]["id"], end), (50, ids[100], None))
+        self.assertEqual({x for x in f.log if x.startswith("tools")}, {"tools/call:show_generations"})
+        f.mode.add("gone")                                                                      # 연결 번호가 만료되면 다시 잇는다
+        self.assertEqual(len(k.page(2e9)[0]), 100)
+        f.ok.clear()                                                                            # 짧은 표가 끊기면 저절로 새로 받는다
+        self.assertEqual(len(k.page(2e9)[0]), 100)
+        self.assertIn("token:refresh_token", f.log)
+        f.mode.add("json")
+        r = k.page(2e9)[0][0]
+        self.assertEqual((r["url"], r["small"], r["dur"]), (f"https://x/hf_{ids[0]}.mp4", f"https://x/hf_{ids[0]}_min.mp4", 5.0))
+        secret = json.loads(k.box.get())["r"]
+        self.assertFalse(any(x in " ".join(self.said) for x in (secret, k.token)))               # 기록에 로그인 표를 남기지 않는다
+        k.logout()
+        self.assertEqual((k.on(), f.refresh, f.log[-1]), (False, set(), "revoke"))
+
+    def test_refused(self):
+        from nfcedit import hfcli
+        k, f, _ = self.link(1)
+        f.mode.add("refuse")
+        with self.assertRaises(hfcli.HfError) as e:
+            k.login(self.go)
+        self.assertEqual(e.exception.code, "refused")
+        f.mode = {"deny"}
+        with self.assertRaises(hfcli.HfError):
+            k.login(self.go)
+        self.assertFalse(k.on())
+        f.mode = set()
+        k.login(self.go)
+        f.refresh.clear()
+        f.ok.clear()
+        with self.assertRaises(hfcli.HfError) as e:                                              # 다른 곳에서 로그인이 풀림
+            k.page(2e9)
+        self.assertEqual((e.exception.code, k.on()), ("login", False))
+
+    def test_wrong_state(self):
+        """다른 곳에서 꾸며 낸 되돌림은 받지 않는다."""
+        import threading
+        import urllib.error
+        import urllib.request
+        from nfcedit import hfcli
+        k, _f, _ = self.link(1)
+
+        def bad(url):
+            def hit():
+                try:
+                    urllib.request.urlopen("http://127.0.0.1:53682/callback?code=x&state=y").read()
+                except urllib.error.HTTPError:
+                    pass
+                k.stop()
+            threading.Thread(target=hit, daemon=True).start()
+        with self.assertRaises(hfcli.HfError) as e:
+            k.login(bad)
+        self.assertEqual((e.exception.code, k.on()), ("stop", False))
+
+
 class Refs(unittest.TestCase):
     """중간본 60-2: 원래 레퍼런스 · 교체 · 빼기 · 번호 맞추기 · 무엇을 고칠지."""
     P = """SPATIAL LAYOUT
@@ -2479,6 +2573,86 @@ Kim <<<video_2>>> holds the dagger <<<image_2>>> in <<<image_3>>> . He walks."""
         self.assertIn("Kim @동영상 3 holds the dagger @이미지 2 in @이미지 3", t)
         self.assertEqual([c["t"][:12] for c in regen.check(t, dk.o) if c["lv"] == "bad"], ["파일이 비어 있는 레퍼"])
 
+    def hunt(self, found, res, on=False):
+        """seek를 끝까지 돌린다 → (dk, find에 준 past들)."""
+        from unittest import mock
+        from nfcedit import hfcli, hffind
+        dk = self.desk(None)
+        dk.o["key"] = "k"
+        dk._whole, dk.api._notify, dk.api._log = (lambda s: 5.0), (lambda e: None), mock.Mock()
+        with open(dk._found_p(), "w", encoding="utf-8") as f:
+            json.dump(found, f)
+        given, out = [], iter(res)
+
+        def find(*a):
+            given.append(a[-1])
+            r = next(out)
+            if isinstance(r, Exception):
+                raise r
+            return r
+        dk.link = mock.Mock(on=lambda: dk.on_)
+        dk.link.login.side_effect = lambda: setattr(dk, "on_", True)
+        dk.on_ = on
+        for p in (mock.patch.object(hfcli, "find", lambda: ["x"]), mock.patch.object(hffind, "find", find), mock.patch.object(dk, "_bring", lambda o, m: dk.__dict__.setdefault("got", []).append(m))):
+            p.start()
+            self.addCleanup(p.stop)
+        return dk, given
+
+    def wait(self, dk):
+        for _ in range(200):
+            _time.sleep(.01)
+            if not dk.seeking:
+                _time.sleep(.03)
+                if not dk.seeking:
+                    return
+
+    def test_old_found(self):
+        """60-1에서 찾아 둔 컷: 레퍼런스를 다시 묻고, 묻지 못해도 전에 찾은 프롬프트는 남는다."""
+        from nfcedit import hfcli
+        m = {"image": [{"url": "u", "id": ""}], "video": [], "audio": []}
+        old = {"s": {"prompt": self.P, "model": "m", "at": "", "by": "look", "t": 1}}
+        dk, given = self.hunt(old, [{"prompt": self.P, "model": "m", "at": "", "by": "id", "medias": m}])
+        dk.seek()
+        self.wait(dk)
+        self.assertEqual((len(given), dk.got, dk.o["found"]["st"], dk._finds()["s"]["medias"]), (1, [m], "hit", m))
+        for r in ({"miss": 100, "stopped": False, "deep": False}, hfcli.HfError("net", "net")):
+            dk, given = self.hunt(old, [r])
+            dk.seek()
+            self.wait(dk)
+            self.assertEqual((len(given), dk.o["found"]["st"], bool(dk.o["prompt"])), (1, "hit", True))
+            self.assertEqual(dk._finds()["s"]["prompt"], self.P)
+
+    def test_dig(self):
+        """최근 것에 없음 → 로그인 → 이어서 전체 기록에서 찾음."""
+        hit = {"prompt": self.P, "model": "m", "at": "", "by": "bytes", "medias": {}}
+        dk, given = self.hunt({}, [{"miss": 100, "stopped": False, "deep": False}, hit])
+        dk.seek()
+        self.wait(dk)
+        self.assertEqual((dk.o["found"]["miss"], dk.o["found"]["deep"], given), (100, False, [None]))
+        dk.dig()
+        self.wait(dk)
+        self.wait(dk)
+        self.assertEqual((dk.o["found"]["st"], dk.link.login.call_count, callable(given[1])), ("hit", 1, True))
+
+    def test_dig_fails(self):
+        from nfcedit import hfcli
+        dk, given = self.hunt({}, [])
+        dk.link.login.side_effect = hfcli.HfError("받아 주지 않았습니다", "refused")
+        dk.dig()
+        self.wait(dk)
+        self.assertEqual((dk.o["found"]["st"], dk.o["found"]["why"], given), ("miss", "받아 주지 않았습니다", []))
+
+    def test_renew(self):
+        """60-1까지 쓴 컷: 레퍼런스를 불러와 새로 쓰고, 쓰던 글은 '이전 글로'에 남는다."""
+        from unittest import mock
+        dk = self.desk(None)
+        dk.o.update(prompt=self.P, text="OLD TEXT with @이미지 1")
+        self.assertTrue(dk.older(dk.o))
+        with mock.patch.object(dk, "_basis", lambda o: {}), mock.patch.object(dk, "seek", lambda: None):
+            dk.renew()
+        self.assertEqual((dk.o["text"], len(dk.o["adds"]), dk.older(dk.o)), ("", 5, False))
+        self.assertIn("OLD TEXT", dk.o["back"]["text"])
+
     def test_line_edit(self):
         """설명 줄을 조금 고치면 넣은 파일이 남고, 다른 프롬프트를 붙여 넣으면 비운다."""
         dk = self.desk(self.P)
@@ -2585,16 +2759,36 @@ class Mine(unittest.TestCase):
             rows[at] = self.job(self.K)
         return lambda a: self.job(self.K) if a[1] == "get" else rows[:min(limit, int(a[a.index("--size") + 1]))]
 
-    def test_grow(self):
-        """100개에서 없으면 200 · 300…으로 늘리고, 찾으면 멈춘다."""
-        got, calls = self.find("a.mp4", self.many(450, 250), {self.K: 77})
-        self.assertEqual((got["by"], calls), ("bytes", ["list:100", "list:200", "list:300", "get:" + self.K]))
+    def test_past(self):
+        """최근 100개에 없으면 공식 연결로: 파일의 날짜부터 거슬러 올라가고, 그다음 그 뒤에 만든 것."""
+        seen = []
+
+        def past(rows):
+            def page(at):
+                seen.append(at)
+                left = sorted((dict(r) for r in rows if r["at"] < at), key=lambda r: -r["at"])
+                return left[:100], left[99]["at"] if len(left) > 100 else None
+            return page
+        row = lambda i, at: {"id": i, "url": f"https://x/{i}.mp4", "small": "", "prompt": "", "cut": False, "at": at, "dur": 0.0, "model": "s"}      # noqa: E731
+        now = _time.time()
+        rows = [row(f"{k:08x}-2222-4222-8222-222222222222", now - 9e5 - k * 1000) for k in range(250)]
+        rows[230]["id"], rows[230]["url"] = self.K, f"https://x/{self.K}.mp4"
+        got, calls = self.find("a.mp4", self.many(450), {self.K: 77}, past=past(rows))
+        self.assertEqual((got["by"], calls, len(seen)), ("bytes", ["list:100", "get:" + self.K], 3))
+        self.assertLess(abs(seen[0] - now), 90000)
+        told = []
+        got, _ = self.find("a.mp4", self.many(450), past=past(rows), tell=lambda n, of=0: told.append((n, of)))
+        self.assertEqual((got["miss"], got["deep"], [x for x in told if x[1]]), (350, True, [(0, 50), (40, 50)]))      # 먼 쪽은 크기부터 끝까지, 화면은 그다음
         got, calls = self.find("a.mp4", self.many(450))
-        self.assertEqual((got["miss"], calls[-1]), (450, "list:500"))                       # 기록이 더 없으면 거기까지
-        got, calls = self.find("a.mp4", self.many(450, limit=100))
-        self.assertEqual((got["miss"], calls), (100, ["list:100", "list:200"]))             # 한 번에 100개까지만 주면 더 늘리지 않는다
-        got, calls = self.find("a.mp4", self.many(450), stop=lambda: True)
-        self.assertEqual((calls, got["stopped"]), ([], True))
+        self.assertEqual((got["miss"], got["deep"], calls), (100, False, ["list:100"]))
+        got, calls = self.find("a.mp4", self.many(450), stop=lambda: True, past=past(rows))
+        self.assertEqual((calls, got["stopped"], got["deep"]), ([], True, False))
+
+    def test_upscaled(self):
+        """업스케일한 기록에는 프롬프트가 없다 → 재료로 쓴 영상의 작업을 연다."""
+        up = dict(self.job(self.J, ""), params={"duration": 5, "input_video": {"url": f"https://x/hf_20261116_145142_{self.K}.mp4"}})
+        got, calls = self.find("a.mp4", lambda a: {self.J: up, self.K: self.job(self.K, "He waits.")}[a[2]] if a[1] == "get" else [up], {self.J: 77})
+        self.assertEqual((got["prompt"], calls), ("He waits.", ["list:100", "get:" + self.J, "get:" + self.K]))
 
     def test_store(self):
         """쌓아 둔 기록: 한도 밖으로 밀려난 것도 찾는다."""
@@ -2615,7 +2809,7 @@ class Mine(unittest.TestCase):
     def test_miss(self):
         from nfcedit import hfcli
         got, calls = self.find("a.mp4", lambda a: hfcli.HfError("size too big") if "100" in a else {"items": [self.job(self.J)]})
-        self.assertEqual((got, calls), ({"miss": 1, "stopped": False}, ["list:100", "list:50"]))
+        self.assertEqual((got, calls), ({"miss": 1, "stopped": False, "deep": False}, ["list:100", "list:50"]))
         with self.assertRaises(hfcli.HfError):
             self.find("a.mp4", lambda a: hfcli.HfError("로그인", "login"))
         got, _ = self.find(f"hf_{self.J}.mp4", lambda a: hfcli.HfError("job not found") if a[1] == "get" else [])      # 다른 계정의 기록
