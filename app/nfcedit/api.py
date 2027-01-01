@@ -2147,6 +2147,12 @@ class Api:
         return {"order": self._order.set(vals)}
 
     @safe
+    def order_seek(self, look=False):
+        """원래 프롬프트를 Higgsfield 생성 기록에서 찾기 (중간본 60-1). 끝나면 seek 알림."""
+        self._order.seek(bool(look), True)
+        return {"order": self._order.view()}
+
+    @safe
     def order_picture(self, iid):
         return {"src": self._order.picture(iid)}
 

@@ -47,6 +47,12 @@ if a[0] == "generate" and a[1] in ("cost", "create"):
     if "net" in M: end(rc=1, err="Error: higgsfield: request failed (no response received)")
     j = str(uuid.uuid4()); n = len(S["jobs"]); S["credits"] -= c
     S["jobs"][j] = {"at": time.time(), "n": n, "args": a, "wait": 1.0 + .8 * (n % 4) + (30 if "slow" in M else 0)}; end([j])
+H = json.load(open(os.path.join(D, "hist.json"), encoding="utf-8")) if os.path.exists(os.path.join(D, "hist.json")) else []      # 웹에서 만든 기록 (60-1)
+if a[:2] == ["generate", "list"]:
+    f = flags([x for x in a[2:] if x != "--video"]); n = int(f.get("size", ["20"])[0])
+    if "slowlist" in M: time.sleep(2)
+    end([dict(x, params=dict(x["params"], prompt=x["params"]["prompt"][:60], prompt_truncated=True)) for x in H[:n]])
+if a[:2] == ["generate", "get"] and any(x["id"] == a[2] for x in H): end(next(x for x in H if x["id"] == a[2]))
 if a[:2] == ["generate", "get"]:
     j = S["jobs"].get(a[2])
     if not j: end(rc=1, err="Error: job not found")

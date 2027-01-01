@@ -26,7 +26,7 @@ from nfcore import ops
 from nfcore.model import Clip, new_id
 from nfcore.time import TPS
 
-from . import aiapi, dictfind, gencheck, media, prep, promptkit, recycle, regen, regenplan, regenscan, regenwhy, seamfit, seamkind
+from . import aiapi, dictfind, gencheck, media, prep, hfcli, hffind, promptkit, recycle, regen, regenmine, regenplan, regenscan, regenwhy, seamfit, seamkind
 
 LABEL = "연결 컷 프롬프트"
 FPS = 24
@@ -34,7 +34,7 @@ PREV_MAX = 10.0          # 이어 만들 원본으로 넣는 앞 컷의 길이 (
 SEND_MAX = 9             # 더 넣은 첨부에서 AI에 보내는 화면 수
 SHOW = 2.0               # 이어 볼 때 앞뒤 컷에서 보여 주는 길이 (초)
 KEEP_MIN = 1.0           # 연결 컷 자리를 내느라 자를 때 컷마다 남길 길이 (초)
-SAVE = ("model", "sec", "res", "sound", "before", "after", "prompt", "action", "adds", "off", "room", "text", "how", "about", "ask", "answers", "qa", "back", "drafts", "folder", "room_by", "scan", "skip", "made", "review", "study", "used", "fresh", "must", "softer", "denied", "calm", "why", "mend")
+SAVE = ("model", "sec", "res", "sound", "before", "after", "prompt", "action", "adds", "off", "room", "text", "how", "about", "ask", "answers", "qa", "back", "drafts", "folder", "room_by", "scan", "skip", "made", "review", "study", "used", "fresh", "must", "softer", "denied", "calm", "why", "found", "mend")
 FIT_W = 640
 FIT_OK = (.008, .006)    # 맞음: 크기 ±0.8%, 위치 0.6%(화면 너비)
 FIT_SEARCH = 1.5         # 튀면 앞에서 이만큼 안에서 맞는 자리를 찾는다 (초)
@@ -209,6 +209,7 @@ class OrderDesk:
         self.o = None                # 지금 열린 것 (regen의 o + 저장하지 않는 것들)
         self.past, self.next_ = [], []                              # '완료' 기록의 앞뒤 (되돌리기·다시 하기)
         self._lock = threading.RLock()
+        self.seeking, self._goods = "", None
 
     # ── 열기 ──
     def _dir(self):
@@ -314,7 +315,7 @@ class OrderDesk:
         o = {"kind": kind, "key": key, "ratio": ratio, "need": need, "now": now, "prev": P, "next": N, "auto": [before, after], "before": before, "after": after,
              "model": "seedance", "res": "480p", "sound": True, "prompt": (now or P)["prompt"] or "", "action": "", "adds": [], "off": [], "room": "keep", "mid": mid, "root": origin.get("root") or key,
              "text": "", "how": "", "about": "", "ask": [], "answers": [], "qa": [], "back": "", "drafts": [], "cuts": 0, "new": None, "pick": "", "looks": {}, "folder": "",
-             "room_by": "", "scan": None, "skip": [], "made": None, "review": None, "fixes": [], "talk": "", "study": None, "used": [], "fresh": [], "must": "", "softer": False, "denied": "", "calm": [], "why": {}, "mend": None}
+             "room_by": "", "scan": None, "skip": [], "made": None, "review": None, "fixes": [], "talk": "", "study": None, "used": [], "fresh": [], "must": "", "softer": False, "denied": "", "calm": [], "why": {}, "found": None, "mend": None}
         o["sec"] = regen.ask_sec("seedance", need or 4)
         o["defects"] = self._defects(ids[0]) if now else []
         d = self._load(key)
@@ -322,6 +323,7 @@ class OrderDesk:
             d = {k: v for k, v in self._load(origin["order"]).items() if k not in ("sec", "before", "after", "off", "folder", "room", "room_by", "scan", "skip", "made", "review")}
         o.update({k: d[k] for k in SAVE if k in d})
         o["adds"] = [a for a in o["adds"] if a.get("type") in regen.ADD and os.path.exists(a.get("path", ""))]
+        o["found"] = o["found"] if (o["found"] or {}).get("st") == "hit" else None
         o["answers"] = (list(o["answers"]) + [""] * len(o["ask"]))[:len(o["ask"])]
         if not P:
             o["before"] = "none"
@@ -341,8 +343,83 @@ class OrderDesk:
         with self._lock:
             self.o = o
         self.api._dict.ready()                                      # 사전을 뒤에서 미리 읽어 둔다
+        if not o["prompt"].strip() and not o["text"].strip():
+            self.seek()
         self.api._log.info("연결 컷 생성 열기: %s · 앞 %s · 뒤 %s · 결함 %d", kind, before, after, len(o["defects"]))
         return self.view()
+
+    # ── NFC 밖에서 만든 컷의 프롬프트 (중간본 60-1): Higgsfield 생성 기록에서 ──
+    def _found_p(self):
+        return os.path.join(self._dir(), "found.json")
+
+    def _finds(self):
+        try:
+            with open(self._found_p(), encoding="utf-8") as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def seek(self, look=False, again=False):
+        """원래 프롬프트를 뒤에서 찾기 시작한다 (크레딧은 들지 않는다). look: 화면까지 견준다."""
+        o = self._need()
+        s = o["now"] or o["prev"]
+        if not s or self.seeking == o["key"]:
+            return
+        was = self._finds().get(s["sig"])
+        if was and was.get("prompt"):
+            self._fill(o, was)
+            return
+        if not hfcli.find():
+            o["found"] = {"st": "off"}
+            return
+        if was and not look and not again and time.time() - was.get("t", 0) < 3600:      # 조금 전에 찾아보고 없던 것
+            o["found"] = {"st": "miss", **was}
+            return
+        o["found"], self.seeking = {"st": "run", "look": look}, o["key"]
+
+        def work():
+            got = None
+            try:
+                got = hffind.find(s["path"], self._whole(s), look, self.api._log)
+                st = None
+            except hfcli.HfError as e:
+                st = {"st": "off" if e.code in ("none", "login", "workspace") else "err", "why": str(e)}
+            except Exception as e:      # noqa: BLE001
+                self.api._log.warning("생성 기록 찾기 오류: %s", e)
+                st = {"st": "err", "why": "생성 기록을 읽지 못했습니다"}
+            with self._lock:
+                if got:
+                    try:
+                        d = self._finds()
+                        d[s["sig"]] = dict(got, t=int(time.time()))
+                        os.makedirs(self._dir(), exist_ok=True)
+                        with open(self._found_p() + ".tmp", "w", encoding="utf-8") as f:
+                            json.dump(dict(list(d.items())[-500:]), f, ensure_ascii=False)
+                        os.replace(self._found_p() + ".tmp", self._found_p())
+                    except OSError:
+                        self.api._log.warning("찾은 프롬프트를 저장하지 못했습니다")
+                self.seeking = ""
+                if self.o is o:
+                    if got and got.get("prompt"):
+                        self._fill(o, got)
+                    else:
+                        o["found"] = st or {"st": "miss", **got}
+                    self._store()
+            self.api._notify({"type": "seek"})
+        threading.Thread(target=work, daemon=True).start()
+
+    def _whole(self, s):
+        m = media.probe(s["path"], self.api._ed.timeline.fps)
+        return m.dur / TPS
+
+    def _fill(self, o, got):
+        """찾은 것을 넣는다. 그사이 직접 적으신 것이 있으면 덮지 않는다."""
+        o["found"] = {"st": "hit", **{k: got.get(k, "") for k in ("at", "model")}, "by": hffind.BY.get(got.get("by"), "")}
+        if not o["prompt"].strip():
+            o["prompt"] = regen.web(got["prompt"])
+        elif " ".join(o["prompt"].split()) != " ".join(regen.web(got["prompt"]).split()):
+            o["found"] = None
 
     def _load(self, key):
         """저장해 둔 내용 (53의 sheets는 더 넣은 첨부로 바꾼다). 없으면 빈 것."""
@@ -571,7 +648,11 @@ class OrderDesk:
 
     def _study_sig(self, o, d):
         ends = [[self._shot(o, i)[0]["sig"], round(self._shot(o, i)[1], 2)] for i in ("prev", "prevlast", "first", "nextfirst") if i in {x["id"] for x in regen.items(o)}]
-        return hashlib.sha1(json.dumps([self._topic(o), o["must"], o["model"], o["sec"], o["cuts"], ends, d]).encode()).hexdigest()[:12]
+        return hashlib.sha1(json.dumps([self._topic(o), o["must"], o["model"], o["sec"], o["cuts"], ends, d] + [[r.get("id") for _s, r in near] for near in [self._near(o)] if near]).encode()).hexdigest()[:12]
+
+    def _near(self, o):
+        """성공한 내 컷 가운데 비슷한 것부터."""
+        return regenmine.near(self.goods(), self._topic(o), regen.MODELS[o["model"]]["name"], o["root"], o["prompt"])
 
     def _dict_mark(self):
         """지금 쓸 사전의 표시 (쓰지 않으면 빈 글)."""
@@ -586,12 +667,12 @@ class OrderDesk:
                 c = self.api._dict.load()
             except ValueError as e:
                 why = str(e)
-        sig = self._study_sig(o, self._dict_mark() if c else "")
+        sig, near = self._study_sig(o, self._dict_mark() if c else ""), self._near(o)
         old = o["study"]
         if old and old["sig"] == sig and (old["by"] == "ai" or not ai):
             return old, 0.0
         only = "claude" if self.api.ai_use() == "both" else None
-        st = {"sig": sig, "by": "auto", "els": [], "leave": [], "scene": [], "form": "실사", "topics": promptkit.guess(self._topic(o), o["model"], o["cuts"]), "pick": [], "why": why, "version": c.meta.get("version", "") if c else ""}
+        st = {"sig": sig, "by": "auto", "els": [], "leave": [], "scene": [], "form": "실사", "mine": regenmine.mark(regenmine.auto(near)), "topics": promptkit.guess(self._topic(o), o["model"], o["cuts"]), "pick": [], "why": why, "version": c.meta.get("version", "") if c else ""}
         if c is None:
             if ai:
                 o["study"] = st
@@ -600,7 +681,7 @@ class OrderDesk:
         if ai:
             self._say("사전에서 찾을 말을 고르는 중")
             try:
-                parts = [regenplan.ask_plan(regen.brief(o, o["need"]), promptkit.menu(o["model"], o["cuts"]), want, ls)]
+                parts = [regenplan.ask_plan(regen.brief(o, o["need"]), promptkit.menu(o["model"], o["cuts"]), want, ls, regenmine.menu(near))]
                 for t, i in (("시작 화면", next((i for i in ("prev", "prevlast", "first") if i in {x["id"] for x in regen.items(o)}), None)), ("끝 화면", "nextfirst" if "nextfirst" in {x["id"] for x in regen.items(o)} else None)):
                     if i:
                         s, at = self._shot(o, i)
@@ -609,6 +690,7 @@ class OrderDesk:
                 usd += r.get("usd") or 0
                 p = regenplan.read_plan(r["text"])
                 want = regenplan.join(want, p["must"])
+                st["mine"] = regenmine.mark([near[i][1] for i in p["mine"] if i < len(near)])
                 st.update(lessons=[ls[i]["key"] for i in p["lessons"] if i < len(ls)], lkeys=[r["key"] for r in ls])
                 st.update(by="ai", els=p["els"], leave=p["leave"], scene=p["scene"], form=p["form"], topics=promptkit.tidy((["cuts"] if o["cuts"] else []) + p["topics"], o["model"], o["cuts"]) or st["topics"])
             except (ValueError, aiapi.AIError, IndexError) as e:
@@ -645,6 +727,9 @@ class OrderDesk:
         mine = self.api._dict.lessons.sheet(self._topic(o), st.get("lessons"), st.get("lkeys") or ())
         if mine:
             out.append(mine)
+        good = regenmine.sheet(st.get("mine") or [], self.goods()) if st.get("mine") else ""
+        if good:
+            out.append(good)
         kit, used = promptkit.text(st["topics"], end)
         st["topics"] = used
         if kit:
@@ -663,6 +748,7 @@ class OrderDesk:
             return out
         how = {x["id"]: x["how"] for x in o["used"]}
         return out | {"ready": True, "by": st["by"], "els": [{k: e.get(k) for k in ("name", "n", "ko", "en", "must", "both")} | {"read": sum(p["el"] == e["name"] for p in st["pick"])} for e in st["els"]], "leave": st["leave"], "fresh": o["fresh"], "topics": [promptkit.TOPICS[k][0] for k in st["topics"] if k in promptkit.TOPICS],
+                      "mine": [dict(x, used=x["id"] in how, how=how.get(x["id"], "")) for x in st.get("mine") or []],
                       "items": [{"id": p["id"], "el": p["el"], "title": p.get("title", ""), "used": p["id"] in how, "how": how.get(p["id"], "")} for p in st["pick"]], "said": st.get("why", "")}
 
     def _reread(self, parts, g, warns=()):
@@ -715,6 +801,9 @@ class OrderDesk:
         more = sum(cost(pv, (regenplan.SIZE_MORE if d else regenplan.SIZE_KIT, 200 if d else 0)) for pv in pvs) if self.o else 0
         if d and pvs and self.o and not (self.o["study"] and self.o["study"]["by"] == "ai" and self.o["study"]["sig"] == self._study_sig(self.o, self._dict_mark())):
             more += cost(pvs[0], regenplan.SIZE_PLAN, min(80, len(api._dict.lessons.rows())) * 90) + cost(pvs[0], regenplan.SIZE_CHOOSE)                                             # 찾을 말 고르기 + 찾은 항목 고르기
+        if self.o and pvs:                                          # 성공한 내 프롬프트: 고를 목록과 본문
+            k = len(self._near(self.o))
+            more += (cost(pvs[0], (0, 0), k * 110) if d else 0) + sum(cost(pv, (0, 0), min(k, regenmine.USE) * 1000) for pv in pvs)
         usd = more + fix * 1.5 + sum(cost(pv, regenscan.SIZE_READ, n * 750) for pv in pvs)                                                    # 쓰기 + 다시 읽기 + 절반은 한 번 더 고친다
         return {"on": True, "why": "", "usd": round(usd + (cost(pvs[0], regenscan.SIZE) if look and pvs else 0) + (cost(pvs[0], regenwhy.SIZE_JUDGE) if self.o and pvs and self._can_judge(self.o) and not self._judged(self.o) else 0), 3), "fix": round(fix, 3), "mend": round(cost(pvs[0], regenwhy.SIZE_JUDGE) + cost(pvs[0], regen.SIZE, n * 750), 3) if pvs else 0, "scan": look}
 
@@ -748,7 +837,7 @@ class OrderDesk:
         return {"kind": o["kind"], "name": name, "prev": o["prev"] and o["prev"]["name"], "next": o["next"] and o["next"]["name"], "need": o["need"],
                 "models": [[k, v["name"]] for k, v in regen.MODELS.items()], "model": o["model"], "res": o["res"], "ress": md["res"], "secs": [md["min"], md["max"]], "sec": o["sec"],
                 "can_sound": md["sound"], "sound": o["sound"], "ratio": o["ratio"], "before": o["before"], "after": o["after"], "auto": o["auto"], "room": o["room"], "place": place, "cut": [ca, cb],
-                "room_by": o["room_by"], "keep": list(self._room(o)) if o["kind"] == "link" and not o["mid"] else [0, 0], "pre": self.pre(), "scan": [dict(r, name=regenscan.KIND[r["kind"]]) for r in o["fixes"]], "looked": looked and bool(self._ends(o)), "apart": self._apart(o), "why": {"codes": o["why"].get("codes") or [], "note": o["why"].get("note", "")}, "reasons": list(regenwhy.REASON.items()), "mend": o["mend"], "cands": len(self.api._dict.drafts.cands()),
+                "room_by": o["room_by"], "keep": list(self._room(o)) if o["kind"] == "link" and not o["mid"] else [0, 0], "pre": self.pre(), "scan": [dict(r, name=regenscan.KIND[r["kind"]]) for r in o["fixes"]], "looked": looked and bool(self._ends(o)), "apart": self._apart(o), "why": {"codes": o["why"].get("codes") or [], "note": o["why"].get("note", "")}, "reasons": list(regenwhy.REASON.items()), "mend": o["mend"], "found": o["found"], "cands": len(self.api._dict.drafts.cands()),
                 "method": regen.METHODS[m][0], "method_why": regen.METHODS[m][1] if m != "frames" or regen.cont(o, "before") else "이 컷의 첫 화면에서 시작합니다.",
                 "items": its, "add_ok": m != "frames", "add_types": [[k, v[0], v[2] or "무엇을 가져올지 직접 씁니다"] for k, v in regen.ADD.items()], "notes": notes, "mid": bool(o["mid"]),
                 "defects": o["defects"], "prompt": o["prompt"], "action": o["action"], "text": o["text"], "how": o["how"], "about": o["about"], "ask": o["ask"], "answers": o["answers"], "qa": o["qa"], "back": bool(o["back"]),
@@ -926,6 +1015,8 @@ class OrderDesk:
                 o["why"] = {**o["why"], "codes": regenwhy.codes(w.get("codes", o["why"].get("codes"))), "note": " ".join(str(w.get("note", o["why"].get("note", ""))).split())[:200]}
             if "must" in vals:                                        # 사전에서 꼭 찾을 말 (중간본 59-1)
                 o["must"] = " ".join(str(vals["must"]).split())[:120]
+            if "prompt" in vals and str(vals["prompt"]).strip() != o["prompt"].strip():
+                o["found"] = None                                     # 직접 고치신 글
             for k in ("prompt", "action"):
                 if k in vals:
                     o[k] = str(vals[k])[:20000]
@@ -1099,7 +1190,7 @@ class OrderDesk:
             real = [c for i, c in enumerate(warns) if keep is not None and i in keep]                  # 이 컷에 맞는 주의는 고치고
             g["calm"] = [[c["t"], c["hit"]] for i, c in enumerate(warns) if keep is not None and i not in keep]      # 상관없는 주의는 접어 둔다
             usd += u
-            g["used"] = [x for x in g["used"] if x["id"] in {p["id"] for p in st["pick"]}]
+            g["used"] = [x for x in g["used"] if x["id"] in {p["id"] for p in [*st["pick"], *(st.get("mine") or [])]}]
             bad = [c for c in regen.check(g["prompt"], o) if c["lv"] == "bad"]
             fixed, left = [], list(wrong or [])
             if bad or wrong or real:
@@ -1704,15 +1795,19 @@ class OrderDesk:
     def goods(self):
         out = []
         try:
+            st = os.stat(self._good())
+            if self._goods and self._goods[0] == (st.st_mtime_ns, st.st_size):
+                return list(self._goods[1])
             with open(self._good(), encoding="utf-8") as f:
                 for ln in f:
                     try:
                         out.append(json.loads(ln))
                     except ValueError:
                         continue
+            self._goods = ((st.st_mtime_ns, st.st_size), out)
         except OSError:
             pass
-        return out
+        return list(out)
 
     def _write(self, rows):
         try:

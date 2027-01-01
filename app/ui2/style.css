@@ -1103,3 +1103,7 @@ h4.aiH { font-size: 16px; font-weight: 800; letter-spacing: .01em; color: #fff; 
 .odMk em { display: block; font-style: normal; font-size: 12px; color: var(--mute); overflow-wrap: anywhere; } .odDf { display: grid; gap: 6px; margin-top: 10px; font-size: 12px; } .odDf del, .odDf ins { text-decoration: none; padding: 6px 9px; border-radius: 6px; overflow-wrap: anywhere; } .odDf del { background: rgba(230,50,70,.14); color: #f0a6ae; } .odDf ins { background: rgba(63,184,168,.16); color: #a9e9df; }
 .lsC { border: 1px solid #3fb8a8; border-radius: 8px; padding: 10px 12px 4px; margin: 6px 0 12px; } .lsC .rcH button + button { margin-left: 6px; } .lsCs { max-height: 340px; overflow-y: auto; padding-right: 6px; } .lsI.cand { display: block; } .lsB { display: flex; gap: 6px; margin-top: 6px; } .lsD { display: block; margin-top: 4px; color: #ffd666; }
 .lsC .rcH b { margin-right: auto; } .lsC .lsB button { margin: 0; } #nowNote + .odP { margin-top: 8px; }
+
+/* ── 중간본 60-1: 생성 기록에서 찾기 ── */
+.odSk:not(:empty) { margin: 2px 0 8px; font-size: 12.5px; line-height: 1.6; color: var(--text2); } .odSk em { font-style: normal; color: var(--mute); } .odSk .ok { font-style: normal; color: #6fd3c5; } .odSk button { margin-left: 4px; } .odRf p i { font-style: normal; color: var(--mute); font-size: 12px; } .odRf p.off { color: var(--mute); }
+.odR button { white-space: nowrap; } .odR > :not(em):not(select) { flex-shrink: 0; } .odR > em { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

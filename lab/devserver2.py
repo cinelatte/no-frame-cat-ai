@@ -108,7 +108,7 @@ if os.environ.get("NFC_DEV_FAKE_AI"):            # 시험: 진짜 API 대신 가
             elif _json.dumps("마지막으로 읽는 검사원입니다")[1:-1] in s:
                 t = os.environ.get("NFC_DEV_READ") or '{"problems": []}'
             elif _json.dumps("무엇을 찾을지 정하는 사람입니다")[1:-1] in s:              # 사전에서 찾을 말 (59)
-                t = os.environ.get("NFC_DEV_PLAN") or '{"els": [{"name": "주먹 내리기", "words": [{"ko": "주먹", "en": ["fist"]}, {"ko": "연설", "en": ["speech", "lowers his hand"]}]}], "must": [{"name": "이마의 피", "words": [{"ko": "이마", "en": ["forehead"]}, {"ko": "피", "en": ["blood"]}]}, {"name": "carousel", "words": [{"ko": "회전목마", "en": ["carousel", "merry-go-round"]}]}], "leave": ["표정"], "scene": ["연설"], "topics": ["body"], "form": "실사"}'
+                t = os.environ.get("NFC_DEV_PLAN") or '{"mine": [1], "els": [{"name": "주먹 내리기", "words": [{"ko": "주먹", "en": ["fist"]}, {"ko": "연설", "en": ["speech", "lowers his hand"]}]}], "must": [{"name": "이마의 피", "words": [{"ko": "이마", "en": ["forehead"]}, {"ko": "피", "en": ["blood"]}]}, {"name": "carousel", "words": [{"ko": "회전목마", "en": ["carousel", "merry-go-round"]}]}], "leave": ["표정"], "scene": ["연설"], "topics": ["body"], "form": "실사"}'
             elif _json.dumps("참고할 항목을 고르는 사람입니다")[1:-1] in s:
                 ids = __import__("re").findall(r"\\n(\d\d [^|\\]{1,12}?) \|", _json.dumps(_json.loads(s), ensure_ascii=False))
                 _tn["ids"] = ids[:2]
@@ -135,7 +135,7 @@ if os.environ.get("NFC_DEV_FAKE_AI"):            # 시험: 진짜 API 대신 가
                 shot = "THE SHOT\\nHe lowers his right hand, on the left side of the frame, out of sight behind the lectern at 2 seconds." + (" He looks at @이미지 9." if _tn["o"] % 2 else "")
                 shot += os.environ.get("NFC_DEV_LINE", "")
                 t = '{"prompt": "REFERENCES\\n@동영상 1 — x\\n\\n' + shot + '\\n\\nSTYLE\\nNo music, no music effects, only SFX.", "used": USED, "fresh": ["손끝의 떨림"], "about": "손을 내리는 동작을 앞 컷에서 그대로 잇습니다.", "ask": ["손을 내린 뒤 시선은 어디인가요?", "카메라는 가만히 있나요?"], "lines": [{"token": "@이미지 2", "line": "the meeting hall only: its walls, floor and light. Do not take any person from it."}]}'
-                t = t.replace("USED", _json.dumps([{"id": i, "how": "손이 멈추는 순간을 먼저 적은 순서"} for i in _tn.get("ids", [])[:1]], ensure_ascii=False))
+                t = t.replace("USED", _json.dumps([{"id": i, "how": "손이 멈추는 순간을 먼저 적은 순서"} for i in _tn.get("ids", [])[:1]] + ([{"id": "내 1", "how": "손이 화면에서 사라지는 때를 적은 방식"}] if _json.dumps("(이 사용자가 만들어 영화에 넣은")[1:-1] in s else []), ensure_ascii=False))
                 if _json.dumps("지금 할 일은 새로 쓰는 것이 아니라")[1:-1] in s:      # 답을 넣어 고쳐 쓰기: 지금 글에서 한 줄만 더한다
                     t = _json.dumps({"prompt": "REFERENCES\n@동영상 1 — x\n\nTHE SHOT\nHe lowers his right hand, on the left side of the frame, out of sight behind the lectern at 2 seconds.\nAfter that he looks straight at the audience.\n\nSTYLE\nNo music, no music effects, only SFX.", "about": "손을 내린 뒤 청중을 보도록 한 문장을 넣었습니다.", "ask": [], "lines": []}, ensure_ascii=False)
             elif "defects" in s:

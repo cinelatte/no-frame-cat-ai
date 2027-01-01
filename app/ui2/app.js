@@ -1501,6 +1501,7 @@ window.nfc = {
     else if (e.type === "parts") onParts(e.parts);
     else if (e.type === "tasks") onTasks(e.tasks);
     else if (e.type === "takes") onTakes(e);
+    else if (e.type === "seek") onSeek();
     else if (e.type === "diag") onDiag(e);
     else if (e.type === "gen") onGen(e);
     else if (e.type === "diag_ask") diagAsk(e);
@@ -4412,7 +4413,8 @@ function odHfDraw() {
   const O = S.order;
   $("mBody").innerHTML = `<h3>Higgsfield 연결 <span class="dim">NFC에서 바로 영상을 만들려면 처음 한 번만 하시면 됩니다</span></h3>${hfHtml(O.hf)}<div class="note">연결하지 않아도 '폴더에 모으기'로 웹사이트에서 만드실 수 있습니다.</div>`;
   const ok = O.hf && O.hf.st === "ok";
-  outBtns([["돌아가기", () => { O.view = ""; odRender(); }], ["다시 확인", odHfLoad, "", !O.hf], ...(ok ? [["영상 생성 계속 ›", () => (O.retry || odGen)(), "primary"]] : [])]);
+  const back = () => { const s = O.seek && ok; O.view = ""; O.seek = false; odRender(); if (s) odDo(() => api.order_seek(false)); };
+  outBtns([["돌아가기", back], ["다시 확인", odHfLoad, "", !O.hf], ...(ok ? [O.seek ? ["원래 프롬프트 찾기 ›", back, "primary"] : ["영상 생성 계속 ›", () => (O.retry || odGen)(), "primary"]] : [])]);
 }
 async function hfLoad() { const r = await api.hf_state(); if (r.ok) S.hf = r.hf; return r.ok ? r.hf : { st: "bad", why: r.error, spaces: [], node: true }; }
 async function odHfLoad() { const O = S.order; if (!O) return; O.hf = null; if (O.view === "hf") odRender(); const h = await hfLoad(); if (S.order === O) { O.hf = h; if (O.view === "hf") odRender(); } }
@@ -4782,14 +4784,29 @@ function odStep1(v) {
         <input type="text" id="nowNote" maxlength="200" value="${esc(v.why.note)}" placeholder="더 적으실 것이 있으면"><div class="odP dim" style="margin-left:0">아래에 원래 프롬프트까지 넣으시면, AI로 쓸 때 지금 컷과 견주어 지켜지지 않은 문장을 찾아 고칩니다.</div>` : ""}
       ${v.kind === "redo" ? `<div class="ofh sp"><b>이 컷에서 일어날 일</b><span>한두 문장, 비워 두어도 됩니다</span></div><textarea id="odAct" rows="2" placeholder="예: 장군이 주먹을 내리고, 카메라가 가슴 위까지 다가간다">${esc(v.action)}</textarea>`
       : `<div class="ofh sp"><b>사이에서 일어날 일</b><span>비워 두면 하던 움직임을 그대로 잇습니다</span></div><textarea id="odAct" rows="2">${esc(v.action)}</textarea>`}
-      <div class="ofh sp"><b>${v.kind === "link" ? "앞 컷을 만든 프롬프트" : "원래 프롬프트"}</b><span>붙여 넣으면 인물·장소·카메라 말투를 이어 씁니다</span></div>
+      <div class="ofh sp"><b>${v.kind === "link" ? "앞 컷을 만든 프롬프트" : "원래 프롬프트"}</b><span>붙여 넣으면 인물·장소·카메라 말투를 이어 씁니다</span></div><div class="odSk" id="odSeek">${odSeek(v)}</div>
       <textarea id="odOld" rows="7" placeholder="이 컷을 만들 때 쓴 프롬프트가 있으면 붙여 넣으세요">${esc(v.prompt)}</textarea></div></div>`;
 }
-const odAiLabel = v => (v.text && v.how !== "base" ? "AI로 다시 쓰기" : "AI로 쓰기") + (v.ai.on ? ` (약 ${usd(v.ai.usd)})` : "");
+async function onSeek() {                       // 생성 기록에서 찾기가 끝남: 쓰시던 칸은 그대로 두고 그 자리만 바꾼다 (중간본 60-1)
+  const O = S.order; if (!O) return; await odFlush(); const r = await api.order_view(); if (!r.ok || S.order !== O) return;
+  O.v = r.order; const t = $("odOld"), k = $("odSeek"), a = $("odAi");
+  if (t && !(odWait && "prompt" in odWait)) t.value = O.v.prompt; if (k) k.innerHTML = odSeek(O.v); if (a && !O.busy && O.step === 2) { a.disabled = !O.v.ai.on; a.textContent = odAiLabel(O.v); }
+}
+function odSeek(v) {
+  const f = v.found || {}, can = !v.prompt.trim();
+  if (f.st === "run") return `<i class="spin"></i> Higgsfield 생성 기록에서 찾는 중… <em>크레딧은 들지 않습니다</em>`;
+  if (f.st === "hit") return `<i class="ok">✓</i> Higgsfield 생성 기록에서 가져왔습니다 <em>${esc([f.at, f.model, f.by].filter(Boolean).join(" · "))}</em>`;
+  if (!can) return "";
+  if (f.st === "off") return `Higgsfield를 연결하시면 생성 기록에서 찾아 넣어 드립니다 <button class="small" data-odseek="hf">연결하기</button>`;
+  if (f.st === "err") return `${esc(f.why)} <button class="small" data-odseek="0">다시 찾기</button>`;
+  if (f.st === "miss") return `${f.blank ? "기록은 찾았지만 프롬프트가 비어 있습니다." : `최근 기록 ${f.miss}개에서 찾지 못했습니다. 아래에 붙여 넣으셔도 됩니다.`} ${f.more ? '<button class="small" data-odseek="1" title="파일을 키우거나 다시 압축하셨으면 크기가 달라 바로 찾지 못합니다. 길이가 같은 영상들의 화면을 견줍니다. 1분쯤 걸릴 수 있습니다">화면으로 더 찾기</button>' : '<button class="small" data-odseek="0">다시 찾기</button>'}`;
+  return `<button class="small" data-odseek="0" title="Higgsfield에서 만든 컷이면 생성 기록에서 그때의 프롬프트를 찾습니다. 크레딧은 들지 않습니다">Higgsfield 기록에서 찾기</button>`;
+}
+const odAiLabel = v => v.found && v.found.st === "run" ? "원래 프롬프트를 찾는 중…" : (v.text && v.how !== "base" ? "AI로 다시 쓰기" : "AI로 쓰기") + (v.ai.on ? ` (약 ${usd(v.ai.usd)})` : "");
 function odStep2(v) {
   const O = S.order, b = O.busy, ai = v.ai, how = { base: "기본 틀", hand: "직접 고침", claude: "Claude", openai: "ChatGPT" }[v.how] || "";
   return `<div class="odG two"><div>${odDenied(v)}${odMend(v)}<div id="odPre">${odPre(v)}</div>${odScan(v)}
-      <div class="odB"><button class="primary" id="odAi" ${odScanOpen(v) ? "hidden" : ""} ${ai.on && !b ? "" : "disabled"} title="${esc(ai.on ? "두 컷을 먼저 견주어 문제를 찾고, 프롬프트를 쓴 뒤 다시 읽어 확인합니다. 작은 정지 화면 몇 장과 붙여 넣은 프롬프트를 보냅니다" : ai.why)}">${b === "ai" && !odScanOpen(v) ? `<i class="spin"></i> <span id="odSay">${esc(O.say)}</span>…` : `${odAiLabel(v)}`}</button>
+      <div class="odB"><button class="primary" id="odAi" ${odScanOpen(v) ? "hidden" : ""} ${ai.on && !b && !(v.found && v.found.st === "run") ? "" : "disabled"} title="${esc(ai.on ? "두 컷을 먼저 견주어 문제를 찾고, 프롬프트를 쓴 뒤 다시 읽어 확인합니다. 작은 정지 화면 몇 장과 붙여 넣은 프롬프트를 보냅니다" : ai.why)}">${b === "ai" && !odScanOpen(v) ? `<i class="spin"></i> <span id="odSay">${esc(O.say)}</span>…` : `${odAiLabel(v)}`}</button>
         <button id="odBase" ${b ? "disabled" : ""} title="AI 없이 정해진 틀로 채웁니다">기본 틀로 채우기</button>
         <button id="odAsk" ${b ? "disabled" : ""} title="만들 내용과 규칙을 복사하고 Claude를 엽니다. 폴더의 첨부 파일을 함께 올리시면 됩니다">AI에게 넘기기 · Claude</button><button id="odAskG" ${b ? "disabled" : ""} title="만들 내용과 규칙을 복사하고 ChatGPT를 엽니다">ChatGPT</button></div>
       <div class="odDic"><button class="rcSw" role="switch" id="odDicSw" aria-checked="${v.refs.on}" aria-label="사전 참고" title="${v.refs.on ? "끄면 사전을 찾지 않고 씁니다" : "켜면 성공한 프롬프트를 모은 사전에서 비슷한 예를 찾아 참고합니다"}" ${b ? "disabled" : ""}></button><span>사전 참고</span>${v.refs.on && v.refs.why ? `<em>${esc(v.refs.why)}</em>` : ""}<button class="mini" id="odDic" ${b ? "disabled" : ""}>${v.refs.on && v.refs.why ? "사전 고르기" : "설정"}${v.cands ? ` · 교훈 후보 ${v.cands}` : ""}</button></div>${v.refs.on && !v.refs.why ? `<label class="odMu"><span>꼭 찾을 말</span><input type="text" id="odMust" maxlength="120" value="${esc(v.refs.must)}" placeholder="예: 이마의 피, limping (비우면 AI가 정합니다)" title="쉼표로 나눠 네 개까지, 한글이나 영어로. 어느 쪽으로 적으셔도 두 언어로 모두 찾습니다. 적으신 말은 AI의 판단과 상관없이 사전에서 반드시 찾습니다" ${b ? "disabled" : ""}></label>` : ""}
@@ -4819,7 +4836,7 @@ function odRefs(r) {                           // 프롬프트를 쓸 때 참고
   const got = r.items.filter(x => x.used), left = r.items.filter(x => !x.used), row = (t, h) => h ? `<div class="odRf"><b>${t}</b><div>${h}</div></div>` : "";
   const chip = e => `<span class="${e.must ? "must" : ""}" title="찾은 말: ${esc([...(e.ko || []), ...(e.en || [])].join(", "))} · 그 말이 나오는 항목 ${e.n.toLocaleString()}개${e.both ? ` · 여러 말이 함께 나오는 항목 ${e.both}개를 먼저 봅니다` : ""}">${esc(e.name)} <i>${e.read ? `${e.read}개 읽음` : e.n ? "읽은 것 없음" : "사전에 없음"}</i></span>`;
   const mine = r.els.filter(e => e.must).map(chip).join(""), ais = r.els.filter(e => !e.must).map(chip).join("");
-  return `<div class="ofh sp"><b>참고한 것</b>${S.order.v.how === "hand" ? "<span>AI가 쓸 때 참고한 것입니다</span>" : ""}</div>` + row("사전에서 가져옴", got.map(x => `<p title="${esc(x.title)}"><u>${esc(x.id)}</u> ${esc(x.how || x.title)}</p>`).join("")) +
+  return `<div class="ofh sp"><b>참고한 것</b>${S.order.v.how === "hand" ? "<span>AI가 쓸 때 참고한 것입니다</span>" : ""}</div>` + row("성공한 내 프롬프트", (r.mine || []).map(x => `<p class="${x.used ? "" : "off"}" title="${esc(x.title)}"><u>${esc(x.id)}</u> ${esc(x.used ? x.how || x.title : x.title)} <i>${esc(x.at)}${x.used ? "" : " · 읽었지만 뺌"}</i></p>`).join("")) + row("사전에서 가져옴", got.map(x => `<p title="${esc(x.title)}"><u>${esc(x.id)}</u> ${esc(x.how || x.title)}</p>`).join("")) +
     row("읽었지만 뺌", left.map(x => `<p title="${esc(x.title)}"><u>${esc(x.id)}</u> ${esc(x.title.split(" — ")[0])}</p>`).join("")) +
     row("새로 정함", r.fresh.map(x => `<span>${esc(x)}</span>`).join("")) + row("모델에 맡김", r.leave.map(x => `<span>${esc(x)}</span>`).join("")) +
     row("워크숍 자료", r.topics.map(x => `<span>${esc(x)}</span>`).join("")) + row("직접 적으신 말로 찾음", mine) + row("AI가 이 컷에 필요하다고 보고 찾음", ais) + (r.els.length ? "" : r.said ? `<div class="note">${esc(r.said)} — 사전 없이 썼습니다.</div>` : "");
@@ -4925,6 +4942,7 @@ $("modal").addEventListener("click", async e => {
     if (r.lines) { O.why = null; O.mdOpen = true; O.step = 2; odRender(); const e = document.querySelector("#mBody .odScroll"); if (e) e.scrollTop = 0; toast(`${r.lines}줄을 고쳤습니다 (약 ${usd(r.usd)}). 나머지 글은 그대로입니다`); } else { w.found = r.found; odRender(); status(`영상과 프롬프트를 견주었습니다 (약 ${usd(r.usd)})`); }
     return;
   }
+  if (d.odseek) { await odFlush(); if (d.odseek === "hf") { O.view = "hf"; O.seek = true; O.hf = null; odRender(); return odHfLoad(); } return odDo(() => api.order_seek(d.odseek === "1")); }
   if (b.id === "mdMore") { O.mdOpen = !O.mdOpen; return odRender(); }
   if (b.id === "odDicSw") { const on = b.getAttribute("aria-checked") !== "true"; return odDo(async () => { const r = await api.dict_set(on); return r.ok ? api.order_view() : r; }); }
   if (b.id === "odAdd") { O.adding = !O.adding; return odRender(); }

@@ -1917,8 +1917,8 @@ class OrderSheet(unittest.TestCase):
         from nfcedit.regendesk import OrderDesk
         good, bad = ("THE SHOT\nHe sits on the chair and looks ahead, calm and quiet, until the end of the clip." + x for x in ("", " @이미지 9"))
         ans = lambda p: js.dumps({"prompt": p, "about": "", "ask": []})                                       # noqa: E731
-        dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x"), ai_use=lambda: "claude", _dict=SimpleNamespace(why=lambda: "끔", cfg=lambda: {"on": False}, words=lambda t: [], lessons=SimpleNamespace(sheet=lambda *t: ""))))
-        dk.o = self.o(must="", softer=False, denied="", calm=[], why={}, mend=None, study=None, used=[], fresh=[], text="", how="", about="", ask=[], answers=[], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None)
+        dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x"), _data="/없는폴더", ai_use=lambda: "claude", _dict=SimpleNamespace(why=lambda: "끔", cfg=lambda: {"on": False}, words=lambda t: [], lessons=SimpleNamespace(sheet=lambda *t: ""))))
+        dk.o = self.o(root="k", must="", softer=False, denied="", calm=[], why={}, mend=None, study=None, used=[], fresh=[], text="", how="", about="", ask=[], answers=[], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None)
         with mock.patch.object(dk, "_say"), mock.patch.object(dk, "_reread", return_value=([], 0, set())) as rd, mock.patch.object(dk, "_study_sig", return_value="s"), mock.patch.object(dk, "ai_info", return_value={"on": True}), mock.patch.object(dk, "parts", return_value=["x"]), mock.patch.object(dk, "_store"), mock.patch.object(dk, "view", return_value={}):
             for first, again, n in ((good, None, 1), (bad, good, 2), (bad, bad, 2)):
                 rs = [[{"who": "claude", "text": ans(first), "usd": .01}]] + ([[{"who": "claude", "text": ans(again), "usd": .01}]] if again else [])
@@ -2363,6 +2363,108 @@ class PromptDict(unittest.TestCase):
         self.assertTrue("drags his left leg" in t and "넘어짐" in t and "입김" in t and "조심해서 씀" in t)
 
 
+class Mine(unittest.TestCase):
+    """중간본 60-1: 생성 기록에서 프롬프트 찾기 · 성공한 내 프롬프트 먼저."""
+    J = "984ed022-81f9-4c61-aa11-b2cb580ad64e"
+    K = "46b0909a-127d-41d5-91e0-e228d39fb497"
+
+    def job(self, i, prompt="He walks across the snow.", **kw):
+        return {"id": i, "status": "completed", "result_url": f"https://x/{i}.mp4", "created_at": "2026-12-31T05:26:47Z", "display_name": "Seedance 2.5", "params": {"prompt": prompt, "duration": 5}, **kw}
+
+    def find(self, name, runs, sizes=None, **kw):
+        from unittest import mock
+        from nfcedit import hffind
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        p = os.path.join(d, name)
+        with open(p, "wb") as f:
+            f.write(b"x" * 77)
+        calls = []
+
+        def run(a, *_):
+            calls.append(a[1] + (":" + a[2] if a[1] == "get" else ":" + a[a.index("--size") + 1]))
+            r = runs(a)
+            if isinstance(r, Exception):
+                raise r
+            return json.dumps(r)
+        with mock.patch.object(hffind.hfcli, "run", run), mock.patch.object(hffind, "size_of", lambda u: (sizes or {}).get(u.split("/")[-1][:-4], 1)):
+            return hffind.find(p, 5.0, **kw), calls
+
+    def test_by_name(self):
+        got, calls = self.find(f"hf_20261231_142647_{self.J}.mp4", lambda a: self.job(self.J, "Full <<<image_1>>> text"))
+        self.assertEqual((got["prompt"], got["by"], got["model"], calls), ("Full <<<image_1>>> text", "id", "Seedance 2.5", ["get:" + self.J]))      # 목록을 부르지 않는다
+
+    def test_by_bytes(self):
+        """이름을 바꾼 파일: 크기가 1바이트까지 같은 기록. 목록의 잘린 글이 아니라 전문을 쓴다."""
+        full = self.job(self.K, "He walks across the snow and stops at the gate.")
+        cut = self.job(self.K, "He walks")
+        cut["params"]["prompt_truncated"] = True
+        got, calls = self.find("scene10 컷2.mp4", lambda a: full if a[1] == "get" else [self.job(self.J), cut], {self.K: 77})
+        self.assertEqual((got["prompt"], got["by"], calls), (full["params"]["prompt"], "bytes", ["list:100", "get:" + self.K]))
+        from nfcedit import hfcli
+        got, _ = self.find("a.mp4", lambda a: hfcli.HfError("x") if a[1] == "get" else [cut], {self.K: 77})
+        self.assertNotIn("prompt", got)                                                  # 전문을 받지 못하면 잘린 글을 넣지 않는다
+        self.assertTrue(got["blank"])
+
+    def test_miss(self):
+        from nfcedit import hfcli
+        got, calls = self.find("a.mp4", lambda a: hfcli.HfError("size too big") if "100" in a else {"items": [self.job(self.J)]})
+        self.assertEqual((got, calls), ({"miss": 1, "blank": False, "more": True}, ["list:100", "list:50"]))
+        with self.assertRaises(hfcli.HfError):
+            self.find("a.mp4", lambda a: hfcli.HfError("로그인", "login"))
+        got, _ = self.find(f"hf_{self.J}.mp4", lambda a: hfcli.HfError("job not found") if a[1] == "get" else [])      # 다른 계정의 기록
+        self.assertEqual(got["miss"], 0)
+
+    def test_look(self):
+        from unittest import mock
+        import numpy as np
+        from nfcedit import hffind
+        r = np.random.RandomState(1)
+        a, b = r.rand(99) * 200, r.rand(99) * 200
+        eye = lambda src, t: a * 1.1 + 5 if self.K in src else b if "http" in src else a                # noqa: E731
+        with mock.patch.object(hffind, "_eye", eye):
+            run = lambda x: self.job(self.K) if x[1] == "get" else [self.job(self.J), self.job(self.K)]      # noqa: E731
+            self.assertEqual(self.find("a.mp4", run, look=True)[0]["by"], "look")
+            self.assertEqual(self.find("a.mp4", lambda x: [self.job(self.J)], look=True)[0], {"miss": 1, "blank": False, "more": False})
+        self.assertEqual(hffind.alike([a, None], [a, a]), 0.0)
+
+    def rows(self):
+        p = "SEEDANCE 2.5 · 480p\n\nREFERENCES\n@이미지 1 — the man.\n\nTHE SHOT\n"
+        return [{"id": "r1", "kind": "redo", "model": "Seedance 2.5", "sec": 5, "action": "주먹을 내린다", "prompt": p + "He lowers his right hand slowly behind the lectern, camera locked, until the hand is gone."},
+                {"id": "r2", "kind": "redo", "model": "Seedance 2.5", "sec": 5, "action": "", "prompt": p + "Snow falls over the empty valley while the drone rises above the frozen river and trees."},
+                {"id": "r3", "kind": "redo", "model": "Kling 4.0", "sec": 5, "action": "", "prompt": p + "He lowers his right hand slowly behind the lectern, camera locked, until the hand is gone."}]
+
+    def test_near(self):
+        from nfcedit import regenmine as m
+        t = "He lowers his left hand behind the lectern slowly while the camera stays locked"
+        got = m.near(self.rows(), t, "Seedance 2.5")
+        self.assertEqual([r["id"] for _s, r in got], ["r1", "r2"])                          # 다른 모델은 뺀다
+        self.assertEqual([r["id"] for r in m.auto(got)], ["r1"])
+        self.assertEqual([r["id"] for _s, r in m.near(self.rows(), t, "Seedance 2.5", "r1")], ["r2"])                 # 지금 다시 만드는 그 컷
+        self.assertEqual([r["id"] for _s, r in m.near(self.rows(), t, "Seedance 2.5", "", self.rows()[0]["prompt"])], ["r2"])
+        k = m.mark(m.auto(got))
+        s = m.sheet(k, self.rows())
+        self.assertTrue(k[0]["id"] == "내 1" and "lowers his right hand" in s and "the man." not in s)                 # 첨부 설명은 보내지 않는다
+        self.assertEqual(m.sheet([{"id": "내 1", "root": "없음"}], self.rows()), "")
+
+    def test_plan(self):
+        from nfcedit import regenplan
+        self.assertIn("성공한 내 컷\n1. [", regenplan.ask_plan("b", {}, mine="1. [한 컷"))
+        self.assertEqual(regenplan.read_plan(json.dumps({"mine": [2, 2, 1, 3]}))["mine"], [1, 0])
+        self.assertEqual(regenplan.read_plan("{}")["mine"], [])
+
+    def test_fill(self):
+        """찾은 글은 빈 칸에만 넣는다."""
+        from nfcedit.regendesk import OrderDesk
+        dk = OrderDesk.__new__(OrderDesk)
+        o = {"prompt": "", "found": None}
+        dk._fill(o, {"prompt": "Use <<<video_1>>> and <<<image_2>>>.", "at": "2026", "model": "S", "by": "bytes"})
+        self.assertEqual((o["prompt"], o["found"]["st"], o["found"]["by"]), ("Use @동영상 1 and @이미지 2.", "hit", "파일 크기가 똑같은 기록"))
+        o = {"prompt": "직접 적은 글", "found": None}
+        dk._fill(o, {"prompt": "x", "by": "id"})
+        self.assertEqual((o["prompt"], o["found"]), ("직접 적은 글", None))
+
+
 class Why(unittest.TestCase):
     """중간본 60: 선택 바꾸기 · 이유와 견주기 · 그 부분만 고치기 · 교훈 후보."""
     SRC = "REFERENCES\n@이미지 1 — x\n\nTHE SHOT\nHe lowers his hand.\nThe camera is still.\n\nSTYLE\nNo music, no music effects, only SFX."
@@ -2512,7 +2614,7 @@ class Exact(unittest.TestCase):
         import logging
         from types import SimpleNamespace
         from nfcedit.regendesk import OrderDesk
-        dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x"), ai_use=lambda: "claude", _dict=SimpleNamespace(drafts=SimpleNamespace(clear=lambda: None, cands=lambda: []), why=lambda: "끔", cfg=lambda: {"on": False}, words=lambda t: [], lessons=SimpleNamespace(sheet=lambda *t: "")),
+        dk = OrderDesk(SimpleNamespace(_log=logging.getLogger("x"), _data="/없는폴더", ai_use=lambda: "claude", _dict=SimpleNamespace(drafts=SimpleNamespace(clear=lambda: None, cands=lambda: []), why=lambda: "끔", cfg=lambda: {"on": False}, words=lambda t: [], lessons=SimpleNamespace(sheet=lambda *t: "")),
                                        _records=SimpleNamespace(on=lambda k: True)))
         dk.o = OrderSheet().o(**{**dict(root="r", study=None, used=[], fresh=[], must="", softer=False, denied="", calm=[], why={}, mend=None, text="", how="claude", about="", ask=[], answers=[], qa=[], back="", drafts=[], key="k", scan=None, fixes=[], made=None, review=None), **kw})
         return dk

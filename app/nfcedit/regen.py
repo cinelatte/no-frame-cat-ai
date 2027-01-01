@@ -532,7 +532,7 @@ RULES = f"""1. 맨 위의 머리줄과 REFERENCES 묶음은 아래에 준 그대
 SYS = ("당신은 AI 영화의 영상 생성 프롬프트를 쓰는 전문가입니다. 편집 프로그램이 준 재료로, 한 컷을 다시 만들거나 두 컷 사이를 잇는 영상의 프롬프트를 씁니다.\n반드시 지킬 규칙:\n" + RULES +
        "\n답은 JSON 하나로만 합니다: {\"prompt\": 완성된 프롬프트 전문, \"about\": 프롬프트의 설명과 지향하는 방향(한국어 존댓말 2~3문장), \"ask\": 사용자가 정해 주면 좋은 것을 한 가지씩 짧은 질문으로(한국어 존댓말, 없으면 빈 목록, 최대 3개), "
        "\"lines\": '영어로 옮길 첨부'가 있을 때만 [{\"token\": \"@이미지 3\", \"line\": 그 첨부에서 가져올 것과 가져오지 않을 것을 뜻 그대로 옮긴 영어 한두 문장}], 없으면 빈 목록, "
-       "\"used\": '프롬프트 사전에서 찾은 항목'이 있을 때만 [{\"id\": 참고해 쓴 항목 번호, \"how\": 무엇을 배웠는지 한국어 짧게}], \"fresh\": 맞는 항목이 없어 새로 정한 요소의 한국어 이름들. 없으면 빈 목록}")
+       "\"used\": '프롬프트 사전에서 찾은 항목'이나 '성공한 내 프롬프트'가 있을 때만 [{\"id\": 참고해 쓴 항목 번호, \"how\": 무엇을 배웠는지 한국어 짧게}], \"fresh\": 맞는 항목이 없어 새로 정한 요소의 한국어 이름들. 없으면 빈 목록}")
 SCHEMA = {"type": "object", "properties": {"prompt": {"type": "string"}, "about": {"type": "string"}, "ask": {"type": "array", "items": {"type": "string"}},
                                             "lines": {"type": "array", "items": {"type": "object", "properties": {"token": {"type": "string"}, "line": {"type": "string"}}, "required": ["token", "line"], "additionalProperties": False}},
                                             "used": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "how": {"type": "string"}}, "required": ["id", "how"], "additionalProperties": False}},
