@@ -70,6 +70,12 @@ class Dialogs:
 
 data = sys.argv[2] if len(sys.argv) > 2 else tempfile.mkdtemp(prefix="nfcdev_")
 api = Api(data, notify=push, dialogs=Dialogs())
+if os.environ.get("NFC_DEV_MPV"):                # 시험: 진짜 재생 엔진을 가상 화면(Xvfb)에 띄운다. 값은 창 크기 (예: 1280x720)
+    import mpv as _mpv
+    from nfcedit.player import MpvViewer as _MV
+    _v = _MV(_mpv, None, "view", api._on_view_event, os.path.join(data, "cache"), api._ed.timeline.frame)
+    _v.p["geometry"], _v.p["border"], _v.p["force-window"], _v.p["ao"], _v.p["vo"] = os.environ["NFC_DEV_MPV"] + "+0+0", False, "yes", "null", "x11"
+    api.attach_viewer(_v) if hasattr(api, "attach_viewer") else setattr(api, "_viewer", _v)
 if os.environ.get("NFC_DEV_FAKE_AI"):            # 시험: 진짜 API 대신 가짜 답 (키는 메모리에만)
     import json as _json
     from nfcedit import aiapi as _aa

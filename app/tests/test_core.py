@@ -4411,6 +4411,71 @@ class PieceTest(unittest.TestCase):
         self.assertEqual((round(q["a"], 2), round(q["b"], 2), round(q["of"], 2)), (3.5, 7.0, 10.0))
 
 
+class AniTest(unittest.TestCase):
+    """이미지 클립의 효과 · 합성 전에 바로 얹기 (중간본 63)."""
+    FX = {"in": {"k": "slide", "d": .5, "dir": "l", "dist": 200}, "loop": {"k": "drift", "amp": 10, "sec": 5}, "out": {"k": "grow", "d": .5}}
+
+    def base(self, fx=None):
+        from nfcore.model import new_timeline
+        m = Media("p", "p.png", kind="image", dur=3600 * TPS, size=(800, 600))
+        v = Media("v", "v.mp4", dur=int(10 * TPS), audio=True)
+        tl = ops.place_image(ops.append_media(new_timeline(), v), m, 2 * TPS, clip_id="i", dur=4 * TPS)
+        return m, v, ops.set_ani(tl, "i", self.FX if fx is None else fx)
+
+    def test_set_and_clean(self):
+        from nfcore import gfx
+        m, v, tl = self.base()
+        self.assertEqual(gfx.ani(tl.find("i")[1])["loop"]["amp"], 10)
+        self.assertIsNone(gfx.ani(ops.set_ani(tl, "i", {}).find("i")[1]))
+        for bad in ({"in": {"k": "type"}}, {"in": {"k": "drift"}}, {"x": {"k": "fade"}}, {"in": {"k": "fade", "d": "nan"}}, {"loop": {"k": "fade"}}):
+            self.assertRaises(ops.EditError, ops.set_ani, tl, "i", bad)
+        self.assertRaises(ops.EditError, ops.set_ani, tl, next(c.id for t, c in tl.clips() if t.kind == "audio"), self.FX)
+        self.assertEqual(gfx.clean_ani({"in": {"k": "slide", "d": 999, "dir": "z"}})["in"], {"k": "slide", "d": 60, "dir": "l", "dist": 120})
+
+    def test_move_and_split(self):
+        from nfcore import gfx
+        _, _, tl = self.base()
+        c = tl.find("i")[1]
+        fx = gfx.ani(c)
+        self.assertEqual(gfx.move(fx, c.dur, 0)["a"], 0)
+        self.assertEqual((gfx.move(fx, c.dur, 2 * TPS)["a"], gfx.move(fx, c.dur, 2 * TPS)["k"]), (1, 1))
+        a, b = [x for _, x in ops.split(tl, 4 * TPS, clip_ids=["i"]).clips() if gfx.ani(x)]
+        self.assertEqual((sorted(a.data["ani"]), sorted(b.data["ani"])), (["in", "loop"], ["loop", "out"]))
+        for t in (4 * TPS, 5 * TPS, 6 * TPS - TPS // 24):                            # 나눈 뒤에도 같은 모습
+            p, q = gfx.move(fx, c.dur, t - c.start), gfx.move(b.data["ani"], b.dur, t - b.start)
+            for k in ("a", "dx", "dy", "k"):
+                self.assertAlmostEqual(p[k], q[k], 6)
+        self.assertFalse(gfx.moving({"in": fx["in"], "out": fx["out"]}, 4 * TPS, TPS, 2 * TPS))
+        self.assertTrue(gfx.moving(fx, 4 * TPS, TPS, 2 * TPS))
+
+    def test_comp_key(self):
+        from nfcedit import prep
+        from nfcore import resolve
+        m, v, tl = self.base({"in": self.FX["in"]})
+        by, sigs, cs = {"p": m, "v": v}, {"p": "1", "v": "2"}, {c.id: c for _, c in tl.clips()}
+        plain = {**cs, "i": replace(cs["i"], data={k: x for k, x in cs["i"].data.items() if k != "ani"})}
+        key = lambda t0, c: prep.comp_key(resolve.Seg(t0, TPS, "comp", "v", t0, next(k for k, x in cs.items() if x.media == "v"), over=("i",)), c, by, sigs, (1920, 1080), (24, 1))      # noqa: E731
+        self.assertNotEqual(key(2 * TPS, cs), key(2 * TPS, plain))
+        self.assertEqual(key(4 * TPS, cs), key(4 * TPS, plain))                      # 가만히 있는 구간은 만들어 둔 것을 그대로 쓴다
+
+    def test_frames_as_they_come(self):
+        import base64
+        import tempfile
+        from types import SimpleNamespace
+        from nfcedit import gfxdesk
+        f = TPS // 24
+        api = SimpleNamespace(_cache=tempfile.mkdtemp(), pos=10 * f, _notify=lambda e: None, _schedule_reload=lambda **k: None, _log=None)
+        d = gfxdesk.GfxDesk(api)
+        job = {"gfx": {}, "dur": 48 * f, "n": 48, "frame": f, "canvas": [1920, 1080], "view": [1920, 1080]}
+        d.ask({"far": dict(job), "here": dict(job)}, at={"far": 1000 * f, "here": 4 * f})
+        self.assertEqual([(j["key"], j["from"]) for j in d.jobs()], [("here", 6), ("far", 0)])       # 재생 위치에 걸린 것부터, 그 자리부터
+        png = base64.b64encode(gfxdesk.PNG + b"x").decode()
+        d.put("here", [png], [-1] * 6 + [0] * 3 + [-1] * 39, {"x": 2, "y": 4, "w": 10, "h": 10}, None, False)
+        self.assertEqual(d.frame("here", 7)[0], ("here", 0))
+        self.assertIsNone(d.frame("here", 20))
+        self.assertIsNone(d.frame("far", 0))
+
+
 class GfxTest(unittest.TestCase):
     """그래픽 클립: 글자·도형·이동 경로 (중간본 62)."""
 

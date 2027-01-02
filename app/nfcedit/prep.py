@@ -297,6 +297,79 @@ def gfx_over(c, seg, canvas, fps, fades, box=None, path=None):
     return out
 
 
+def _ani(c, seg):
+    """이 조각에서 움직이는 이미지의 효과. 가만히 있는 구간이면 None."""
+    fx = gfx.ani(c)
+    return fx if fx and gfx.moving(fx, c.dur, seg.start - c.start, seg.start + seg.dur - c.start) else None
+
+
+def _ani_fades(c, fx, seg):
+    """효과에서 투명해지는 부분을 이 조각에 걸린 페이드로 (_fades와 같은 꼴: 종류, 시작 틱, 길이)."""
+    a, b = seg.start, seg.start + seg.dur
+    return [f for f in gfx.alphas(fx, c.start, c.dur) if (f[0] == "in" and a < f[1] + f[2]) or (f[0] == "out" and b > f[1])]
+
+
+def _ani_graph(o, rate):
+    """움직이는 이미지 (중간본 63): (크기를 맞춘 뒤에 붙일 필터, 얹을 자리 x, y 식). 계산은 gfx.move와 같다.
+    걷히듯 드러나기는 잘라 내는 창을 옮기고, 커지기와 떠다니기는 반 픽셀씩도 움직이게 원근 필터로 (정수로 옮기면 떨려 보인다)."""
+    m, w, h = o["mv"], o["w"], o["h"]
+    fx, D, k, lead = m["fx"], m["dur"], m["k"], o.get("lead", 0)
+    li, lo = gfx.fx_len(fx, round(D * TPS))
+    out, X, Y = [], [str(o["x"])], [str(o["y"])]
+
+    def U(v, at=0.0):                                     # 클립 시작에서 몇 초. v: "n"(자르기: 0부터 세는 장), "on"(원근: 1부터 세는 장), "t"(얹기: 초)
+        return f"clip({m['u0'] + at:.6f}+{ {'n': f'n/({rate})', 'on': f'(on-1)/({rate})', 't': 't'}[v]},0,{D:.6f})"
+
+    def P(s, v, at=0.0):                                  # 0 안 보임 → 1 다 보임
+        return f"clip({U(v, at)}/{li:.6f},0,1)" if s == "in" else f"clip(({D:.6f}-{U(v, at)})/{lo:.6f},0,1)"
+    zoom, slid = [], False
+    for s, n in (("in", li), ("out", lo)):
+        x = fx.get(s)
+        if not x or not n:
+            continue
+        if x["k"] == "grow":
+            zoom.append(s)
+        elif x["k"] == "slide":
+            vx, vy = gfx.DIR[x["dir"]]
+            far = x["dist"] * k
+            if vx:
+                X.append(f"{vx * far:.4f}*pow(1-{P(s, 't', lead)},3)")
+            if vy:
+                Y.append(f"{vy * far:.4f}*pow(1-{P(s, 't', lead)},3)")
+            slid = True
+        elif x["k"] == "reveal":
+            d = x["dir"]
+            size = w if d in "lr" else h
+            shown = lambda v, at=0.0, s=s, size=size: f"trunc({size}*(1-pow(1-{P(s, v, at)},2))+0.5)"      # noqa: E731
+            pad = {"l": f"{2 * w}:{h}:{w}:0", "r": f"{2 * w}:{h}:0:0", "u": f"{w}:{2 * h}:0:{h}", "d": f"{w}:{2 * h}:0:0"}[d]
+            at = shown("n") if d in "lu" else f"{size}-{shown('n')}"
+            out.append(f"pad={pad}:color=black@0,crop={w}:{h}:" + (f"x='{at}':y=0" if d in "lr" else f"x=0:y='{at}'") + ":exact=1")
+            (X if d in "lr" else Y).append(f"{shown('t', lead)}-{size}" if d in "lu" else f"{size}-{shown('t', lead)}")
+    lp = fx.get("loop")
+    if zoom or lp:
+        b = int((lp["amp"] * k if lp else 0) + 3)
+        W, H = w + 2 * b, h + 2 * b
+        z = "*".join(f"(1-.7*pow(1-{P(s, 'on')},3))" for s in zoom) or "1"
+        dx = dy = "0"
+        if lp:
+            q, a, om = f"({U('on')}+{lp.get('ph', 0):.6f})", lp["amp"] * k, 2 * 3.141592653589793 / max(.5, lp["sec"])
+            dx, dy = f"{a * .6:.5f}*sin({om:.8f}*{q})", f"{a:.5f}*sin({om * .73:.8f}*{q}+1.1)"
+        cx = f"{W / 2}+({dx})"
+        cy = f"{H / 2}+({dy})"
+        L, R = f"'{cx}-{W / 2}*({z})'", f"'{cx}+{W / 2}*({z})'"
+        T, B = f"'{cy}-{H / 2}*({z})'", f"'{cy}+{H / 2}*({z})'"
+        out.append(f"pad={W}:{H}:{b}:{b}:color=black@0,format=gbrap,premultiply=inplace=1,"
+                   f"perspective=x0={L}:y0={T}:x1={R}:y1={T}:x2={L}:y2={B}:x3={R}:y3={B}:interpolation=linear:sense=destination:eval=frame,"
+                   "unpremultiply=inplace=1,format=rgba")
+        X.append(str(-b))
+        Y.append(str(-b))
+    expr = lambda v: v[0] if len(v) == 1 else ("'" + "+".join(f"({q})" for q in v) + "'")      # noqa: E731
+    if slid or len(X) > 1 or len(Y) > 1:
+        X, Y = (["round(" + "+".join(f"({q})" for q in v) + ")"] for v in (X, Y))
+        return out, f"'{X[0]}'", f"'{Y[0]}'"
+    return out, expr(X), expr(Y)
+
+
 def comp_key(seg, by_clip, by, sigs, canvas, fps, ramps=None, base_sig=None):
     """이미지가 겹친 조각의 열쇠: 밑 영상 구간 + 이미지들의 파일·위치·크기·나타남/사라짐 + 결과 규격."""
     ramps = ramps or {}
@@ -308,6 +381,9 @@ def comp_key(seg, by_clip, by, sigs, canvas, fps, ramps=None, base_sig=None):
             over.append([gfx_over(c, seg, canvas, fps, _fades(seg, ramps.get(cid))), fades])
             continue
         over.append([sigs.get(c.media), image_xf(c, by[c.media], canvas), fades])
+        fx = _ani(c, seg)
+        if fx:
+            over[-1].append(["ani", gfx.ANI_VER, fx, seg.start - c.start, c.dur])
     tr = _under_zoom(seg, by_clip, TPS * fps[1] // fps[0]) if seg.ref and seg.clip else None
     return cache_key("comp", list(view_size(canvas)), list(fps), seg.dur,
                      (seg.under[0] if seg.under else base_sig or sigs.get(seg.ref)) if seg.ref else None,
@@ -342,10 +418,13 @@ def comp_spec(seg, by_clip, by, canvas, fps, ramps=None, base_path=None, desk=No
             k = gfx_over(c, seg, canvas, fps, fades)["gfx"]
             over.append(gfx_over(c, seg, canvas, fps, fades, desk.box(k), desk.path(k)))
             continue
+        fx = _ani(c, seg)
+        fades = fades + (_ani_fades(c, fx, seg) if fx else [])
         origin = min([seg.start] + [a for _, a, _ in fades])      # 조각 시작 전에 시작한 페이드는 거기서부터 그린다
         over.append({"path": m.path, **_scaled(image_xf(c, m, canvas), canvas, view),
                      "lead": (seg.start - origin) / TPS,
-                     "fades": [{"t": k, "st": (a - origin) / TPS, "d": d / TPS} for k, a, d in fades]})
+                     "fades": [{"t": k, "st": (a - origin) / TPS, "d": d / TPS} for k, a, d in fades],
+                     **({"mv": {"fx": fx, "dur": c.dur / TPS, "u0": (origin - c.start) / TPS, "k": view[0] / canvas[0]}} if fx else {})})
     return {"size": list(view), "fps": list(fps), "n": n, "base": base, "over": over, "mx": _matrix(base["path"] if base else "", view[1] >= 720) if any("gfx" in o for o in over) else ""}
 
 
@@ -379,12 +458,13 @@ def render_comp(root, key, spec, ctx=None):
                 cur = f"[c{i}]"
                 continue
             ins += ["-loop", "1", "-framerate", rate, "-t", f"{lead + sec + 1:.3f}", "-i", o["path"]]
-            chain.append(f"[{k}:v]format=rgba,scale={o['w']}:{o['h']}{fx}{cut}[o{i}];"
-                         f"{cur}[o{i}]overlay={o['x']}:{o['y']}:format=auto:shortest=1[c{i}]")
+            mv, px, py = _ani_graph(o, rate) if o.get("mv") else ([], o["x"], o["y"])
+            chain.append(f"[{k}:v]format=rgba,scale={o['w']}:{o['h']}{''.join(',' + q for q in mv)}{fx}{cut}[o{i}];"
+                         f"{cur}[o{i}]overlay=x={px}:y={py}:format=auto:shortest=1[c{i}]")
             cur = f"[c{i}]"
         return ins, chain, cur
 
-    fading = any(o.get("fades") or "gfx" in o for o in spec["over"])
+    fading = any(o.get("fades") or o.get("mv") or "gfx" in o for o in spec["over"])
     if spec["base"] is None and not fading:
         frame = out + ".frame.png"
         ins, chain, cur = overlays("[bg]", 0)

@@ -36,7 +36,7 @@ try:
         if name: shot(name)
         M.up(); wait(600)
     cv = lambda: (lambda r: (r["x"], r["y"], r["w"] / 1920))(R("#stage .canvas")); at = lambda x, y: (cv()[0] + x * cv()[2], cv()[1] + y * cv()[2]); h = lambda k: f'#stage [data-gh="{k}"]'
-    loc('[data-ptab="gfx"]').click(); wait(500); shot("1_tab"); ck("그래픽 탭: 모양 14가지와 효과 6가지", loc(".gtile:not(.fx)").count() == 14 and loc(".gtile.fx").count() == 6, f'{loc(".gtile:not(.fx)").count()}, {loc(".gtile.fx").count()}')
+    loc('[data-ptab="gfx"]').click(); wait(500); shot("1_tab"); ck("그래픽 탭: 모양 14가지", loc("#gfxList .gtile").count() == 14, loc("#gfxList .gtile").count())
     blank = ev("[...document.querySelectorAll('.gtile canvas')].filter(c => !new Uint32Array(c.getContext('2d').getImageData(0, 0, c.width, c.height).data.buffer).some(v => v)).length"); ck("그림 단추가 모두 그려짐", blank == 0, blank)
     # ── 이동 경로를 화면 오른쪽 위에 끌어 놓기
     seek(0); v = R("#vbox"); k0 = v["w"]; s = dnd('[data-gid="route"]', v["x"] + v["w"] * .78, v["y"] + v["h"] * .28, "2_drop_stage"); r = one("route")
@@ -67,12 +67,13 @@ try:
     loc("#gxIns [data-gbg]").check(); wait(600); ck("뒤에 까는 상자", bool(one("text")["g"].get("bg"))); shot("9_inspector")
     u = ev("__nfcState.v.undo"); ck("되돌리기 이름", u == "그래픽 고치기", u)
     # ── 효과 끌어 놓기: 타임라인 막대 · 화면의 글자
-    tb = f'.lane > .clip[data-cid="{t["id"]}"]'; dnd('[data-gid="type"]', *mid(tb), "10_fx_drop"); g = one("text")["g"]; ck("타자기를 막대에 놓기", g["fx"]["in"]["k"] == "type", g["fx"]); seek(4); dnd('[data-gid="drift"]', *mid(f'#stage [data-gb="{t["id"]}"]')); g = one("text")["g"]; ck("떠다니기를 화면의 글자에 놓기", g["fx"]["loop"]["k"] == "drift" and g["fx"]["in"]["k"] == "type")
-    rb = f'.lane > .clip[data-cid="{one("route")["id"]}"]'; dnd('[data-gid="type"]', *mid(rb)); ck("쓸 수 없는 효과는 넣지 않음 (경로에 타자기)", one("route")["g"]["fx"]["in"]["k"] == "fade")
+    tb = f'.lane > .clip[data-cid="{t["id"]}"]'; loc('[data-ptab="fx"]').click(); wait(300); dnd('[data-gid="type"]', *mid(tb), "10_fx_drop"); g = one("text")["g"]; ck("타자기를 막대에 놓기", g["fx"]["in"]["k"] == "type", g["fx"]); seek(4); dnd('[data-gid="drift"]', *mid(f'#stage [data-gb="{t["id"]}"]')); g = one("text")["g"]; ck("떠다니기를 화면의 글자에 놓기", g["fx"]["loop"]["k"] == "drift" and g["fx"]["in"]["k"] == "type")
+    rb = f'.lane > .clip[data-cid="{one("route")["id"]}"]'; dnd('[data-gid="type"]', *mid(rb)); ck("쓸 수 없는 효과는 넣지 않음 (경로에 타자기)", "fx" not in one("route")["g"])
     for k in ("fade", "reveal", "slide", "grow"): dnd(f'[data-gid="{k}"]', *mid(tb)); f2 = one("text")["g"]["fx"]; ck(f"효과 {k}", f2["in"]["k"] == k == f2["out"]["k"])
     loc('#gxIns [data-gfx="in"]').select_option("type"); wait(600); ck("속성 칸에서 효과 바꾸기", one("text")["g"]["fx"]["in"]["k"] == "type")
     # ── 다른 모양들
     key("Escape")
+    loc('[data-ptab="gfx"]').click(); wait(300)
     for k, ty in (("bub2", "bubble"), ("ar1", "arrow"), ("sh3", "shape")): seek(7); loc(f'[data-gid="{k}"]').scroll_into_view_if_needed(); loc(f'[data-gid="{k}"]').dblclick(); wait(900); ck(f"두 번 누르기: {ty}", any(c["g"]["type"] == ty for c in gs()))
     sh = one("shape"); ck("두 번 누르면 재생 위치에", abs(sh["s"] - 7) < .05, sh["s"]); ck("층층이 쌓임", len({c["tid"] for c in gs()}) >= 4, len({c["tid"] for c in gs()})); ar = one("arrow"); ev(f"(() => {{ __nfcState.sel = new Set(['{ar['id']}']); }})()"); seek(8); ev("__nfcGX && 0"); loc(f'.lane > .clip[data-cid="{ar["id"]}"]').click(position={"x": 30, "y": 10}); wait(500); a = mid(h("bend")); drag(a, (a[0] + 10, a[1] + 50)); ck("가운데를 끌면 굽은 화살표", len(one("arrow")["g"]["pts"]) == 3)
     bu = one("bubble"); loc(f'.lane > .clip[data-cid="{bu["id"]}"]').click(position={"x": 30, "y": 10}); wait(500); a = mid(h("t")); drag(a, (a[0] - 120, a[1] + 30)); ck("말풍선 꼬리", one("bubble")["g"]["tail"]["x"] < bu["g"]["tail"]["x"] - 50); seek(8.5); shot("11_all")

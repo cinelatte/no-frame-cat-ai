@@ -102,6 +102,7 @@ class Api:
         self._reload_lock = threading.Lock()
         self._reload_first = None                # 뒤 작업 때문에 다시 넣기를 처음 요청한 때
         self._reload_bg = False
+        self._reloading = 0                      # 지금 재생 목록을 넣고 있는지 (_wait_gfx)
         self._reload_deferred = False            # 재생 중이라 화면 바꾸기를 미뤄 둠
         self._loaded_tl = None
         self._lock = threading.RLock()
@@ -113,6 +114,7 @@ class Api:
         self._trim = TrimDesk(self)
         self._gfx = gfxdesk.GfxDesk(self)
         self._comp_want = {True: set(), False: set()}
+        self._live_next = ([], self._ed.timeline)            # 다음에 재생 목록을 넣을 때 함께 바꿀, 바로 얹을 것들
         self._levels = LevelDesk(self)
         self._punch = PunchDesk(self)
         self._gen = GenDesk(self)
@@ -939,7 +941,7 @@ class Api:
     # ── 그래픽 (중간본 62) ─────────────────────────────────
     @safe
     def add_gfx(self, g, at, track=None, xf=None, dur=None):
-        """글자·말풍선·화살표·도형·이동 경로를 영상 위에 얹는다. 이미지와 같은 자리에 쌓인다. 다른 클립은 움직이지 않는다."""
+        """텍스트·말풍선·화살표·도형·이동 경로를 영상 위에 얹는다. 이미지와 같은 자리에 쌓인다. 다른 클립은 움직이지 않는다."""
         gfx.clean(g)
         cid = new_id("c")
         with self._lock:
@@ -957,8 +959,8 @@ class Api:
         return {"jobs": self._gfx.jobs()}
 
     @safe
-    def gfx_put(self, key, frames, order=None, box=None, error=None):
-        return self._gfx.put(key, frames, order, box, error)
+    def gfx_put(self, key, frames, order=None, box=None, error=None, done=True):
+        return self._gfx.put(key, frames, order, box, error, done)
 
     @safe
     def fonts(self):
@@ -1197,7 +1199,12 @@ class Api:
                 with self._reload_lock:
                     self._reload_timer, self._reload_first = None, None
                     self._reload_bg = False
-                self._reload(bg=run_bg)
+                    self._reloading += 1
+                try:
+                    self._reload(bg=run_bg)
+                finally:
+                    with self._reload_lock:
+                        self._reloading -= 1
             self._reload_timer = threading.Timer(max(0.0, delay), go)
             self._reload_timer.daemon = True
             self._reload_timer.start()
@@ -1237,12 +1244,14 @@ class Api:
             audio = self._audio_edl(tl, by, sigs)
             key = (video, audio)
             if key == self._last_load:
+                self._set_live(*self._live_next)
                 self._set_punch(zoom)
                 return
             last = self._last_load
             if last and last[0] == video:
                 if self._viewer.set_audio(audio):
                     self._last_load, self._loaded_tl = key, tl
+                    self._set_live(*self._live_next)
                     self._set_punch(zoom)
                     return              # 소리만 달라짐: 화면은 그대로 두고 소리만 바꾼다 (깜박임 없음)
             elif bg and self.playing and last and tl is self._loaded_tl:
@@ -1250,11 +1259,13 @@ class Api:
                 # 멈출 때 바꾼다. 소리만은 지금 바꿔 둔다 (같은 타임라인이라 자리는 같음)
                 if last[1] != audio and self._viewer.set_audio(audio):
                     self._last_load = (last[0], audio)
+                # 재생 위에 바로 얹은 것(_set_live)도 그대로 둔다: 합성본으로 바꿔 넣을 때까지 계속 보이게 (중간본 63)
                 self._reload_deferred = True
                 return
             self._last_load, self._loaded_tl = key, tl
             self._reload_deferred = False
             self._viewer.frame = tl.frame
+            self._set_live(*self._live_next)
             self._viewer.load(tl.end, video, audio, keep=min(self.pos, tl.end))
             self._set_punch(zoom)
         except Exception as e:      # noqa: BLE001  재생 문제로 편집이 막히지 않게
@@ -1293,13 +1304,19 @@ class Api:
         if not any(g.kind == "comp" for g in segs):
             self._comp_drop(overlay, set())
             if overlay:
-                self._set_live([], tl)
+                self._live_next = ([], tl)
                 self._gfx.ask({})
             return segs
         root = self._cache
         by_clip = {c.id: c for _, c in tl.clips()}
         ramps = resolve.image_ramps(tl, frozenset(m.id for m in by.values() if m.kind == "image"))
-        out, todo, live, draw = [], [], [], {}
+        out, todo, live, draw, starts = [], [], [], {}, {}
+
+        def item(c):                                 # 합성 전에 재생 화면에 바로 얹을 것 (_set_live → 재생기)
+            if gfx.of(c):
+                return {"gfx": gfxdesk.spec_of(c, tl.size, tl.fps)[0], "at": c.start, "f": tl.frame, "vw": prep.view_size(tl.size)[0]}
+            fx = gfx.ani(c)
+            return {"path": by[c.media].path, **prep.image_xf(c, by[c.media], tl.size), **({"ani": fx, "at": c.start, "dur": c.dur} if fx else {})}
 
         def under(g, wait=""):                       # 이미지를 뺀 밑 영상
             if g.under:
@@ -1320,8 +1337,8 @@ class Api:
                 continue
             out.append(under(g, k))
             draw.update(lack)
-            imgs = [{"path": by[by_clip[c].media].path, **prep.image_xf(by_clip[c], by[by_clip[c].media], tl.size)}
-                    for c in g.over if not gfx.of(by_clip[c])]
+            starts.update({gfxdesk.spec_of(by_clip[c], tl.size, tl.fps)[0]: by_clip[c].start for c in g.over if gfx.of(by_clip[c])} if lack else {})
+            imgs = [item(by_clip[c]) for c in g.over]
             if live and live[-1][1] == g.start and live[-1][2] == imgs:
                 live[-1] = (live[-1][0], g.end, imgs)
             else:
@@ -1331,8 +1348,8 @@ class Api:
             todo.append((abs(g.start - self.pos), k, prep.comp_spec(g, by_clip, by, tl.size, tl.fps, ramps,
                                                                     base_path=fxf, desk=self._gfx)))
         if overlay:
-            self._set_live(live, tl)
-            self._gfx.ask(draw)
+            self._live_next = (live, tl)
+            self._gfx.ask(draw, at=starts)
         self._comp_drop(overlay, {k for _, k, _ in todo})
         for i, (_, k, spec) in enumerate(sorted(todo, key=lambda x: x[0])):
             self._q.add("comp", lambda ctx, k=k, spec=spec: prep.render_comp(root, k, spec, ctx), lane="light",
@@ -1474,7 +1491,7 @@ class Api:
             f(zoom)
 
     def _set_live(self, live, tl):
-        """합성 전인 구간: 재생 화면에 이미지를 바로 얹고, 화면에는 그 구간을 알려 준다 (멈추면 정지 화면으로 보이게)."""
+        """합성 전인 구간: 재생 화면에 이미지와 그래픽을 바로 얹고, 화면에는 그 구간을 알려 준다 (멈추면 정지 화면으로 보이게)."""
         if hasattr(self._viewer, "canvas"):
             self._viewer.canvas = tuple(tl.size)
         key = repr(live)
@@ -1483,6 +1500,7 @@ class Api:
         self._live_key = key
         f = getattr(self._viewer, "set_overlays", None)
         if f:
+            self._viewer.gfx = self._gfx
             f(tl.size, live)
         self._notify({"type": "comp", "pending": [[a, b] for a, b, _ in live]})
 
@@ -1876,15 +1894,33 @@ class Api:
         self._schedule_reload(0)
         return {"root": self._cache, "settings": self._public_settings()}
 
+    def _wait_gfx(self, most=1.5):
+        """방금 넣거나 고친 그래픽은 첫 그림이 올 때까지 잠깐 기다렸다가 재생한다 (처음 몇 장이 빠져 보이지 않게 — 중간본 63)."""
+        if getattr(self._viewer, "ov_report", None) is None:
+            return
+        t0, f = time.time(), self._ed.timeline.frame
+        while time.time() - t0 < most:
+            at = [self.pos + i * f for i in (0, 6, 12)]
+            need = [(x["gfx"], (t - x["at"]) // x["f"]) for a, b, xs in self._live_next[0] for t in at if a <= t < b for x in xs if "gfx" in x]
+            if not self._reload_timer and not self._reloading and all(self._gfx.frame(k, i) for k, i in need):
+                here = sum("gfx" in x for a, b, xs in self._live_next[0] if a <= self.pos < b for x in xs)
+                if getattr(self._viewer, "ov_n", 0) >= here:      # 재생기가 첫 그림을 얹었는지까지
+                    break
+            time.sleep(.03)
+
     @safe
     def play(self, on=None):
+        if not self.playing and on is not False:
+            self._wait_gfx()
         r = self._viewer.play(on)
         self._cmp_follow(play=r)
         if r:
             self._q.hold("heavy")               # 재생하는 동안은 무거운 준비 작업을 쉬게 한다
         else:
             self._q.release("heavy")
-        self._log.info("재생 %s → %s (목록 들어감: %s)", on, r, getattr(self._viewer, "_loaded", None))
+        ov = getattr(self._viewer, "ov_report", None)
+        ov = ov() if ov else (0, 0)
+        self._log.info("재생 %s → %s (목록 들어감: %s)%s", on, r, getattr(self._viewer, "_loaded", None), f" · 그사이 바로 얹은 장 {ov[0]}, 아직 못 그려 빠진 장 {ov[1]}" if any(ov) else "")
         return {"playing": r}
 
     @safe

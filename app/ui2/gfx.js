@@ -42,7 +42,7 @@ function textLay(g) {
   return L;
 }
 function fit(g) {                                         // 차지하는 네모 (글자는 내용에 맞춰 크기가 정해진다)
-  if (g.type === "text") { const L = textLay(g), p = padOf(g); return { x: g.box.x, y: g.box.y, w: Math.ceil(L.w + 2 * p), h: Math.ceil(L.h + 2 * p) }; }
+  if (g.type === "text") { const L = textLay(g), p = padOf(g); return { x: g.box.x, y: g.box.y, w: Math.ceil(Math.max(L.w, num(g.wide, 0)) + 2 * p), h: Math.ceil(L.h + 2 * p) }; }      // wide: 옆 점을 끌어 정한 너비
   if (g.pts) {
     const xs = g.pts.map(p => p.x), ys = g.pts.map(p => p.y), x = Math.min(...xs), y = Math.min(...ys);
     return { x, y, w: Math.max(1, Math.max(...xs) - x), h: Math.max(1, Math.max(...ys) - y) };
@@ -287,26 +287,28 @@ function sweep(g) {                                       // 움직임까지 더
 async function ready(g) {                                 // 글꼴이 준비된 뒤에 그린다
   try { await Promise.all([document.fonts.load(fontOf({ ...g, b: 0 }, 40), "가a"), document.fonts.load(fontOf({ ...g, b: 1 }, 40), "가a")]); } catch (e) { /* 깔린 글꼴은 바로 쓸 수 있다 */ }
 }
-// 한 클립을 장마다 그려서 보낸다. send(frames, order, box) → {stop} 이면 그만
+// 한 클립을 장마다 그려서 보낸다. 재생 위치(job.from)부터 그리고, 그린 만큼씩 바로 보낸다 (합성 전에도 재생 화면에 얹을 수 있게).
+// send(frames, order, box, done) → {stop} 이면 그만. order: 장마다 몇 번째 그림인지, 아직이면 -1
 async function raster(job, send) {
   const g = job.gfx, clip = { start: 0, src_in: 0, dur: job.dur }, [cw, ch] = job.canvas, [vw, vh] = job.view, k = vw / cw; await ready(g);
   const s = sweep(g), lo = v => 2 * Math.floor(v * k / 2), up = v => 2 * Math.ceil(v * k / 2);      // 짝수 자리에 맞춘다 (영상은 색을 두 픽셀씩 묶어 담아서, 홀수면 색이 한 칸 밀린다)
   const x0 = clamp(lo(s.x), 0, vw), y0 = clamp(lo(s.y), 0, vh), x1 = clamp(up(s.x + s.w), 0, vw), y1 = clamp(up(s.y + s.h), 0, vh);
   const b = x1 - x0 < 2 || y1 - y0 < 2 ? { x: 0, y: 0, w: 2, h: 2 } : { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-  const c = new OffscreenCanvas(b.w, b.h), x = c.getContext("2d"), seen = new Map(), order = []; let pack = [], size = 0;
-  for (let i = 0; i < job.n; i++) {
-    const st = state(g, clip, i * job.frame), key = JSON.stringify(st);
+  const c = new OffscreenCanvas(b.w, b.h), x = c.getContext("2d"), seen = new Map(), order = new Array(job.n).fill(-1), from = clamp(job.from || 0, 0, job.n - 1);
+  let pack = [], size = 0, at = performance.now(), wait = 120;
+  for (let q = 0; q < job.n; q++) {
+    const i = (from + q) % job.n, st = state(g, clip, i * job.frame), key = JSON.stringify(st);
     if (!seen.has(key)) {
       seen.set(key, seen.size);
       x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, b.w, b.h); x.setTransform(k, 0, 0, k, -b.x, -b.y); draw(x, g, st);
       const u8 = new Uint8Array(await (await c.convertToBlob({ type: "image/png" })).arrayBuffer());
       let t = ""; for (let j = 0; j < u8.length; j += 32768) t += String.fromCharCode.apply(null, u8.subarray(j, j + 32768));
       t = btoa(t); pack.push(t); size += t.length;
-      if (size > 1500000) { const r = await send(pack); pack = []; size = 0; if (!r || r.stop) return false; }
     }
-    order.push(seen.get(key));
+    order[i] = seen.get(key);
+    if (size > 1500000 || (pack.length && performance.now() - at > wait)) { const r = await send(pack, order, b, false); pack = []; size = 0; at = performance.now(); wait = 400; if (!r || r.stop) return false; }
   }
-  await send(pack, order, b); return true;
+  await send(pack, order, b, true); return true;
 }
 return { TPS, state, draw, box, sweep, fit, refit, polyline, cutLine, nodes, routeTimes, textLay, fxLens, chars, ready, raster, nameLay, fontOf, padOf };
 })();

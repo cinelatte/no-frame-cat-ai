@@ -14,6 +14,7 @@ import subprocess
 import threading
 import time
 
+from nfcore import gfx
 from nfcore.time import TPS
 
 _NOWIN = {"creationflags": 0x08000000} if os.name == "nt" else {}
@@ -333,80 +334,153 @@ class MpvViewer(_Base):
         self.p.pause = not on
         return on
 
-    # ── 아직 합성 전인 이미지를 재생 화면 위에 바로 얹기 ──────────
+    # ── 아직 합성 전인 이미지와 그래픽을 재생 화면 위에 바로 얹기 ──────────
+    ov_n = 0                         # 지금 얹혀 있는 그림 수
+    gfx = None                       # GfxDesk: 그래픽의 그때그때 그림 (api가 넣어 준다)
+
     def set_overlays(self, canvas, items):
-        """items: [(시작 틱, 끝 틱, [{"path", "x", "y", "w", "h"} 캔버스 픽셀, 아래→위])].
+        """items: [(시작 틱, 끝 틱, [아래→위])]. 하나하나는 이미지 {"path","x","y","w","h"(캔버스 픽셀), "ani","at","dur"(효과가 있으면)}
+        또는 그래픽 {"gfx": 열쇠, "at": 클립 시작, "f": 한 장의 틱, "vw": 그림의 기준 너비}.
         합성본이 준비되면 그 구간은 빠진다. 재생 위치를 따라 mpv의 화면 덧그림(overlay-add)으로 켜고 끈다."""
-        self._ov_items = [(a / TPS, b / TPS, imgs) for a, b, imgs in items]
+        self._ov_items = [(a, b, imgs) for a, b, imgs in items]
         self._ov_canvas = canvas
         self.canvas = tuple(canvas)
+        self._ov_pic = {}
         if items and not getattr(self, "_ov_thread", None):
             self._ov_stop = threading.Event()
             self._ov_thread = threading.Thread(target=self._ov_loop, daemon=True, name="overlay")
             self._ov_thread.start()
 
-    def _ov_raw(self, path, w, h, crop):
-        """이미지를 화면 크기의 BGRA(알파 곱한 것) 원본 파일로. 같은 것은 다시 만들지 않는다."""
-        from .media import tools
-        import hashlib
-        cx, cy, cw, ch = crop
-        key = hashlib.sha1(f"{path}|{w}|{h}|{crop}".encode()).hexdigest()[:16]
-        out = os.path.join(self.cache_dir, "overlay", key + ".bgra")
-        if not os.path.exists(out):
-            os.makedirs(os.path.dirname(out), exist_ok=True)
-            ffmpeg, _ = tools()
-            part = out + ".part"
-            r = subprocess.run([ffmpeg, "-v", "error", "-y", "-i", path, "-frames:v", "1", "-vf",
-                                f"format=rgba,scale={w}:{h},premultiply=inplace=1,crop={cw}:{ch}:{cx}:{cy},format=bgra",
-                                "-f", "rawvideo", part], capture_output=True, **_NOWIN)
-            if r.returncode or not os.path.exists(part):
-                raise RuntimeError(r.stderr.decode("utf-8", "replace")[-200:])
-            os.replace(part, out)
-        return out
+    def _ov_base(self, path, w, h):
+        """이미지를 그 크기의 BGRA(알파 곱한 것)로. 쓰는 동안 들고 있는다."""
+        import cv2
+        import numpy as np
+        key = (path, w, h)
+        pic = self._ov_pic.get(key)
+        if pic is None:
+            a = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_UNCHANGED)
+            if a is None:
+                from .media import tools
+                r = subprocess.run([tools()[0], "-v", "error", "-i", path, "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "-"], capture_output=True, **_NOWIN)
+                a = cv2.imdecode(np.frombuffer(r.stdout, np.uint8), cv2.IMREAD_UNCHANGED)
+            pic = self._ov_bgra(a, w, h)
+            if len(self._ov_pic) > 12:
+                self._ov_pic.clear()
+            self._ov_pic[key] = pic
+        return pic
+
+    @staticmethod
+    def _ov_bgra(a, w, h):
+        import cv2
+        import numpy as np
+        if a is None:
+            raise RuntimeError("그림을 읽지 못했습니다")
+        if a.dtype == np.uint16:
+            a = (a >> 8).astype(np.uint8)
+        if a.ndim == 2:
+            a = cv2.cvtColor(a, cv2.COLOR_GRAY2BGRA)
+        elif a.shape[2] == 3:
+            a = cv2.cvtColor(a, cv2.COLOR_BGR2BGRA)
+        if a[:, :, 3].min() < 255:                                  # 줄이고 늘리기 전에 알파를 곱해야 가장자리가 지저분해지지 않는다
+            al = cv2.merge([a[:, :, 3]] * 3 + [np.full(a.shape[:2], 255, np.uint8)])
+            a = cv2.multiply(a, al, scale=1 / 255)
+        if a.shape[1] != w or a.shape[0] != h:
+            a = cv2.resize(a, (w, h), interpolation=cv2.INTER_AREA if w < a.shape[1] else cv2.INTER_LINEAR)
+        return a
+
+    def _ov_want(self, im, t, k):
+        """이 순간에 얹을 그림 하나: (이름, 그림을 만드는 함수, 화면 픽셀 x, y). 보일 것이 없으면 None."""
+        if "gfx" in im:
+            got = self.gfx.frame(im["gfx"], (t - im["at"]) // im["f"]) if self.gfx else None
+            if not got:
+                self._ov_miss += 1
+                return None
+            name, png, b = got
+            q = k * self._ov_canvas[0] / im["vw"]
+            w, h = max(1, round(b["w"] * q)), max(1, round(b["h"] * q))
+
+            def draw():
+                import cv2
+                import numpy as np
+                return self._ov_bgra(cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_UNCHANGED), w, h)
+            return (name, w, h), draw, b["x"] * q, b["y"] * q
+        w, h = max(1, round(im["w"] * k)), max(1, round(im["h"] * k))
+        if not im.get("ani"):
+            return (im["path"], w, h), lambda: self._ov_base(im["path"], w, h), im["x"] * k, im["y"] * k
+        s = gfx.move(im["ani"], im["dur"], t - im["at"])
+        if s["a"] <= 0 or s["k"] <= 0:
+            return None
+        x, y = (im["x"] + s["dx"]) * k, (im["y"] + s["dy"]) * k
+        fx, fy = round(x - math.floor(x), 2), round(y - math.floor(y), 2)
+
+        def moved():
+            import cv2
+            import numpy as np
+            a = self._ov_base(im["path"], w, h)
+            for side, p in s["rv"]:
+                n = int((w if side in "lr" else h) * p + .5)
+                a = a.copy()
+                a[{"l": np.s_[:, n:], "r": np.s_[:, :w - n], "u": np.s_[n:], "d": np.s_[:h - n]}[side]] = 0
+            z = s["k"]
+            a = cv2.warpAffine(a, np.float32([[z, 0, fx + w / 2 * (1 - z)], [0, z, fy + h / 2 * (1 - z)]]), (w + 1, h + 1), flags=cv2.INTER_LINEAR)
+            return a if s["a"] >= .999 else cv2.convertScaleAbs(a, alpha=s["a"])
+        return (im["path"], w, h, fx, fy, round(s["a"], 3), round(s["k"], 4), tuple(s["rv"])), moved, math.floor(x), math.floor(y)
 
     def _ov_loop(self):
-        shown = {}                                  # overlay id → (파일, x, y)
-        while not self._ov_stop.wait(0.03):
+        import numpy as np
+        shown, kept = {}, {}                        # overlay id → (이름, 자리) · 그림
+        self._ov_miss = self._ov_done = 0
+        busy = .03
+        while not self._ov_stop.wait(busy):
             try:
                 items = getattr(self, "_ov_items", [])
-                want = {}
+                busy = .012 if items and not self.p.pause else .04
+                want = []
                 if items and self._loaded:
                     t = self.p.time_pos
                     d = self.p.osd_dimensions or {}
-                    W, H = self._ov_canvas
-                    ow, oh = d.get("w") or 0, d.get("h") or 0
-                    vw = ow - (d.get("ml") or 0) - (d.get("mr") or 0)
-                    if t is not None and ow and oh and vw > 0:
-                        k, x0, y0 = vw / W, d.get("ml") or 0, d.get("mt") or 0
-                        n = 0
-                        for a, b, imgs in items:
-                            if not (a <= t < b):
-                                continue
-                            for im in imgs:
-                                x, y = round(x0 + im["x"] * k), round(y0 + im["y"] * k)
-                                w, h = max(1, round(im["w"] * k)), max(1, round(im["h"] * k))
-                                cx, cy = max(0, -x), max(0, -y)          # 창 밖으로 나간 부분은 잘라 낸다
-                                cw, ch = min(w - cx, ow - x - cx), min(h - cy, oh - y - cy)
-                                if cw > 0 and ch > 0 and n < 60:
-                                    want[n] = (im["path"], w, h, (cx, cy, cw, ch), x + cx, y + cy)
-                                    n += 1
-                            break
-                for i, v in want.items():
-                    if shown.get(i) == v:
+                    ow, oh, ml, mt = d.get("w") or 0, d.get("h") or 0, d.get("ml") or 0, d.get("mt") or 0
+                    vw = ow - ml - (d.get("mr") or 0)
+                    if t is None and shown:                          # 자리를 옮기는 순간에는 위치를 모른다: 걷었다가 다시 얹으면 깜박인다
                         continue
-                    path, w, h, crop, x, y = v
-                    raw = self._ov_raw(path, w, h, crop)
-                    self.p.command("overlay-add", i, x, y, raw, 0, "bgra", crop[2], crop[3], crop[2] * 4)
-                    shown[i] = v
-                for i in [i for i in shown if i not in want]:
+                    if t is not None and ow and oh and vw > 0:
+                        t, k = self.snap(round(t * TPS)), vw / self._ov_canvas[0]
+                        here = next((imgs for a, b, imgs in items if a <= t < b), ())
+                        want = [(w[0], w[1], round(ml + w[2]), round(mt + w[3])) for w in (self._ov_want(im, t, k) for im in here[:60]) if w]
+                for i, (name, draw, x, y) in enumerate(want):
+                    if shown.get(i) == (name, x, y):
+                        continue
+                    a = draw()
+                    h, w = a.shape[:2]
+                    cx, cy = max(0, -x), max(0, -y)                  # 창 밖으로 나간 부분은 잘라 낸다
+                    cw, ch = min(w - cx, ow - x - cx), min(h - cy, oh - y - cy)
+                    if cw <= 0 or ch <= 0:
+                        if i in shown:
+                            self.p.command("overlay-remove", i)
+                        shown[i] = (name, x, y)
+                        continue
+                    a = np.ascontiguousarray(a[cy:cy + ch, cx:cx + cw])
+                    self.p.command("overlay-add", i, x + cx, y + cy, f"&{a.ctypes.data}", 0, "bgra", cw, ch, cw * 4)
+                    kept[i], shown[i] = a, (name, x, y)
+                    self._ov_done += 1
+                for i in [i for i in shown if i >= len(want)]:
                     self.p.command("overlay-remove", i)
                     del shown[i]
+                    kept.pop(i, None)
+                self.ov_n = len(shown)
                 if not items and not shown:
                     self._ov_thread = None
                     return
             except Exception as e:      # noqa: BLE001  덧그림이 안 되면 합성본을 기다리면 된다
-                self.log.warning("이미지 바로 얹기 실패: %s", e)
+                self.log.warning("재생 화면에 바로 얹기 실패: %s", e, exc_info=not getattr(self, "_ov_told", False))
+                self._ov_told = True
                 self._ov_stop.wait(1.0)
+
+    def ov_report(self):
+        """마지막으로 물은 뒤로 바로 얹은 장 수와, 아직 그리지 못해 빠진 수."""
+        r = getattr(self, "_ov_done", 0), getattr(self, "_ov_miss", 0)
+        self._ov_done = self._ov_miss = 0
+        return r
 
     def close(self):
         self._closed = True

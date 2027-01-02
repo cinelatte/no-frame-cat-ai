@@ -291,7 +291,7 @@ class Export:
                     elif g.ref and g.ref in by and prep.needs_conform(by[g.ref]):
                         base = media_file(by[g.ref])
                 self.api._gfx.wait(ctx, {k: j for k, j in (gfxdesk.spec_of(by_clip[c], tl.size, tl.fps) for c in g.over if gfx.of(by_clip[c]))},
-                                   lambda left: self._prog(f0 + (f1 - f0) * i / max(1, len(segs)), f"글자와 그래픽을 그리는 중 ({left}개 남음)"))
+                                   lambda left: self._prog(f0 + (f1 - f0) * i / max(1, len(segs)), f"텍스트와 그래픽을 그리는 중 ({left}개 남음)"))
                 k = _x(prep.comp_key(g, by_clip, by, sigs, tl.size, tl.fps, ramps, base_sig=fxk))
                 path = prep.render_path(root, k)
                 if not os.path.exists(path):

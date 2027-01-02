@@ -1617,6 +1617,21 @@ def set_gfx(tl, clip_id, gfx_data, xf=None):
     return _set_tracks(tl, [replace(t, clips=tuple(replace(x, data=data) if x.id == clip_id else x for x in t.clips)) if t.id == tr.id else t for t in tl.tracks])
 
 
+def set_ani(tl, clip_id, fx=None):
+    """이미지 클립의 효과(나타날 때·떠 있는 동안·사라질 때)를 통째로 바꾼다. 비면 효과를 뺀다 (중간본 63)."""
+    try:
+        q = gfx.clean_ani(fx or {})
+    except ValueError as e:
+        raise EditError(str(e)) from None
+    tr, c = tl.find(clip_id)
+    if gfx.of(c) or tr.kind != "video":
+        raise EditError("이미지 클립이 아닙니다")
+    if tr.lock:
+        raise EditError("잠긴 트랙입니다")
+    data = {**{k: v for k, v in (c.data or {}).items() if k != "ani"}, **({"ani": q} if q else {})}
+    return _set_tracks(tl, [replace(t, clips=tuple(replace(x, data=data) if x.id == clip_id else x for x in t.clips)) if t.id == tr.id else t for t in tl.tracks])
+
+
 def set_markers(tl, markers):
     return replace(tl, markers=tuple(markers))
 
@@ -1631,7 +1646,7 @@ OPS = {
     "set_clip": set_clip, "set_fx": set_fx, "set_user_match": set_user_match, "set_outfit": set_outfit, "set_punch": set_punch, "cut_punch": cut_punch, "del_fx": del_fx, "unlink": unlink, "silence": silence,
     "set_seam": set_seam, "set_markers": set_markers,
     "set_transition": set_transition, "remove_seam": remove_seam,
-    "move_track": move_track, "set_xform": set_xform, "set_gfx": set_gfx,
+    "move_track": move_track, "set_xform": set_xform, "set_gfx": set_gfx, "set_ani": set_ani,
     "set_nfc_seam": set_nfc_seam, "clear_nfc_seam": clear_nfc_seam, "unsilence": unsilence,
     "fill_range": fill_range, "unfill_range": unfill_range, "set_nobgm": set_nobgm,
     "set_duck": set_duck, "duck_skip": duck_skip, "set_noduck": set_noduck, "set_audio": set_audio, "shift_audio": shift_audio, "set_xfade": set_xfade,
@@ -1644,7 +1659,7 @@ LABELS = {
     "trim": "다듬기", "trim_cut": "컷 다듬기", "sound_cut": "소리 잇기", "sound_pull": "소리 잇기", "move": "옮기기", "drop_clips": "옮기기", "drag_clips": "옮기기", "shift_audio": "음량", "set_clip": "클립 설정", "set_punch": "펀치 인", "cut_punch": "나누고 확대", "set_fx": "효과", "set_user_match": "색감만 맞추기", "set_outfit": "옷 색만 맞추기", "del_fx": "효과 지우기",
     "unlink": "연결 풀기", "silence": "무음으로", "set_seam": "컷 연결 처리", "set_markers": "표시",
     "set_transition": "전환", "remove_seam": "전환 지우기",
-    "move_track": "트랙 순서 바꾸기", "set_xform": "이미지 크기·위치", "set_gfx": "그래픽 고치기",
+    "move_track": "트랙 순서 바꾸기", "set_xform": "이미지 크기·위치", "set_gfx": "그래픽 고치기", "set_ani": "이미지 효과",
     "set_nfc_seam": "컷 연결 정리", "clear_nfc_seam": "컷 연결 다시 고르기", "unsilence": "무음 풀기",
     "fill_range": "배경 소리로 채우기", "unfill_range": "채우기 풀기", "set_nobgm": "배경음악 없애기",
     "set_duck": "배경음악 낮추기", "duck_skip": "낮추지 않기", "set_noduck": "낮추지 않기", "set_audio": "소리 조절", "set_xfade": "소리 겹쳐 잇기",

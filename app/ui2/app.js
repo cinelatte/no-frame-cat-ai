@@ -544,7 +544,7 @@ function setPtab(k) {
   $("poolList").hidden = k !== "media";
   $("poolEmpty").hidden = k !== "media" || S.v.media.length > 0;
   $("trPane").hidden = k !== "tr";
-  $("gfxPane").hidden = k !== "gfx"; if (k === "gfx") GX.renderPane();
+  $("gfxPane").hidden = k !== "gfx"; $("fxPane").hidden = k !== "fx"; if (k === "gfx" || k === "fx") GX.renderPane(k === "fx");
   $("diagPane").hidden = k !== "diag";
   if (k === "diag") loadDiag(); else if (S.diagSel) { S.diagSel = null; renderInspector(); }
 }
@@ -773,7 +773,7 @@ function renderStageNow() {
     if (GX.isG(c)) { if (sel) gx = c; return GX.stageHtml(c, g.k, sel); }
     if (sel) selRect = { c, x: f.x * g.k, y: f.y * g.k, w: f.w * g.k, h: f.h * g.k };
     return `<div class="simg${sel ? " sel" : ""}" data-cid="${c.id}" style="left:${f.x * g.k}px;top:${f.y * g.k}px;width:${f.w * g.k}px;height:${f.h * g.k}px;${sel ? "" : `opacity:${c.alpha}`}">
-      ${loadImg(c.media) ? `<img src="${S.imgs[c.media]}" draggable="false">` : ""}</div>`;
+      ${loadImg(c.media) ? GX.imgHtml(c, S.imgs[c.media], g.k, sel) : ""}</div>`;
   }).join("");
   // 모서리 손잡이: 이미지가 화면 밖으로 나가도 잡을 수 있게 보이는 곳 안쪽으로 당겨 그린다
   let hds = "";
@@ -788,10 +788,10 @@ function renderStageNow() {
   if (gx) hds = GX.handles(gx, g);
   st.scrollTop = 0; st.scrollLeft = 0;          // 큰 이미지 때문에 화면이 밀려 있지 않게
   st.innerHTML = `<div class="canvas" style="${cv}">${S.stageFrame ? `<img class="base" src="${S.stageFrame}" draggable="false">` : ""}${imgs}${hds}</div>
-    ${gx ? `<div class="stageNote">${GX.gOf(gx).type === "route" ? "점을 끌어 옮기기 · 선을 누르면 꺾는 점 더하기 · ＋를 누르면 다음 도착지 · 점에서 오른쪽 단추: 이름과 종류" : GX.gOf(gx).type === "arrow" ? "끝점을 끌어 가리킬 곳 정하기 · 가운데 점을 끌면 굽은 화살표" : "두 번 누르면 글 고치기 · 끌어서 옮기기 · 모서리로 크기 바꾸기"} · 재생하면 돌아갑니다</div>`
+    ${gx ? `<div class="stageNote">${GX.gOf(gx).type === "route" ? "점을 끌어 옮기기 · 선을 누르면 꺾는 점 더하기 · ＋를 누르면 다음 도착지 · 점에서 오른쪽 단추: 이름과 종류" : GX.gOf(gx).type === "arrow" ? "끝점을 끌어 가리킬 곳 정하기 · 가운데 점을 끌면 굽은 화살표" : ["text", "bubble"].includes(GX.gOf(gx).type) ? "한 번 더 누르면 바로 글 쓰기 · 끌어서 옮기기 · 점을 끌어 크기 바꾸기" : "끌어서 옮기기 · 점을 끌어 크기 바꾸기 · 두 번 누르면 안에 글 쓰기"} · 재생하면 돌아갑니다</div>`
       : S.stage.clip ? '<div class="stageNote">이미지를 끌어 옮기고, 모서리 흰 네모를 끌어 크기를 바꿉니다 (Shift: 비율 무시) · 재생하면 돌아갑니다</div>'
       : S.dropView ? '<div class="stageNote">여기에 놓으면 재생 위치에서 영상 위에 겹쳐 들어갑니다</div>'
-      : '<div class="stageNote">이미지나 글자를 누르면 골라서 옮기거나 크기를 바꿀 수 있습니다</div>'}`;
+      : '<div class="stageNote">이미지나 텍스트를 누르면 골라서 옮기거나 크기를 바꿀 수 있습니다</div>'}`;
   GX.paint();
 }
 $("stage").addEventListener("pointerdown", e => {
@@ -958,7 +958,7 @@ function clipHtml(tr, c, isSel, isPartner, seamLeft) {
   const w = Math.max(2, t2x(c.dur)), x = t2x(c.start);
   const th = k === "v" ? S.thumbs[c.media] : "";
   const isImg = k === "v" && (mediaOf(c.media) || {}).kind === "image", isGfx = k === "v" && GX.isG(c);
-  let extra = isGfx ? GX.clipExtra(c, w) : "";
+  let extra = isGfx || (isImg && c.data.ani) ? GX.clipExtra(c, w) : "";
   if (k === "a") {
     const m = c.fx.find(f => f.kind === "mute" && f.on);
     if (m) for (const [a, b] of m.p.ranges) {
@@ -1086,7 +1086,7 @@ function renderInspector0() {
         <span class="k">원본</span><span class="v">${m.size ? m.size.join("×") + " · " : ""}${m.fps ? Math.round(m.fps[0] / m.fps[1] * 100) / 100 + "fps · " : ""}${secsText(m.dur)}</span>` : ""}
         <span class="k">연결</span><span class="v">${c.link ? "영상과 소리가 함께 움직임" : "따로 움직임"}</span></div>
         ${fpsNote}${tr.kind === "video" ? (piTop ? "" : pi) + outfitHtml(c) : ""}${colorFxHtml(c)}${tr.kind === "audio" && c.media ? duckPanel(tr, c) + soundHtml(tr, c) : ""}
-        ${m && m.kind === "image" ? `<div class="note">가운데 화면에서 이미지를 끌어 옮기고, 모서리를 끌어 크기를 바꿉니다 (Shift: 비율 무시).</div>
+        ${m && m.kind === "image" ? `<div class="note">가운데 화면에서 이미지를 끌어 옮기고, 모서리를 끌어 크기를 바꿉니다 (Shift: 비율 무시).</div>${GX.imgPanel(c)}
         <div class="btnCol"><button data-act="xf_orig">원본 크기</button><button data-act="xf_fit">화면에 맞추기</button>
         <button data-act="xf_fill">화면 채우기 (넘치는 곳은 잘림)</button></div>` : ""}
         <div class="btnCol"><button data-cmd="split"><kbd>S</kbd>재생 위치에서 나누기</button>
@@ -1559,7 +1559,7 @@ window.nfc = {
     if (!S.v) return;
     if (e.type === "pos" || e.type === "play") { trimPlayback(e); aroundPlayback(e); }
     if (e.type === "pos" && !S.scrub) { S.pos = Math.min(e.t, S.v.end); renderPlayhead(); if (S.playing) follow(); else if (S.stage || S.stageFor) updateStage(); }
-    else if (e.type === "play") { S.playing = e.playing; renderPlayhead(); updateStage(); if (e.playing) GX.notReady(); }
+    else if (e.type === "play") { S.playing = e.playing; renderPlayhead(); updateStage(); }
     else if (e.type === "gfx") GX.pump();
     else if (e.type === "media") { if (e.media_rev !== S.mediaRev) loadThumbs(); }
     else if (e.type === "error") toast(e.text, { err: true });
@@ -1577,7 +1577,7 @@ window.nfc = {
     else if (e.type === "diag_ask") diagAsk(e);
     else if (e.type === "exported") toast(`${e.text}: ${e.path}`, { long: false, buttons: [{ label: "폴더 열기", fn: () => api.reveal_path(e.path) }] });
     else if (e.type === "canvas_click") canvasClick(e);
-    else if (e.type === "comp") { S.compPending = e.pending || []; GX.nowReady(); if (!S.playing) updateStage(); }
+    else if (e.type === "comp") { S.compPending = e.pending || []; if (!S.playing) updateStage(); }
     else if (e.type === "jobs") { S.jobsBusy = !!e.busy; setLogo(); }       // 작업 글은 노캣 말풍선이 보여 준다
     else if (e.type === "status") status(e.text);
     else if (e.type === "toast") toast(e.text, e.err ? { err: true, long: true } : { undo: true });
@@ -3712,7 +3712,7 @@ async function diagAsk(e) {
   if (S.ptab === "diag") loadDiag();
 }
 GX = window.NFCGfxUI({ S, api, $, esc, TPS, F, t2x, fsnap, tc, secsText, findClip, allClips, hasClips, canvasSize, viewGeom, apply, status, toast, renderTimeline, renderInspector, renderStageNow, renderPlayhead,
-  updateStage, seek, snapTo, snapTargets, hideSnap, tAt, showMenu, showLane, dropLine, endDropView, CMD });
+  updateStage, seek, snapTo, snapTargets, hideSnap, tAt, showMenu, showLane, dropLine, endDropView, visibleImages, isImageClip, CMD });
 window.__nfcGX = GX;
 window.__nfcState = S;
 // ── 옷 색만 맞추기 (중간본 43 · 44) ─────────────────────────

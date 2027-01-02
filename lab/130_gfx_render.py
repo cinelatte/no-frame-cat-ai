@@ -54,6 +54,18 @@ try:
         rs.append([{"type": "route", "pts": pts, "fx": {"out": {"k": "fade", "d": random.choice([0, .5, 2])}}}, random.choice([0, 3 * T]), random.choice([1, 5, 30]) * T])
     js = ev("rs => rs.map(r => NFCGfx.routeTimes(...r))", rs); py = [gfx.times(*r) for r in rs]
     ck("도착 시간 300가지가 화면과 파이썬에서 같음", all(len(a) == len(q) and all(abs(x - y) < 50 for x, y in zip(a, q)) for a, q in zip(js, py)))
+    # 이미지 효과 (중간본 63): 화면의 state와 파이썬의 move
+    q = []
+    for _ in range(400):
+        one = lambda: {"k": random.choice(["fade", "reveal", "slide", "grow"]), "d": random.choice([.3, .5, 1.2, 4]), "dir": random.choice("lrud"), "dist": random.randint(10, 900)}      # noqa: E731
+        fx = {s: one() for s in ("in", "out") if random.random() < .7}
+        if random.random() < .5: fx["loop"] = {"k": "drift", "amp": random.randint(1, 60), "sec": random.choice([1, 3, 5.5]), "ph": random.choice([0, 1.7])}
+        d = random.choice([1, 5, 12]) * T; q.append([fx, d, random.randint(0, d // (T // 24)) * (T // 24)])
+    js = ev("q => q.map(([fx, d, t]) => NFCGfx.state({type: 'image', fx}, {start: 0, dur: d}, t))", q); bad = []
+    for (fx, d, t), s in zip(q, js):
+        m = gfx.move(gfx.clean_ani(fx) or {}, d, t); rv = m["rv"][-1] if m["rv"] else None
+        if max(abs(m[k] - s[k]) for k in ("a", "dx", "dy")) > .011 or abs(m["k"] - s["k"]) > .0006 or (rv is None) != (s["rv"] is None) or (rv and (rv[0] != s["rv"]["d"] or abs(rv[1] - s["rv"]["p"]) > .002)): bad.append((fx, d, t, m, s))
+    ck("이미지 효과 400가지가 화면과 파이썬에서 같음", not bad, bad[:1])
     for at, d, g in GS:
         r = ev("async ([g, at, d]) => { await NFCGfx.ready(g); g = NFCGfx.refit(g); const r = await __nfcTest.api.add_gfx(g, at, null, NFCGfx.fit(g), d); __nfcTest.apply(r); return r.ok ? r.made : r.error; }", [g, at * T, d * T])
         assert r.startswith("c"), r
