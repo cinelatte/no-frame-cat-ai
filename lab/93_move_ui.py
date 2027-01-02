@@ -44,7 +44,10 @@ try:
     PPS = lambda: page.evaluate("__nfcState.pps / __nfcState.v.tps")
 
     def box(cid):
-        return page.locator(f'.lane > .clip[data-cid="{cid}"]').bounding_box()
+        for _ in range(5):                                   # 재는 순간 타임라인을 다시 그리면 None이 온다 → 다시 잰다
+            r = page.locator(f'.lane > .clip[data-cid="{cid}"]').bounding_box()
+            if r: return r
+            page.wait_for_timeout(200)
 
     def in_sync():
         v = {}

@@ -11,7 +11,9 @@ for p in "mpv==1.0.8" "py7zr==1.1.4" texttable "pycryptodomex>=3.20.0" "brotli>=
   pip download "$p" --no-deps --platform win_amd64 --python-version 3.14 --implementation cp \
       --abi cp314 --abi abi3 --abi none --only-binary=:all: -d "$W" -q
 done
-S=$(mktemp -d)/"NoFrameCat 편집미리보기"
+NO=$(sed -n 's/^BUILD = "\([^"]*\)".*/\1/p' "$ROOT/app/nfcedit/__init__.py"); [ -n "$NO" ] || { echo "판 번호를 읽지 못했습니다"; exit 1; }
+F="NoFrameCat 편집미리보기 중간본$NO"            # 판마다 폴더 이름이 달라 옛 판과 섞이지 않게 (중간본 61-2)
+S=$(mktemp -d)/"$F"
 mkdir -p "$S/app/lib" "$S/app/ui"
 for w in "$W"/*.whl; do python3 -m zipfile -e "$w" "$S/app/lib/"; done
 rm -rf "$S/app/lib/"*.dist-info "$W"
@@ -46,5 +48,5 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
     for b, _, fs in os.walk(sys.argv[2]):
         for f in fs:
             p = os.path.join(b, f); z.write(p, p)
-" "$OUT" "NoFrameCat 편집미리보기")
+" "$OUT" "$F")
 ls -la "$OUT"

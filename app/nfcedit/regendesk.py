@@ -34,9 +34,10 @@ PREV_MAX = 10.0          # 이어 만들 원본으로 넣는 앞 컷의 길이 (
 SEND_MAX = 9             # 더 넣은 첨부에서 AI에 보내는 화면 수
 SHOW = 2.0               # 이어 볼 때 앞뒤 컷에서 보여 주는 길이 (초)
 KEEP_MIN = 1.0           # 연결 컷 자리를 내느라 자를 때 컷마다 남길 길이 (초)
-SAVE = ("model", "sec", "res", "sound", "before", "after", "prompt", "action", "adds", "off", "room", "text", "how", "about", "ask", "answers", "qa", "back", "drafts", "folder", "room_by", "scan", "skip", "made", "review", "study", "used", "fresh", "must", "softer", "denied", "calm", "why", "found", "noframe", "form", "mend")
+SAVE = ("model", "sec", "res", "sound", "before", "after", "prompt", "action", "adds", "off", "room", "text", "how", "about", "ask", "answers", "qa", "back", "drafts", "folder", "room_by", "scan", "skip", "made", "review", "study", "used", "fresh", "must", "softer", "denied", "calm", "why", "found", "noframe", "form", "mend", "part")
 FIT_W = 640
 FIT_OK = (.008, .006)    # 맞음: 크기 ±0.8%, 위치 0.6%(화면 너비)
+PART_MIN = .5               # 원본보다 이만큼(초) 넘게 짧으면 자른 조각으로 본다 (컷 연결이 몇 장 덜어 낸 것은 아님)
 FIT_SEARCH = 1.5         # 튀면 앞에서 이만큼 안에서 맞는 자리를 찾는다 (초)
 BACK = ("text", "how", "about", "ask", "answers", "qa", "made", "review", "used", "fresh", "softer", "calm", "mend", "form")            # '이전 글로' 돌아갈 때 함께 돌아가는 것
 _LIST = "첨부 목록.txt"
@@ -261,6 +262,15 @@ class OrderDesk:
                 _same[k] = False
         return _same[k]
 
+    def _part(self, now, m, origin):
+        """원본의 일부만 쓰는 조각이면 {"a", "b", "of"} — 원래 프롬프트가 말하는 영상에서의 자리(초). 조각을 다시 만든 영상이면 그때의 자리를 이어받는다 (중간본 61-2)."""
+        was = self._load(origin["order"]).get("part") if origin.get("order") else None
+        if was:
+            a = was["a"] + now["a"]
+            return {"a": a, "b": min(was["of"], a + now["b"] - now["a"]), "of": was["of"], "made": True}
+        of = m.dur / TPS
+        return {"a": now["a"], "b": now["b"], "of": of} if of - (now["b"] - now["a"]) > PART_MIN else None
+
     def _side(self, c, by):
         m = by[c.media]
         return {"id": c.id, "path": m.path, "size": tuple(m.size), "sig": m.sig, "name": os.path.splitext(os.path.basename(m.path))[0], "a": c.src_in / TPS, "b": (c.src_in + c.dur) / TPS,
@@ -316,13 +326,14 @@ class OrderDesk:
         o = {"kind": kind, "key": key, "ratio": ratio, "need": need, "now": now, "prev": P, "next": N, "auto": [before, after], "before": before, "after": after,
              "model": "seedance", "res": "480p", "sound": True, "prompt": (now or P)["prompt"] or "", "action": "", "adds": [], "off": [], "room": "keep", "mid": mid, "root": origin.get("root") or key,
              "text": "", "how": "", "about": "", "ask": [], "answers": [], "qa": [], "back": "", "drafts": [], "cuts": 0, "new": None, "pick": "", "looks": {}, "folder": "",
-             "room_by": "", "scan": None, "skip": [], "made": None, "review": None, "fixes": [], "talk": "", "study": None, "used": [], "fresh": [], "must": "", "softer": False, "denied": "", "calm": [], "why": {}, "found": None, "noframe": [], "form": "", "mend": None}
+             "room_by": "", "scan": None, "skip": [], "made": None, "review": None, "fixes": [], "talk": "", "study": None, "used": [], "fresh": [], "must": "", "softer": False, "denied": "", "calm": [], "why": {}, "found": None, "noframe": [], "form": "", "mend": None, "part": None}
         o["sec"] = regen.ask_sec("seedance", need or 4)
         o["defects"] = self._defects(ids[0]) if now else []
         d = self._load(key)
         if not d and origin.get("order"):                           # 다시 만들어 넣은 컷: 그 컷을 만들 때 쓴 내용을 이어받는다 (길이·이음은 지금 자리대로)
             d = {k: v for k, v in self._load(origin["order"]).items() if k not in ("sec", "before", "after", "off", "folder", "room", "room_by", "scan", "skip", "made", "review")}
         o.update({k: d[k] for k in SAVE if k in d})
+        o["part"] = self._part(now, by[cs[0].media], origin) if now else None
         o["adds"] = [a for a in o["adds"] if a.get("type") in regen.ADD and (a["type"] == "orig" or (os.path.exists(a.get("path", "")) and not a.get("off")))]
         for i, a in enumerate(o["adds"]):
             a.setdefault("uid", f"a{i}{_of(a['path'])[:6]}")
@@ -653,7 +664,7 @@ class OrderDesk:
 
     def idle(self, o):
         """다시 만들기인데 무엇을 고칠지 알려 준 것이 없는지."""
-        return o["kind"] == "redo" and not (o["why"].get("codes") or (o["why"].get("note") or "").strip() or o["action"].strip() or o["must"].strip() or any(d["on"] for d in o["defects"]) or regenrefs.changes(o))
+        return o["kind"] == "redo" and not (o["why"].get("codes") or (o["why"].get("note") or "").strip() or o["action"].strip() or o["must"].strip() or regen.part(o) or any(d["on"] for d in o["defects"]) or regenrefs.changes(o))
 
     def same(self):
         """원래 프롬프트 그대로 다시 뽑기: 글은 바꾸지 않고 첨부 번호만 맞춘다 (AI 비용 없음)."""
@@ -1106,7 +1117,7 @@ class OrderDesk:
                 place = f"두 컷 사이에 끼워 넣습니다. 전체 길이가 {o['sec']}초 늘어납니다." + (" (컷이 짧아 자리를 덜어 낼 수 없습니다)" if o["room"] == "keep" else "")
         md = regen.MODELS[o["model"]]
         name = o["now"]["name"] if o["now"] else f"{o['prev']['name']} → {o['next']['name']}"
-        return {"kind": o["kind"], "name": name, "prev": o["prev"] and o["prev"]["name"], "next": o["next"] and o["next"]["name"], "need": o["need"],
+        return {"kind": o["kind"], "name": name, "prev": o["prev"] and o["prev"]["name"], "next": o["next"] and o["next"]["name"], "need": o["need"], "part": regen.part(o), "cut_of": [o["part"]["a"], o["part"]["b"], o["part"]["of"]] if o["part"] else None,
                 "models": [[k, v["name"]] for k, v in regen.MODELS.items()], "model": o["model"], "res": o["res"], "ress": md["res"], "secs": [md["min"], md["max"]], "sec": o["sec"],
                 "can_sound": md["sound"], "sound": o["sound"], "ratio": o["ratio"], "before": o["before"], "after": o["after"], "auto": o["auto"], "room": o["room"], "place": place, "cut": [ca, cb],
                 "room_by": o["room_by"], "keep": list(self._room(o)) if o["kind"] == "link" and not o["mid"] else [0, 0], "pre": self.pre(), "scan": [dict(r, name=regenscan.KIND[r["kind"]]) for r in o["fixes"]], "looked": looked and bool(self._ends(o)), "apart": self._apart(o), "why": {"codes": o["why"].get("codes") or [], "note": o["why"].get("note", "")}, "reasons": list(regenwhy.REASON.items()), "mend": o["mend"], "found": o["found"], "cands": len(self.api._dict.drafts.cands()),
@@ -1131,6 +1142,9 @@ class OrderDesk:
         if calm:
             out = [c for c in out if c not in calm]
             out.append({"lv": "ok", "t": f"이 컷과 상관없는 주의 {len(calm)}개는 접어 두었습니다", "hit": ", ".join(dict.fromkeys(c["hit"] for c in calm)), "more": [f"{c['hit']} — {c['t']}" for c in calm]})
+        p = regen.part(o)
+        if p and o["how"] in ("same", "base"):
+            out.insert(0, {"lv": "warn", "t": f"원본 {p[2]:.1f}초 전체의 글입니다. 이 조각은 {p[0]:.1f}~{p[1]:.1f}초라, 그대로 만들면 {o['sec']}초 안에 모든 동작이 몰립니다 → 'AI로 쓰기'로 이 구간에 맞추거나, 다른 동작을 지우기", "hit": ""})
         old = self._stale(o)
         if old:
             out.insert(0, {"lv": "bad", "t": f"프롬프트를 쓴 뒤에 바뀐 것이 있습니다: {', '.join(old)}. 지금 설정으로 다시 써야 합니다", "hit": "", "again": True})
@@ -1429,9 +1443,12 @@ class OrderDesk:
             if x["id"] in ("prev", "prevlast", "nextfirst", "first"):
                 add(f"{x['token']}{'의 마지막 화면' if x['id'] == 'prev' else ''} ({x['title']})", *self._shot(o, x["id"]))
         if o["now"]:
-            a, b = o["now"]["a"], o["now"]["b"]
-            for r in (.25, .55, .85):
-                add(f"지금 컷 {(b - a) * r:.1f}초 (다시 만들 화면 — 결함이 있을 수 있음)", o["now"], a + (b - a) * r)
+            a, b, p = o["now"]["a"], o["now"]["b"], regen.part(o)
+            for r in (.04, .27, .5, .73, .96) if p else (.25, .55, .85):
+                add(f"지금 컷 {(b - a) * r:.1f}초" + (f" = 원본 {p[0] + (b - a) * r:.1f}초 (이 구간의 화면)" if p else " (다시 만들 화면 — 결함이 있을 수 있음)"), o["now"], a + (b - a) * r)
+            if p and not o["part"].get("made"):                     # 구간 밖은 어느 동작을 뺄지 알아보는 데만
+                for t in [x for x in (a - min(1.0, a / 2 + .05), b + min(1.0, (p[2] - b) / 2 + .05)) if .1 < x < p[2] - .1 and not a <= x <= b]:
+                    add(f"구간 밖: 원본 {t:.1f}초 (새 영상에 나오지 않는 화면)", o["now"], t)
         left = SEND_MAX
         for x in regen.items(o):                                    # 더 넣은 첨부: 장소·소품·동작 (시트와 소리는 보내지 않는다)
             a = o["adds"][x["add"]] if "add" in x else None
@@ -1561,15 +1578,15 @@ class OrderDesk:
             out += [f"{t - a:.1f}초", aiapi.make_image(still(path, size, t, min(1280, size[0]) // 2 * 2), 768)]
         return out
 
-    def _judge(self, src, w, sec, shots, take, label, was=None):
+    def _judge(self, src, w, sec, shots, take, label, was=None, part=None):
         """영상과 그때 쓴 프롬프트를 견준다 → (결과, 쓴 돈). 같은 글·같은 이유면 전에 견준 것을 쓴다."""
-        key = _of(src + json.dumps(w, sort_keys=True))
+        key = _of(src + json.dumps(w, sort_keys=True) + (f"{part[0]:.2f}-{part[1]:.2f}" if part else ""))
         if was and was.get("key") == key:
             return was, 0.0
         self._say("영상과 프롬프트를 견주는 중")
         d, usd, j = self.api._dict.drafts, 0.0, None
         known = d.known()
-        for x in self._ask([regenwhy.ask(src, w["codes"], w["note"], sec, known), "만든 영상의 화면들", *shots()], "claude" if self.api.ai_use() == "both" else None, regenwhy.JUDGE, regenwhy.JUDGE_SCHEMA, 3000):
+        for x in self._ask([regenwhy.ask(src, w["codes"], w["note"], sec, known, part), "만든 영상의 화면들", *shots()], "claude" if self.api.ai_use() == "both" else None, regenwhy.JUDGE, regenwhy.JUDGE_SCHEMA, 3000):
             usd += x.get("usd") or 0
             try:
                 j = dict(regenwhy.read(x["text"], src, len(known)), key=key)
@@ -1593,7 +1610,7 @@ class OrderDesk:
         if not self._can_judge(o):
             return "", None, 0.0
         now, was = o["now"], o["why"].get("judge")
-        j, usd = self._judge(regen.web(o["prompt"]).strip(), w, round(now["b"] - now["a"], 1), lambda: self._clip_shots(now["path"], now["a"], now["b"]), "now:" + o["key"], self.short(), was)
+        j, usd = self._judge(regen.web(o["prompt"]).strip(), w, round(now["b"] - now["a"], 1), lambda: self._clip_shots(now["path"], now["a"], now["b"]), "now:" + o["key"], self.short(), was, regen.part(o))
         o["why"]["judge"] = j
         if regenrefs.editing(o):                                    # 견준 것은 원래 글의 번호이고, 고칠 글은 이번 번호다
             j = regenrefs.renumber(j, o)
@@ -1606,7 +1623,7 @@ class OrderDesk:
     @staticmethod
     def _judged(o):
         j, w = o["why"].get("judge"), {"codes": o["why"].get("codes") or [], "note": o["why"].get("note", "")}
-        return bool(j) and j.get("key") == _of(regen.web(o["prompt"]).strip() + json.dumps(w, sort_keys=True))
+        return bool(j) and j.get("key") == _of(regen.web(o["prompt"]).strip() + json.dumps(w, sort_keys=True) + ("{:.2f}-{:.2f}".format(*regen.part(o)) if regen.part(o) else ""))
 
     def mend(self, tid, why, note="", force=False):
         """이유 + 영상 + 그때 쓴 프롬프트 → 지켜지지 않은 문장만 고친 글. 글이 문제가 아니면 고치지 않는다 (force면 고침)."""

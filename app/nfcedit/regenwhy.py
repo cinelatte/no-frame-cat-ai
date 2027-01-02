@@ -46,9 +46,11 @@ def names(xs):
     return ", ".join(REASON[c] for c in codes(xs))
 
 
-def ask(prompt, why, note, sec, known=()):
+def ask(prompt, why, note, sec, known=(), part=None):
     """견주는 AI에게 줄 글 (화면은 따로)."""
     out = [f"만든 영상: {sec}초", "사용자가 고른 마음에 안 드는 이유: " + (names(why) or "(고르지 않음)") + (f"\n사용자가 적은 말: {note}" if note else ""), "이 영상을 만든 프롬프트\n" + prompt]
+    if part:
+        out.insert(1, f"이 영상은 {part[2]:.1f}초짜리 원본에서 {part[0]:.1f}~{part[1]:.1f}초만 잘라 낸 조각이고, 프롬프트는 {part[2]:.1f}초 전체의 글이다. 이 구간 밖에서 일어나는 일을 말하는 문장은 지켜지지 않은 것이 아니므로 marks에 넣지 않고, 까닭이나 교훈으로도 삼지 않는다.")
     if known:
         out.append("이미 적어 둔 것\n" + "\n".join(f"{i}. {k['word']}: {k['what']}" + (f" → {k['how']}" if k.get("how") else "") for i, k in enumerate(known, 1)))
     return "\n\n".join(out)

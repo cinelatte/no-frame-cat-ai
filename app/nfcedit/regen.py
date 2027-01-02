@@ -582,6 +582,29 @@ def blunt(t):
     return [(g[0], w) for p, w in BLOCK if (g := re.search(p, web(t), re.I))]
 
 
+def part(o):
+    """원본의 일부만 쓰는 조각이면 (원본에서의 시작, 끝, 원본 길이). 원래 프롬프트가 있을 때만 뜻이 있다 (중간본 61-2)."""
+    p = o.get("part")
+    return (p["a"], p["b"], p["of"]) if o["kind"] == "redo" and p and (o.get("prompt") or "").strip() else None
+
+
+def part_say(o):
+    """자른 조각일 때 AI가 지킬 것. 원래 프롬프트는 자르기 전 전체 길이의 글이다."""
+    p = part(o)
+    if not p:
+        return ""
+    a, b, of = p
+    out = [f"이번 컷은 {of:.1f}초짜리 원본에서 {a:.1f}~{b:.1f}초만 잘라 쓰는 조각이다. 원래 프롬프트는 {of:.1f}초 전체를 말하는 글이므로, 이 구간({b - a:.1f}초)의 글로 바꾼다 (다른 규칙보다 먼저)",
+           "- '지금 컷'의 화면들이 이 구간이다. 화면과 견주어 이 구간에서 일어나는 동작과 카메라만 남긴다. '구간 밖' 화면의 일은 새 영상에 나오지 않는다",
+           ("- 구간 앞에서 끝난 일은 동작으로 쓰지 않고, 첫 화면에서 이미 그렇게 되어 있는 자세·자리·손에 든 것으로만 쓴다" if a > .05 else "- 이 구간은 원본의 맨 앞이다"),
+           ("- 구간 뒤에 일어날 일은 지운다. 미리 당겨 오거나 서둘러 끝내지 않는다" if b < of - .05 else "- 이 구간은 원본의 맨 끝이다"),
+           f"- 글에 시간이 적혀 있으면 {a:.1f}초를 뺀 값으로 옮긴다 (원본 {a:.1f}초 = 새 영상 0초). 숏이 여럿이면 이 구간에 나오는 숏만 남기고 번호를 다시 매긴다",
+           "- 인물, 옷, 장소, 빛, 화면의 느낌, 소리, 첨부를 말하는 문장은 그대로 둔다"]
+    if o["sec"] > b - a + SLACK:
+        out.append(f"- 새 영상은 {o['sec']}초로 이 구간보다 {o['sec'] - (b - a):.1f}초 길다. 남는 시간에는 이 구간의 마지막 동작이 자연스럽게 이어지기만 한다")
+    return "\n".join(out)
+
+
 def brief(o, need=None, edit=False):
     """AI에게 줄 만들 내용 (파일 이름·경로 없음). edit: 원래 프롬프트를 고쳐 쓰는 일이라 머리줄과 첨부 묶음을 따로 주지 않는다."""
     m, ls = method(o), []
@@ -590,6 +613,8 @@ def brief(o, need=None, edit=False):
     if o["kind"] == "redo":
         say = {"cont": "이어지는 화면", "shot": "다른 장면", "none": "없음"}
         ls.append(f"앞 컷: {say[o['before']]} · 뒤 컷: {say[o['after']]}")
+    if part(o):
+        ls += ["", part_say(o), ""]
     if o.get("cuts"):
         ls.append(f"컷 안에서 장면이 {o['cuts']}번 바뀜")
     if MODELS[o["model"]]["sound"]:

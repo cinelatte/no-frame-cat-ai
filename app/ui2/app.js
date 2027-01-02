@@ -21,7 +21,7 @@ const S = {
   v: null, settings: {}, keys: {}, thumbs: {}, mediaRev: -1, recover: [],
   sel: new Set(), range: null, pos: 0, playing: false,
   pps: 60, snap: true, drag: null, busy: 0, modal: false, scrub: false,
-  poolSel: null, waves: {}, jobsBusy: false, cat: null, focus: "timeline", selSeam: null, trDrag: null, ptab: "media", nfcSel: null, nfcD: null, colorRef: null,
+  poolSel: new Set(), poolAt: null, waves: {}, jobsBusy: false, cat: null, focus: "timeline", selSeam: null, trDrag: null, ptab: "media", nfcSel: null, nfcD: null, colorRef: null,
   vz: { p: "fit", px: 0, py: 0 }, compPending: [], stage: null, stageFrame: "", stageFrameT: null, imgs: {}, dropView: false, mediaDrag: null, hdrag: null,
 };
 const LANE_H = { video: 64, audio: 60, text: 40 };
@@ -102,7 +102,8 @@ function renderTop() {
   $("projName").textContent = v.name || "새 프로젝트";
   $("projName").title = v.path || "아직 저장하지 않았습니다";
   $("dirty").hidden = !v.dirty;
-  document.title = (v.dirty ? "● " : "") + (v.name || "새 프로젝트") + " — NO FRAME CAT";
+  document.title = (v.dirty ? "● " : "") + (v.name || "새 프로젝트") + ` — NO FRAME CAT 중간본 ${v.build}`;
+  $("buildNo").textContent = `중간본 ${v.build}`;
   $("bUndo").disabled = !v.undo; $("bUndo").title = v.undo ? `되돌리기: ${v.undo} (Ctrl+Z)` : "되돌릴 것이 없습니다";
   $("bRedo").disabled = !v.redo; $("bRedo").title = v.redo ? `다시 하기: ${v.redo} (Ctrl+Y)` : "다시 할 것이 없습니다";
   $("tcEnd").textContent = "/ " + tc(v.end);
@@ -130,6 +131,7 @@ function renderTop() {
 
 function renderPool() {
   const list = $("poolList"), media = S.v.media;
+  for (const id of S.poolSel) if (!mediaOf(id)) S.poolSel.delete(id);
   $("poolCount").textContent = media.length;
   $("poolEmpty").hidden = media.length > 0 || S.ptab !== "media";
   list.innerHTML = media.map(m => {
@@ -137,7 +139,7 @@ function renderPool() {
     const img = m.kind === "image";
     const fps = img ? `이미지 ${m.size ? m.size.join("×") : ""}` : m.fps ? `${Math.round(m.fps[0] / m.fps[1] * 100) / 100}fps${m.conform_short ? ` (${m.conform_short})` : ""}` : "소리";
     const big = !img && m.size && m.size[1] >= 2000 ? "4K · " : "";
-    return `<div class="mitem${S.poolSel === m.id ? " on" : ""}" draggable="true" data-mid="${m.id}" title="${esc(m.path)}\n${big}${fps}${img ? " · 처음 5초로 들어가고, 끝을 끌어 길이를 바꿉니다" : ` · ${secsText(m.dur)}`}\n${m.kind === "audio" ? "끌어다 놓기: 소리가 나길 원하는 무비 위에 (무비는 밀리지 않고, 겹치면 위로 쌓임) · 두 번 누르기·N: 재생 위치에 얹기" : `누르면 고르기 (N: 재생 위치에 갈라 끼우기) · 두 번 누르면 타임라인 끝에 붙이기\n끌어다 놓기: 가까운 경계에 · Ctrl을 누른 채 놓으면 그 자리에서 갈라 끼우기`}">
+    return `<div class="mitem${S.poolSel.has(m.id) ? " on" : ""}" draggable="true" data-mid="${m.id}" title="${esc(m.path)}\n${big}${fps}${img ? " · 처음 5초로 들어가고, 끝을 끌어 길이를 바꿉니다" : ` · ${secsText(m.dur)}`}\n${m.kind === "audio" ? "끌어다 놓기: 소리가 나길 원하는 무비 위에 (무비는 밀리지 않고, 겹치면 위로 쌓임) · 두 번 누르기·N: 재생 위치에 얹기" : `누르면 고르기 (Ctrl·Shift·빈 곳 끌기: 여러 개, N: 재생 위치에 갈라 끼우기) · 두 번 누르면 타임라인 끝에 붙이기\n끌어다 놓기: 가까운 경계에 · Ctrl을 누른 채 놓으면 그 자리에서 갈라 끼우기`}">
       <div class="th" style="${th ? `background-image:url('${th}')` : ""}">${m.missing ? '<span class="warn">파일 없음</span>' : ""}<span class="badge">${img ? "이미지" : big + tc(m.dur)}</span>
       <button class="x" data-del="${m.id}" title="미디어 목록에서 지우기 (Delete)">✕</button></div>
       <div class="nm">${esc(m.name)}</div></div>`;
@@ -831,13 +833,13 @@ $("stage").addEventListener("dragover", e => {
   e.preventDefault(); e.dataTransfer.dropEffect = "copy";
 });
 $("stage").addEventListener("drop", e => {
-  const mid = e.dataTransfer.getData("text/nfc-media"); if (!mid) return;
+  const mids = e.dataTransfer.getData("text/nfc-media").split(",").filter(mediaOf); if (!mids.length) return;
   e.preventDefault();
-  const m = mediaOf(mid), g = viewGeom(), br = $("vbox").getBoundingClientRect();
+  const m = mediaOf(mids[0]), g = viewGeom(), br = $("vbox").getBoundingClientRect();
   const cx = (e.clientX - br.left - 1 - g.left) / g.k, cy = (e.clientY - br.top - 1 - g.top) / g.k;
   endDropView();
   const before = clipIds();
-  api.add_to_timeline([mid], S.pos, null, false, defaultXf(m, cx, cy)).then(r => {
+  api.add_to_timeline(mids, S.pos, null, false, mids.length > 1 ? null : defaultXf(m, cx, cy)).then(r => {
     apply(r); selectNewImage(r, before);
     if (r.ok) { S.focus = "timeline"; status("영상 위에 이미지를 겹쳐 넣었습니다. 타임라인에서 막대 끝을 끌어 길이를 바꿉니다"); }
   });
@@ -1624,7 +1626,7 @@ const MENUS = {
     ["가장자리에 붙기", "", () => $("bSnap").click(), null, () => !!S.snap]],
   seam: [["컷 체크리스트 열기", "", () => openChecklist(), () => S.v && S.v.seam_total]],
   help: [["단축키 보기", "", () => { S.sel.clear(); S.selSeam = null; renderTimeline(); renderInspector(); }], ["기록 폴더 열기", "", () => api.reveal_log()], null,
-    ["NO FRAME CAT 정보", "", () => toast("NO FRAME CAT — AI 영화 편집 (편집 미리보기 중간본)")]],
+    ["NO FRAME CAT 정보", "", () => toast(`NO FRAME CAT — AI 영화 편집 (편집 미리보기 중간본 ${S.v.build})`)]],
 };
 let menuOpen = null;
 function showTopMenu(name) {
@@ -1679,7 +1681,7 @@ const CMD = {
   split() { const kw = { t: S.pos }; if (S.sel.size) kw.clip_ids = selIds(); doOp("split", kw); },
   split_all() { doOp("split", { t: S.pos }); },
   delete() {
-    if (S.focus === "pool") { if (S.poolSel) return removeMedia(S.poolSel); return; }
+    if (S.focus === "pool") return S.ptab !== "media" ? undefined : S.poolSel.size ? removeMedia(poolIds()) : toast("지울 미디어를 먼저 고르세요");
     if (S.selSeam) { const id = S.selSeam; S.selSeam = null; return doOp("remove_seam", { seam_id: id }); }
     if (S.range) { const r = S.range; S.range = null; return doOp("delete_range", Object.assign({ t0: r.t0, t1: r.t1 }, r.tid ? { track_ids: [r.tid] } : {})); }
     if (S.sel.size) return doOp("delete_clips", { clip_ids: selIds() });
@@ -1719,7 +1721,7 @@ const CMD = {
   "step_-10"() { api.step(-10); }, "step_+10"() { api.step(10); },
   mark_in() { const t1 = S.range ? S.range.t1 : S.v.end; S.range = { t0: S.pos, t1: Math.max(t1, S.pos + F()) }; renderRange(); renderInspector(); },
   mark_out() { const t0 = S.range ? S.range.t0 : 0; S.range = { t0: Math.min(t0, S.pos - F()), t1: S.pos }; if (S.range.t0 < 0) S.range.t0 = 0; renderRange(); renderInspector(); },
-  clear_marks() { S.lv = S.gd = null; if (S.nfcSel && S.nfcSel.snd) S.nfcSel = null; S.range = null; S.sel.clear(); S.selSeam = null; renderTimeline(); renderInspector(); },
+  clear_marks() { if (S.poolSel.size) poolPick([]); S.lv = S.gd = null; if (S.nfcSel && S.nfcSel.snd) S.nfcSel = null; S.range = null; S.sel.clear(); S.selSeam = null; renderTimeline(); renderInspector(); },
   add_transition() {
     // 재생 위치에서 가장 가까운 경계에 디졸브 (맨 앞·맨 뒤면 페이드)
     const sc = $("scroller").getBoundingClientRect();
@@ -1744,18 +1746,21 @@ const CMD = {
   },
   trim_view() { S.trim ? closeTrim() : openTrim(); },
   insert_media() {
-    if (!S.poolSel || !mediaOf(S.poolSel)) return toast("미디어 목록에서 넣을 영상을 먼저 눌러 고르세요");
-    if (mediaOf(S.poolSel).kind === "image") {
+    const ids = poolIds(), kind = groupKind(ids);
+    if (!ids.length) return toast("미디어 목록에서 넣을 영상을 먼저 눌러 고르세요");
+    if (kind === "image") {
       const before = clipIds();
-      return api.add_to_timeline([S.poolSel], S.pos, null, false).then(r => { apply(r); selectNewImage(r, before); if (r.ok) status("재생 위치에서 영상 위로 이미지를 겹쳐 넣었습니다"); });
+      return api.add_to_timeline(ids, S.pos, null, false).then(r => { apply(r); selectNewImage(r, before); if (r.ok) status("재생 위치에서 영상 위로 이미지를 겹쳐 넣었습니다"); });
     }
-    if (mediaOf(S.poolSel).kind === "audio") return addSound(S.poolSel, S.pos, null);
-    api.add_to_timeline([S.poolSel], S.pos, null, true).then(r => { apply(r); if (r.ok) status("재생 위치에 갈라 끼워 넣었습니다"); });
+    if (kind === "audio") return addSound(ids, S.pos, null);
+    api.add_to_timeline(ids, S.pos, null, true).then(r => { apply(r); if (r.ok) status("재생 위치에 갈라 끼워 넣었습니다"); });
   },
   zoom_in() { zoomTo(S.pps * 1.5); }, zoom_out() { zoomTo(S.pps / 1.5); },
   zoom_fit() { const w = $("scroller").clientWidth - 40; zoomTo(S.v.end ? w / (S.v.end / TPS()) : 60, 0); },
   import: importMedia, open: () => openProject(), new: newProject,
-  select_all() { S.sel = new Set(allClips().map(([, c]) => c.id)); renderTimeline(); renderInspector(); },
+  select_all() {
+    if (S.focus === "pool" && S.ptab === "media") return poolPick(S.v.media.map(m => m.id));
+    S.sel = new Set(allClips().map(([, c]) => c.id)); renderTimeline(); renderInspector(); },
 };
 const EXTRA_KEYS = { "Ctrl+O": "open", "Ctrl+I": "import", "Ctrl+N": "new", "Escape": "clear_marks", "Backspace": "delete",
   "Ctrl+Backspace": "ripple_delete", "Ctrl+A": "select_all", "Ctrl+Shift+S": "split_all" };
@@ -1776,7 +1781,7 @@ document.addEventListener("keydown", e => {
   const cmd = name === "Ctrl+Shift+S" ? "split_all" : (S.keys[name] || EXTRA_KEYS[name]);
   if (cmd && CMD[cmd]) {
     e.preventDefault();
-    if (!hasClips() && !["import", "open", "new", "undo", "redo", "save", "insert_media"].includes(cmd) && !(cmd === "delete" && S.focus === "pool")) return;
+    if (!hasClips() && !["import", "open", "new", "undo", "redo", "save", "insert_media"].includes(cmd) && !(["delete", "select_all", "clear_marks"].includes(cmd) && S.focus === "pool")) return;
     CMD[cmd]();
   }
 });
@@ -2030,11 +2035,11 @@ async function askDrop(d) {                                     // 한 번에 �
   if (d.again) { d.again = false; askDrop(d); }
 }
 function clearDrop() { document.querySelectorAll(".landbox, .landline, #newLane").forEach(x => x.remove()); }
-function newLane(kind) {                                          // 맨 위에 새로 생길 트랙
+function newLane(kind, n = 1) {                                          // 맨 위에 새로 생길 트랙
   const top = document.querySelector("#lanes > .lane"), cr = $("content").getBoundingClientRect(), h = LANE_H[kind];
   const el = document.createElement("div"); el.id = "newLane";
   Object.assign(el.style, { top: Math.max($("scroller").scrollTop + 32, top.getBoundingClientRect().top - cr.top - h) + "px", height: h + "px" });
-  el.innerHTML = `<span style="left:${$("scroller").scrollLeft + 8}px">새 ${kind === "audio" ? "소리" : kind === "text" ? "글자" : "영상"} 트랙</span>`;
+  el.innerHTML = `<span style="left:${$("scroller").scrollLeft + 8}px">새 ${kind === "audio" ? "소리" : kind === "text" ? "글자" : "영상"} 트랙${n > 1 ? ` ${n}개` : ""}</span>`;
   $("content").appendChild(el); return el;
 }
 function showDrop(d) {                                            // 놓일 자리만 표시: 빈 곳은 노란 칸, 클립 사이에 끼우면 세로 선
@@ -2263,16 +2268,47 @@ async function removeTrack(tr) {
   }
   doOp("remove_track", { track_id: tr.id });
 }
-async function removeMedia(mid) {
-  const m = mediaOf(mid); if (!m) return;
-  const used = allClips().filter(([, c]) => c.media === mid).length;
+async function removeMedia(ids) {
+  ids = ids.filter(mediaOf); if (!ids.length) return;
+  const used = allClips().filter(([, c]) => ids.includes(c.media)).length, n = ids.length;
   if (used) {
-    const a = await ask(`<b>'${esc(m.name)}'을(를) 미디어 목록에서 지울까요?</b><br>타임라인에서 쓰고 있는 클립 ${used}개도 함께 지워집니다 (빈자리를 남김). Ctrl+Z로 되돌릴 수 있습니다.`,
+    const a = await ask(`<b>${n > 1 ? `고르신 ${n}개를` : `'${esc(mediaOf(ids[0]).name)}'을(를)`} 미디어 목록에서 지울까요?</b><br>컴퓨터에 있는 원본 파일은 지우지 않습니다.<br>타임라인에서 쓰고 있는 클립 ${used}개도 함께 지워집니다 (빈자리를 남김). Ctrl+Z로 되돌릴 수 있습니다.`,
       [["취소", false], ["함께 지우기", true, "primary"]]);
     if (!a) return;
   }
-  if (S.poolSel === mid) S.poolSel = null;
-  api.remove_media([mid]).then(r => { apply(r); if (r.ok) status("미디어를 지웠습니다"); });
+  api.remove_media(ids).then(r => { apply(r); if (r.ok) status(`미디어 ${n > 1 ? `${n}개를` : "를"} 목록에서 지웠습니다 · Ctrl+Z로 되돌립니다`.replace("미디어 를", "미디어를")); });
+}
+// ── 미디어 목록에서 여러 개 고르기 (중간본 61-2)
+const poolIds = () => S.v.media.filter(m => S.poolSel.has(m.id)).map(m => m.id);      // 목록에 보이는 순서
+function groupKind(ids) { const k = new Set(ids.map(i => (mediaOf(i) || {}).kind)); return k.has("video") ? "video" : k.has("image") ? "image" : k.has("audio") ? "audio" : ""; }
+function poolPick(ids) {                                       // 다시 그리지 않고 표시만 (다시 그리면 두 번 누르기와 끌기가 끊긴다)
+  S.poolSel = new Set(ids);
+  for (const x of $("poolList").querySelectorAll(".mitem")) x.classList.toggle("on", S.poolSel.has(x.dataset.mid));
+  const n = S.poolSel.size, k = groupKind([...S.poolSel]);
+  status(!n ? "" : n > 1 ? `${n}개를 골랐습니다 · 하나를 잡아 타임라인으로 끌면 모두 들어갑니다 · Delete: 목록에서 지우기`
+    : k === "audio" ? "소리가 나길 원하는 무비 위로 끌어다 놓으세요 (N·두 번 누르기: 재생 위치에 얹기)" : "두 번 누르면 맨 뒤에 붙고, N을 누르면 재생 위치에 갈라 끼웁니다 (Ctrl·Shift: 여러 개 고르기)");
+}
+$("poolList").addEventListener("pointerdown", e => {           // 빈 곳을 끌면 네모 안의 것을 고른다
+  const L = $("poolList"); if (e.button || e.target.closest(".mitem")) return;
+  const r0 = L.getBoundingClientRect(); if (e.clientX - r0.left > L.clientWidth) return;       // 스크롤 막대
+  e.preventDefault();
+  const was = e.ctrlKey || e.shiftKey ? new Set(S.poolSel) : new Set(), x0 = e.clientX - r0.left, y0 = e.clientY - r0.top + L.scrollTop;
+  let box = null, last = e, timer = 0;
+  const go = ev => {
+    last = ev; const x = ev.clientX - r0.left, y = ev.clientY - r0.top + L.scrollTop;
+    if (!box) { if (Math.hypot(x - x0, y - y0) < 4) return; box = document.createElement("div"); box.id = "poolBox"; L.appendChild(box); timer = setInterval(() => { const d = last.clientY > r0.bottom - 18 ? 9 : last.clientY < r0.top + 18 ? -9 : 0, s = L.scrollTop; if (d) { L.scrollTop += d; if (L.scrollTop !== s) go(last); } }, 30); }
+    const a = Math.max(0, Math.min(x0, x)), b = Math.min(L.clientWidth, Math.max(x0, x)), t = Math.max(0, Math.min(y0, y)), u = Math.min(L.scrollHeight, Math.max(y0, y));
+    Object.assign(box.style, { left: a + "px", top: t + "px", width: b - a + "px", height: u - t + "px" });
+    const hit = [...L.querySelectorAll(".mitem")].filter(m => { const q = m.getBoundingClientRect(), l = q.left - r0.left, p = q.top - r0.top + L.scrollTop; return l < b && l + q.width > a && p < u && p + q.height > t; }).map(m => m.dataset.mid);
+    poolPick([...was, ...hit]);
+  };
+  const end = () => { clearInterval(timer); removeEventListener("pointermove", go); removeEventListener("pointerup", end); removeEventListener("pointercancel", end); if (box) box.remove(); else poolPick(was); };
+  addEventListener("pointermove", go); addEventListener("pointerup", end); addEventListener("pointercancel", end);
+});
+function dragBadge(e, it, n) {                                 // 여러 개를 끌 때 커서 옆에 몇 개인지
+  const el = document.createElement("div"); el.id = "dragPile"; const th = it.querySelector(".th");
+  el.innerHTML = `<i></i><i></i><u style="${esc(th.getAttribute("style") || "")}"></u><b>${n}개</b>`; document.body.appendChild(el);
+  e.dataTransfer.setDragImage(el, 24, 24); setTimeout(() => el.remove(), 0);
 }
 
 // 미디어 목록: 끌어서 타임라인에 넣기
@@ -2287,10 +2323,13 @@ $("trList").addEventListener("dragend", () => { S.trDrag = null; trGhost(null); 
 for (const b of document.querySelectorAll(".ptab")) b.addEventListener("click", () => setPtab(b.dataset.ptab));
 $("poolList").addEventListener("dragstart", e => {
   const it = e.target.closest(".mitem"); if (!it) return;
-  e.dataTransfer.setData("text/nfc-media", it.dataset.mid);
+  if (!S.poolSel.has(it.dataset.mid)) { poolPick([it.dataset.mid]); S.poolAt = it.dataset.mid; }      // 고르지 않은 것을 끌면 그것 하나만
+  const ids = poolIds();
+  e.dataTransfer.setData("text/nfc-media", ids.join());
   e.dataTransfer.effectAllowed = "copy";
-  S.mediaDrag = it.dataset.mid;
-  if ((mediaOf(it.dataset.mid) || {}).kind === "image" && hasClips()) {
+  S.mediaDrag = ids;
+  if (ids.length > 1) dragBadge(e, it, ids.length);
+  if (groupKind(ids) === "image" && hasClips()) {
     if (S.playing) api.play(false).then(r => { if (r && r.ok) { S.playing = r.playing; renderPlayhead(); } });
     S.playing = false; S.dropView = true; updateStage();
   }
@@ -2298,24 +2337,29 @@ $("poolList").addEventListener("dragstart", e => {
 $("poolList").addEventListener("dragend", () => { S.mediaDrag = null; soundEnd(); endDropView(); });
 $("poolList").addEventListener("dblclick", e => {
   const it = e.target.closest(".mitem"); if (!it) return;
-  if ((mediaOf(it.dataset.mid) || {}).kind === "audio") return addSound(it.dataset.mid, S.pos, null);      // 소리는 재생 위치에 얹기
+  if ((mediaOf(it.dataset.mid) || {}).kind === "audio") return addSound([it.dataset.mid], S.pos, null);      // 소리는 재생 위치에 얹기
   api.add_to_timeline([it.dataset.mid], null).then(apply);
 });
 $("poolList").addEventListener("click", e => {
   const x = e.target.closest("[data-del]");
-  if (x) { e.stopPropagation(); removeMedia(x.dataset.del); return; }
+  if (x) { e.stopPropagation(); removeMedia([x.dataset.del]); return; }
   const w = e.target.closest(".warn");
   if (w) { api.relink(w.closest(".mitem").dataset.mid).then(apply); return; }
   const it = e.target.closest(".mitem"); if (!it) return;
-  S.poolSel = S.poolSel === it.dataset.mid ? null : it.dataset.mid;
-  for (const x of $("poolList").querySelectorAll(".mitem")) x.classList.toggle("on", x.dataset.mid === S.poolSel);   // 다시 그리면 두 번 누르기가 끊긴다
-  if (S.poolSel) status((mediaOf(S.poolSel) || {}).kind === "audio" ? "소리가 나길 원하는 무비 위로 끌어다 놓으세요 (N·두 번 누르기: 재생 위치에 얹기)" : "N을 누르면 재생 위치에 갈라 끼웁니다");
+  const id = it.dataset.mid, all = S.v.media.map(m => m.id);
+  if (e.shiftKey && S.poolAt && all.includes(S.poolAt)) {       // 마지막에 누른 것부터 여기까지
+    const [a, b] = [all.indexOf(S.poolAt), all.indexOf(id)].sort((x, y) => x - y);
+    return poolPick([...(e.ctrlKey ? S.poolSel : []), ...all.slice(a, b + 1)]);
+  }
+  S.poolAt = id;
+  if (e.ctrlKey || e.metaKey) { const q = new Set(S.poolSel); q.has(id) ? q.delete(id) : q.add(id); return poolPick(q); }
+  poolPick([id]);
 });
 // ── 소리 쌓기 (중간본 61-1): 놓은 시간 그대로 무비 위에. 들어갈 트랙은 파이썬(ops.sound_spot)이 정하고 놓을 때도 같은 계산을 쓴다
 function soundDropAt(e) {
   const top = document.querySelector("#lanes > .lane"), lane = document.elementsFromPoint(e.clientX, e.clientY).map(x => x.closest && x.closest(".lane")).find(Boolean);
   const at = hasClips() ? snapTo(tAt(e.clientX), snapTargets(new Set()), false) : 0;
-  return { mid: S.mediaDrag, at, tid: lane ? lane.dataset.tid : top && e.clientY < top.getBoundingClientRect().top ? "+" : null };
+  return { mid: S.mediaDrag || [], at, tid: lane ? lane.dataset.tid : top && e.clientY < top.getBoundingClientRect().top ? "+" : null };
 }
 function soundOver(e) {
   const sc = $("scroller"), r = sc.getBoundingClientRect();                  // 층이 많으면 위아래로 넘긴다
@@ -2333,13 +2377,18 @@ function soundOver(e) {
   };
   ask();
 }
-function soundGhost(mid, r) {
+function soundGhost(mids, r) {
   clearDrop();
-  const lane = r.track ? document.querySelector(`.lane[data-tid="${r.track}"]`) : newLane("audio"); if (!lane) return;
-  const el = document.createElement("div"); el.className = "landbox snd"; el.dataset.at = r.at;
-  Object.assign(el.style, { left: t2x(r.at) + "px", width: Math.max(4, t2x(r.dur)) + "px" });
-  el.innerHTML = `<b>${esc((mediaOf(mid) || {}).name || "")}</b>`; lane.appendChild(el);
-  $("status").textContent = `${tc(r.at)}부터 소리가 납니다 · ${r.track ? "이 소리 트랙에" : "새 소리 트랙을 만들어"} 얹기 (Ctrl: 무비를 뒤로 밀고 사이에 끼우기)`;
+  let fresh = null;
+  for (const q of r.rows) {
+    const lane = q.track ? document.querySelector(`.lane[data-tid="${q.track}"]`) : fresh || (fresh = newLane("audio", r.fresh)); if (!lane) continue;
+    if (!q.track && lane.querySelector(".landbox")) continue;      // 새로 생길 층이 여럿이면 하나만 그리고 몇 개인지 적는다
+    const el = document.createElement("div"); el.className = "landbox snd"; el.dataset.at = q.at;
+    Object.assign(el.style, { left: t2x(q.at) + "px", width: Math.max(4, t2x(q.dur)) + "px" });
+    el.innerHTML = `<b>${esc((mediaOf(q.id) || {}).name || "")}</b>`; lane.appendChild(el);
+  }
+  const n = r.rows.length;
+  $("status").textContent = `${tc(r.at)}부터 소리${n > 1 ? ` ${n}개` : ""}가 ${n > 1 ? "함께 " : ""}납니다 · ${r.fresh ? `새 소리 트랙${r.fresh > 1 ? ` ${r.fresh}개` : "을"}${r.fresh > 1 ? "를" : ""} 만들어` : "이 소리 트랙에"} 얹기 (Ctrl: 무비를 뒤로 밀고 사이에 끼우기)`;
 }
 function soundEnd() { if (!S.sndKey) return; S.sndKey = S.sndDrop = S.sndSpot = null; clearDrop(); hideSnap(); }
 function showLane(tid) {                                          // 그 층이 안 보이면 보일 만큼만 넘긴다
@@ -2347,13 +2396,13 @@ function showLane(tid) {                                          // 그 층이 
   const r = el.getBoundingClientRect(), s = sc.getBoundingClientRect(), up = s.top + 32 - r.top, dn = r.bottom - s.top - sc.clientHeight;
   if (up > 0) sc.scrollTop -= up; else if (dn > 0) sc.scrollTop += dn;
 }
-function addSound(mid, at, tid) {
+function addSound(mids, at, tid) {
   const before = clipIds();
-  return api.add_to_timeline([mid], at, tid, false).then(r => {
+  return api.add_to_timeline(mids, at, tid, false).then(r => {
     apply(r); renderStatus(); if (!r.ok) return toast(r.error, { err: true });
-    const nw = allClips().find(([, c]) => !before.has(c.id)); if (!nw) return;
-    S.sel = new Set([nw[1].id]); S.range = null; S.focus = "timeline"; renderTimeline(); renderInspector(); showLane(nw[0].id);
-    status(`${tc(nw[1].start)}에 소리를 얹었습니다. 잡고 끌면 자리를 옮깁니다`);
+    const all = allClips().filter(([, c]) => !before.has(c.id)), nw = all[all.length - 1]; if (!nw) return;
+    S.sel = new Set(all.map(([, c]) => c.id)); S.range = null; S.focus = "timeline"; renderTimeline(); renderInspector(); showLane(nw[0].id);
+    status(`${tc(nw[1].start)}에 소리${all.length > 1 ? ` ${all.length}개` : ""}를 얹었습니다. 잡고 끌면 자리를 옮깁니다`);
   });
 }
 function dropLine(t) {
@@ -2393,15 +2442,16 @@ $("scroller").addEventListener("dragover", e => {
   }
   if (![...e.dataTransfer.types].includes("text/nfc-media")) return;
   e.preventDefault();
-  if ((mediaOf(S.mediaDrag) || {}).kind === "audio" && !(e.ctrlKey && hasClips())) { dropLine(null); return soundOver(e); }
+  const dk = groupKind(S.mediaDrag || []), many = (S.mediaDrag || []).length > 1 ? `${S.mediaDrag.length}개를 ` : "";
+  if (dk === "audio" && !(e.ctrlKey && hasClips())) { dropLine(null); return soundOver(e); }
   soundEnd();
-  if ((mediaOf(S.mediaDrag) || {}).kind === "image" && !e.ctrlKey) {
+  if (dk === "image" && !e.ctrlKey) {
     dropLine(hasClips() ? fsnap(tAt(e.clientX)) : 0);
     $("status").textContent = !hasClips() ? "놓으면 맨 앞에 들어갑니다" : "놓으면 이 시간에 영상 위로 겹쳐 들어갑니다 (Ctrl: 같은 트랙에 갈라 끼우기)";
     return;
   }
   dropLine(e.ctrlKey && hasClips() ? fsnap(tAt(e.clientX)) : edgeNear(tAt(e.clientX)));
-  $("status").textContent = !hasClips() ? "놓으면 맨 앞에 들어갑니다" : e.ctrlKey ? "놓으면 이 자리에서 갈라 끼웁니다" : "놓으면 가까운 클립 경계에 끼웁니다 (Ctrl: 이 자리에서 갈라 끼우기)";
+  $("status").textContent = many && !e.ctrlKey ? `놓으면 ${many}${hasClips() ? "여기부터" : "맨 앞부터"} 차례로 잇습니다 (소리와 이미지는 그 위에 쌓입니다)` : !hasClips() ? "놓으면 맨 앞에 들어갑니다" : e.ctrlKey ? "놓으면 이 자리에서 갈라 끼웁니다" : "놓으면 가까운 클립 경계에 끼웁니다 (Ctrl: 이 자리에서 갈라 끼우기)";
 });
 $("scroller").addEventListener("dragleave", e => { if (!$("scroller").contains(e.relatedTarget)) { dropLine(null); trGhost(null); fadeGhost(null); soundEnd(); } });
 $("scroller").addEventListener("drop", e => {
@@ -2418,13 +2468,13 @@ $("scroller").addEventListener("drop", e => {
     return;
   }
   if (kind) { e.preventDefault(); const tg = trTarget(e.clientX, e.clientY); trGhost(null); S.trDrag = null; dropTransition(kind, tg); return; }
-  const mid = e.dataTransfer.getData("text/nfc-media"); dropLine(null);
-  if (!mid) return;
+  const mids = e.dataTransfer.getData("text/nfc-media").split(",").filter(mediaOf), dk = groupKind(mids); dropLine(null);
+  if (!mids.length) return;
   e.preventDefault();
   const split = e.ctrlKey;
   endDropView();
-  if ((mediaOf(mid) || {}).kind === "audio" && !(split && hasClips())) { const d = soundDropAt(e); soundEnd(); hideSnap(); return addSound(mid, d.at, d.tid); }
-  if ((mediaOf(mid) || {}).kind === "image" && !split) {
+  if (dk === "audio" && !(split && hasClips())) { const d = soundDropAt(e); soundEnd(); hideSnap(); return addSound(mids, d.at, d.tid); }
+  if (dk === "image" && !split) {
     let tid = null;
     for (const el of document.querySelectorAll(".lane")) {
       const r = el.getBoundingClientRect();
@@ -2436,11 +2486,11 @@ $("scroller").addEventListener("drop", e => {
     if (ltr) for (const c of ltr.clips) for (const edge of [c.start, c.start + c.dur])
       if (Math.abs(t2x(edge) - t2x(at)) < 8) at = edge;
     const before = clipIds();
-    return api.add_to_timeline([mid], at, tid, false).then(r => {
+    return api.add_to_timeline(mids, at, tid, false).then(r => {
       apply(r); renderStatus(); selectNewImage(r, before); if (r.ok) { S.focus = "timeline"; status("영상 위에 이미지를 겹쳐 넣었습니다. 막대 끝을 끌어 길이를 바꿉니다"); }
     });
   }
-  api.add_to_timeline([mid], split ? fsnap(tAt(e.clientX)) : edgeNear(tAt(e.clientX)), null, split).then(r => { apply(r); renderStatus(); });
+  api.add_to_timeline(mids, split ? fsnap(tAt(e.clientX)) : edgeNear(tAt(e.clientX)), null, split).then(r => { apply(r); renderStatus(); if (r.ok && mids.length > 1) status(`${mids.length}개를 타임라인에 넣었습니다`); });
 });
 
 // ── 단추들 ───────────────────────────────────────────────
@@ -5070,7 +5120,7 @@ function odStep1(v) {
       ${orig ? `<div class="k en" title="${esc(x.line)}">${esc(x.line || "원래 프롬프트의 본문에서 부르는 레퍼런스")}</div>` : `${own && types(x).length > 1 ? `<div class="odSg ty">${types(x).map(([k, n]) => `<button data-odty="${x.add}:${k}" class="${x.type === k ? "on" : ""}" ${b}>${esc(n)}</button>`).join("")}</div>` : ""}
       ${own ? `<div class="k f"><u>이름</u>${field(x, "who", x.hint)}</div>` : ""}
       <div class="k${own ? " f" : ""}"><u class="y">가져올 것</u>${own ? field(x, "take", x.std[0] || "예: 창밖의 노을빛") : esc(x.take)}</div><div class="k${own ? " f" : ""}"><u>가져오지 않을 것</u>${own ? field(x, "leave", x.std[1] || "예: 사람, 구도") : esc(x.leave)}</div>`}</div></div>`; }).join("");
-  return `<div class="odG"><div><div class="ofh"><b>첨부 목록</b><span>이 순서대로 넣습니다</span></div>
+  return `<div class="odG"><div>${odPart(v)}<div class="ofh"><b>첨부 목록</b><span>이 순서대로 넣습니다</span></div>
       <div class="odM"><b>${esc(v.method)}</b> ${esc(v.method_why)}</div>${it}
       ${v.add_ok ? `<button class="odDz" id="odAdd" ${b}>+ 첨부 추가 <span>또는 파일을 여기로 끌어다 놓기. 칸 위에 놓으면 그 레퍼런스를 바꿉니다</span></button>${S.order.adding ? `<div class="odT">${v.add_types.map(([k, n, t]) => `<button data-odtype="${k}"><b>${esc(n)}</b><span>${esc(t)}</span></button>`).join("")}</div>` : ""}` : ""}
       ${v.notes.map(n => `<div class="note warnNote">${esc(n)}</div>`).join("")}</div>
@@ -5110,7 +5160,7 @@ function odSeek(v) {
 const odAiLabel = v => v.found && v.found.st === "run" ? "원래 프롬프트를 찾는 중…" : (v.text && v.how !== "base" ? "AI로 다시 쓰기" : "AI로 쓰기") + (v.ai.on ? ` (약 ${usd(v.ai.usd)})` : "");
 function odStep2(v) {
   const O = S.order, b = O.busy, ai = v.ai, how = { base: "기본 틀", same: "원래 프롬프트 그대로", hand: "직접 고침", claude: "Claude", openai: "ChatGPT" }[v.how] || "";
-  return `<div class="odG two"><div>${odDenied(v)}${odAsk(v)}${odMend(v)}<div id="odPre">${odPre(v)}</div>${odScan(v)}
+  return `<div class="odG two"><div>${odDenied(v)}${odPart(v)}${odAsk(v)}${odMend(v)}<div id="odPre">${odPre(v)}</div>${odScan(v)}
       <div class="odB"><button class="primary" id="odAi" ${odScanOpen(v) ? "hidden" : ""} ${ai.on && !b && !(v.found && v.found.st === "run") ? "" : "disabled"} title="${esc(ai.on ? "두 컷을 먼저 견주어 문제를 찾고, 프롬프트를 쓴 뒤 다시 읽어 확인합니다. 작은 정지 화면 몇 장과 붙여 넣은 프롬프트를 보냅니다" : ai.why)}">${b === "ai" && !odScanOpen(v) ? `<i class="spin"></i> <span id="odSay">${esc(O.say)}</span>…` : `${odAiLabel(v)}`}</button>
         ${v.kind === "redo" && v.prompt.trim() && v.model !== "kling" ? `<button id="odSame" ${b ? "disabled" : ""} title="글은 바꾸지 않고 첨부 번호만 맞춥니다. AI 비용이 들지 않습니다">원래 프롬프트 그대로</button>` : ""}<button id="odBase" ${b ? "disabled" : ""} title="AI 없이 정해진 틀로 채웁니다">기본 틀로 채우기</button>
         <button id="odAsk" ${b ? "disabled" : ""} title="만들 내용과 규칙을 복사하고 Claude를 엽니다. 폴더의 첨부 파일을 함께 올리시면 됩니다">AI에게 넘기기 · Claude</button><button id="odAskG" ${b ? "disabled" : ""} title="만들 내용과 규칙을 복사하고 ChatGPT를 엽니다">ChatGPT</button></div>
@@ -5199,8 +5249,19 @@ function odWhy(v) {                             // 마음에 안 드는 이유 �
       <button class="primary" id="whFix" ${any && v.ai.on && !b ? "" : "disabled"} title="${esc(v.ai.on ? "영상의 작은 화면 몇 장과 그 영상을 만든 프롬프트를 견주어, 지켜지지 않은 문장만 고칩니다. 영상은 만들지 않습니다" : v.ai.why)}">${b === "mend" ? `<i class="spin"></i> <span id="odSay">${esc(O.say)}</span>…` : f ? "그래도 고쳐 쓰기" : "그 부분만 고쳐 쓰기"}${v.ai.on && b !== "mend" ? ` (약 ${usd(f ? v.ai.fix : v.ai.mend)})` : ""}</button></div></div>`;
 }
 const odMarks = f => { const m = f.marks.filter(x => x.got === "no" || x.got === "part"), n = f.marks.filter(x => x.got === "ok").length; return m.length || n ? `<div class="odMk">${m.map(x => `<div class="${x.got}"><i>${x.got === "no" ? "!" : "?"}</i><span>${esc(x.why)}<em>${esc(x.text)}</em></span></div>`).join("")}${n ? `<div class="ok"><i>✓</i><span>그대로 나온 문장 ${n}개</span></div>` : ""}</div>` : ""; };
+function odPart(v) {                            // 자른 조각: 원본의 어디인지 그림으로 (중간본 61-2)
+  if (!v.cut_of) return ""; const [a, b, of] = v.cut_of, p = x => (100 * x / of).toFixed(2) + "%";
+  return `<div class="odPt" id="odPart"><b>원본 ${of.toFixed(1)}초 중 ${a.toFixed(1)}~${b.toFixed(1)}초를 잘라 쓰는 조각입니다</b><div class="bar"><i style="left:${p(a)};width:${p(b - a)}"></i></div>
+    <span>${v.part ? "원래 프롬프트는 전체 길이의 글입니다. AI로 쓰면 이 구간의 동작만 남기고 시간도 맞춥니다. 레퍼런스는 그대로 씁니다." : "새 영상은 이 조각 자리에만 들어갑니다. 앞뒤 조각은 그대로입니다."}</span></div>`;
+}
+function odWhole(v) {                           // 자른 조각에 전체 길이의 글을 그대로 넣으려 할 때
+  const k = S.order.ask; if (!v.part || (k !== "same" && k !== "base")) return ""; const [a, b, of] = v.part, ai = v.ai;
+  return `<div class="odW" id="odAskBox"><div class="ofh"><b>원래 프롬프트는 ${of.toFixed(1)}초 전체의 글입니다</b><button class="mini" id="odAskNo" aria-label="닫기">✕</button></div>
+    <p class="odP" style="margin:0">이 조각은 그중 ${a.toFixed(1)}~${b.toFixed(1)}초입니다. 그대로 넣으면 ${of.toFixed(1)}초 동안의 동작이 ${v.sec}초에 몰려, 빨라지거나 일부가 빠질 수 있습니다.</p>
+    <div class="odB"><button data-odwhole="${k}">${k === "same" ? "그래도 그대로 넣기" : "그래도 기본 틀로 채우기"}</button><span class="g"></span><button class="primary" id="odPartAi" ${ai.on ? "" : "disabled"} title="${esc(ai.on ? "" : ai.why)}">AI로 이 구간에 맞추기${ai.on ? ` (약 ${usd(ai.usd)})` : ""}</button></div></div>`;
+}
 function odAsk(v) {                             // 무엇을 고칠지 알려 주지 않은 채 AI로 쓰기를 눌렀을 때
-  if (!S.order.ask || !v.idle) return ""; const has = !!v.prompt.trim();
+  if (odWhole(v)) return odWhole(v); if (!S.order.ask || !v.idle) return ""; const has = !!v.prompt.trim();
   return `<div class="odW" id="odAskBox"><div class="ofh"><b>무엇을 고칠지 아직 알려 주지 않으셨습니다</b><button class="mini" id="odAskNo" aria-label="닫기">✕</button></div>
     <p class="odP" style="margin:0">${has ? "이대로 쓰면 원래와 거의 같은 글이 나옵니다. ①에서 아쉬운 점을 고르거나 바꾸고 싶은 내용을 적어 주세요. 글은 그대로 두고 영상만 다시 뽑으실 수도 있습니다." : "원래 프롬프트도 없어서, 지금은 화면만 보고 비슷한 컷을 쓰게 됩니다. ①에서 아쉬운 점을 고르거나 바꾸고 싶은 내용을 적어 주세요."}</p>
     <div class="odB">${has ? '<button data-odsame="1">원래 프롬프트 그대로 다시 뽑기 (AI 비용 없음)</button>' : `<button id="odAskGo">화면만 보고 쓰기 (약 ${usd(v.ai.usd)})</button>`}<span class="g"></span><button class="primary" data-odstep="1">① 고칠 것 적기</button></div></div>`;
@@ -5248,7 +5309,10 @@ $("modal").addEventListener("click", async e => {
   if (d.refoff || d.refon) { O.pics = {}; await odFlush(); return odDo(() => api.order_ref(d.refoff || d.refon, !!d.refon)); }
   if (d.refswap) { await odFlush(); O.pics = {}; return odDo(() => api.order_swap(d.refswap)); }
   if (d.odty) { const [i, k] = d.odty.split(":"); return odSet({ type: [+i, k] }); }
-  if (b.id === "odSame" || b.dataset.odsame) { O.ask = false; O.made = null; await odFlush(); if (await odDo(() => api.order_same())) status("원래 프롬프트를 그대로 넣었습니다. 첨부 번호만 맞췄습니다"); return; }
+  const whole = d.odwhole || (O.v.part ? b.id === "odSame" || d.odsame ? "same" : b.id === "odBase" ? "base" : "" : "");
+  if (whole && !d.odwhole) { O.ask = whole; O.step = 2; odRender(); const el = document.querySelector("#mBody .odScroll"); if (el) el.scrollTop = 0; return; }      // 자른 조각이면 전체 길이의 글임을 먼저 알린다 (중간본 61-2)
+  if (b.id === "odPartAi") { O.ask = false; return odAiWrite(true); }
+  if (b.id === "odSame" || b.dataset.odsame || whole === "same") { O.ask = false; O.made = null; await odFlush(); if (await odDo(() => api.order_same())) status("원래 프롬프트를 그대로 넣었습니다. 첨부 번호만 맞췄습니다"); return; }
   if (b.id === "odAskNo") { O.ask = false; return odRender(); }
   if (b.id === "odAskGo") { O.ask = false; return odAiWrite(true); }
   if (d.odunqa !== undefined) return odSet({ unqa: +d.odunqa });
@@ -5278,7 +5342,7 @@ $("modal").addEventListener("click", async e => {
   if (d.odtype) { O.adding = false; const r = await odDo(() => api.order_attach(d.odtype)); if (r && r.bad && r.bad.length) toast(r.bad.join("\n"), { err: true, long: true }); const t = [...document.querySelectorAll('[data-odadd][data-k="who"]')].pop(); if (t) t.focus({ preventScroll: true }); return; }
   if (b.id === "odBack") { O.made = null; return odDo(() => api.order_back()); }
   if (b.id === "odAns") { O.made = null; const r = await odDo(() => api.order_answer(), "answer"); if (r) toast(`답을 넣어 ${r.lines}줄을 고쳤습니다 (약 ${usd(r.usd)}). 나머지 글은 그대로입니다`); return; }
-  if (b.id === "odBase") { O.made = null; return odDo(() => api.order_base()); }
+  if (b.id === "odBase" || whole === "base") { O.ask = false; O.made = null; return odDo(() => api.order_base()); }
   if (b.id === "odRefit") return odDo(() => api.order_refit());
   if (b.id === "odAi" || b.id === "odWrite" || d.odagain) return odAiWrite();
   if (d.odfar) { O.reopenScan = true; return odSet({ apart: d.odfar }); }

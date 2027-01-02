@@ -21,6 +21,7 @@ from nfcore.editor import Editor
 from nfcore.model import Fx, new_project, to_dict
 from nfcore.time import TPS, parse_tc
 
+from . import BUILD
 from . import log as logmod
 from . import media as mediamod
 from . import prep
@@ -539,7 +540,7 @@ class Api:
                 c["name"] = (c["data"] or {}).get("text") or names.get(c["media"], "")
             tracks.append(d)
         return {
-            "seq": seq, "rev": ed.history.rev, "dirty": ed.history.dirty, "undo": ed.history.undo_label,
+            "seq": seq, "build": BUILD, "rev": ed.history.rev, "dirty": ed.history.dirty, "undo": ed.history.undo_label,
             "redo": ed.history.redo_label, "name": p.name, "path": ed.path or "",
             "fps": list(tl.fps), "frame": tl.frame, "tps": TPS, "size": list(tl.size), "end": tl.end,
             "tracks": tracks, "seams": [to_dict(s) for s in tl.seams], "markers": list(tl.markers),
@@ -889,8 +890,20 @@ class Api:
             old = {c.id for _, c in tl.clips()}
             if at is not None and not old:
                 at = 0                                  # 맨 처음 넣는 것은 어디에 놓아도 맨 앞에 (중간본 61)
+            kinds = {by[i].kind for i in media_ids}
+            if "video" in kinds and len(kinds) > 1:     # 섞어 고른 것: 무비를 차례로 이어 놓은 뒤, 이미지와 소리는 그 시작 자리에 위로 쌓는다 (중간본 61-2)
+                media_ids = sorted(media_ids, key=lambda i: ("video", "image", "audio").index(by[i].kind))
+                if at is not None:
+                    at = (at + tl.frame // 2) // tl.frame * tl.frame if split else self._edge_near(tl, at)
+            t0, im = at, at
             for mid in media_ids:
                 m = by[mid]
+                if m.kind == "audio" and "video" in kinds and at is not None:
+                    tl = ops.place_sound(tl, m, t0, None if track == "+" else track)
+                    continue
+                if m.kind == "image" and "video" in kinds and at is not None:
+                    tl, im = ops.place_image(tl, m, im), im + ops.IMAGE_LEN
+                    continue
                 if m.kind == "audio" and not (split and old):
                     tl = ops.place_sound(tl, m, at, track)      # 소리 파일은 놓은 시간 그대로 무비 위에 쌓는다 (중간본 61-1)
                 elif at is None:
@@ -912,8 +925,9 @@ class Api:
                     tl = (ops.insert_movie if m.kind == "video" else ops.insert)(tl, at, items)
                     at += dur
             ops.check(tl, self._ed.media_dur())
+            n = f" {len(media_ids)}개" if len(media_ids) > 1 else ""
             label = "소리 넣기" if not split and all(by[i].kind == "audio" for i in media_ids) else "갈라 끼워 넣기" if split else "이미지 넣기" if all(by[i].kind == "image" for i in media_ids) else "타임라인에 넣기"
-            self._ed.history.commit(replace(self._ed.project, timeline=ops.pack(tl)), label)
+            self._ed.history.commit(replace(self._ed.project, timeline=ops.pack(tl)), label + n)
             if at is None:
                 made = [c.id for _, c in tl.clips() if c.id not in old]
             self._seams.watch_import(self._ed.project, None, set(made))      # 목록에서 넣은 컷의 이음새도 컷 체크리스트에 (중간본 58-1)
@@ -922,10 +936,15 @@ class Api:
     @safe
     def sound_spot(self, media_id, at, track=None):
         """끄는 동안: 이 소리를 놓으면 들어갈 자리 {track(""이면 새 트랙), at, dur}. 아무것도 바꾸지 않는다."""
-        tl, m = self._ed.timeline, self._ed.project.media_by_id()[media_id]
-        f, dur = tl.frame, ops.media_span(m)[1]
+        tl, by, rows = self._ed.timeline, self._ed.project.media_by_id(), []
+        f = tl.frame
         at = 0 if tl.end == 0 else max(0, (int(at) + f // 2) // f * f)
-        return {"track": ops.sound_spot(tl, dur, at, track), "at": at, "dur": dur}
+        was = {t.id for t in tl.tracks}
+        for n, i in enumerate(media_id if isinstance(media_id, list) else [media_id]):      # 여러 개면 차례로 놓아 본다 (중간본 61-2)
+            tl = ops.place_sound(tl, by[i], at, track, clip_id=f"spot{n}")
+            t, c = tl.find(f"spot{n}")
+            rows.append({"id": i, "track": t.id if t.id in was else "", "on": t.id, "at": at, "dur": c.dur})
+        return {**rows[0], "rows": rows, "fresh": len({t.id for t in tl.tracks} - was)}
 
     @safe
     def remove_media(self, media_ids):

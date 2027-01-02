@@ -9,7 +9,7 @@ from __future__ import annotations
 import difflib
 import re
 
-from .regen import _DROP, _HEAD, _KO, OLD, TOKEN, head, items, web
+from .regen import _DROP, _HEAD, _KO, OLD, TOKEN, head, items, part, web
 
 GONE = "[뺀 레퍼런스: {}]"
 GONE_RE = re.compile(r"\[뺀 레퍼런스: ([^\]\n]+)\]")
@@ -176,5 +176,7 @@ def changes(o):
 def ask(o, base, hint=""):
     """고쳐 쓰는 AI에게 줄 글들."""
     act = (o.get("action") or "").strip()
-    say = ([f"- 사용자가 바꾸고 싶은 내용: {act}"] if act else []) + changes(o)
+    p = part(o)
+    cut = [f"- 자른 조각에 맞추기: 글을 원본의 {p[0]:.1f}~{p[1]:.1f}초 구간만 말하게 줄인다. 구간 밖의 동작을 말하는 문장은 지우고, 시간은 {p[0]:.1f}초를 빼서 옮긴다. 이 일에 걸리는 문장은 '그대로 둔다'에서 뺀다"] if p else []
+    say = cut + ([f"- 사용자가 바꾸고 싶은 내용: {act}"] if act else []) + changes(o)
     return [EDIT, "바꿀 것\n" + ("\n".join(say) or "- (아래의 견준 결과만)") + (f"\n\n{hint}" if hint else ""), "원래 프롬프트 (번호는 이번 첨부 번호로 바꿔 두었음)\n" + base]

@@ -768,6 +768,12 @@ body.mode-sound .lane[data-kind="audio"] { background: rgba(93,202,165,.04); }
 .xrow.dcol { grid-template-columns: 1fr; gap: 2px; }
 #diagPane[hidden] { display: none; }
 #poolList[hidden] { display: none; }
+#poolList { position: relative; }
+#poolBox { position: absolute; z-index: 5; pointer-events: none; border: 1px solid #ffd666; background: rgba(255,214,102,.16); }
+#dragPile { position: fixed; left: -400px; top: 0; width: 132px; height: 84px; } #dragPile > * { position: absolute; width: 112px; height: 63px; border-radius: 5px; }
+#dragPile > i { background: #3a3e46; border: 1px solid #6b717c; box-sizing: border-box; } #dragPile > i:nth-child(1) { left: 14px; top: 14px; } #dragPile > i:nth-child(2) { left: 7px; top: 7px; }
+#dragPile > u { left: 0; top: 0; background: #16301f center/cover no-repeat; border: 2px solid #ffd666; box-sizing: border-box; }
+#dragPile > b { left: auto; right: 4px; top: 0; width: auto; height: 22px; padding: 0 9px; line-height: 22px; border-radius: 11px; background: #ee2737; color: #fff; font-size: 13px; }
 .dfoot { padding: 10px 6px 4px; border-top: 1px solid var(--line); margin-top: 6px; }
 
 /* ── 비교 화면 보기 (중간본 28) ── */
@@ -1134,6 +1140,8 @@ h4.aiH { font-size: 16px; font-weight: 800; letter-spacing: .01em; color: #fff; 
 .odI .k.en { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--text2); font-size: 12px; line-height: 1.5; margin-top: 4px; } .odI .odSg.ty { flex-wrap: wrap; margin: 6px 0 2px; } .odI .odSg.ty button { height: 26px; padding: 0 9px; font-size: 12px; }
 .odI.gone { grid-template-columns: 64px 1fr; align-items: center; background: transparent; border: 1px dashed var(--line2); padding-top: 7px; padding-bottom: 7px; } .odI.gone .ofi { width: 64px; height: 36px; opacity: .35; } .odI.gone s { color: var(--text2); } .odI.gone .t button { margin-left: auto; } .odI.void .ofi { border: 1px dashed #ffd666; color: #ffd666; }
 .odI.over, .odDz.over { outline: 2px solid #3fb8a8; outline-offset: 2px; } .odDz { width: 100%; height: auto; min-height: 46px; padding: 10px 12px; border: 1px dashed var(--line2); background: transparent; border-radius: 9px; font-size: 13px; text-align: center; } .odDz span { color: var(--text2); font-size: 12px; }
+.odPt { margin-bottom: 14px; padding: 10px 12px; border-radius: 6px; background: var(--field); font-size: 12.5px; } .odPt > b { color: #ffd666; } .odPt > span { display: block; color: var(--text2); line-height: 1.5; }
+.odPt .bar { position: relative; height: 10px; margin: 8px 0; border-radius: 5px; background: #4a4f58; } .odPt .bar i { position: absolute; top: 0; bottom: 0; border-radius: 5px; background: #ffd666; }
 .odTip { margin: 16px 0 -4px; padding: 9px 12px; border-left: 3px solid #ffd666; background: var(--field); font-size: 12.5px; color: #ffe9ae; }
 .odI .odD { min-width: 0; }
 /* ── 중간본 60-3: 창이 열려 있을 때의 알림 · 생성을 막은 까닭 ── */

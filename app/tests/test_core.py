@@ -4385,6 +4385,32 @@ class SeamShotTest(unittest.TestCase):
         self.assertTrue(d.announce and d._table_told is None)
 
 
+class PieceTest(unittest.TestCase):
+    """자른 조각 다시 만들기: 원래 프롬프트에서 그 구간만 (중간본 61-2)."""
+    O = {"kind": "redo", "sec": 4, "prompt": "SHOT", "part": {"a": 3.5, "b": 7.0, "of": 10.0}}
+
+    def test_say(self):
+        from nfcedit import regen
+        say = lambda **k: regen.part_say({**self.O, **k})
+        self.assertEqual((say(prompt=" "), say(part=None), say(kind="link")), ("", "", ""))
+        t = say()
+        for x in ("3.5~7.0초만", "3.5초를 뺀 값", "이미 그렇게 되어 있는", "일은 지운다", "0.5초 길다", "첨부를 말하는 문장은 그대로"):
+            self.assertIn(x, t)
+        self.assertGreater(len(t.splitlines()), 5)
+        first, last = say(part={"a": 0, "b": 3.5, "of": 10.0}), say(part={"a": 7.0, "b": 10.0, "of": 10.0})
+        self.assertTrue("원본의 맨 앞이다" in first and "일은 지운다" in first and "이미 그렇게" not in first)
+        self.assertTrue("원본의 맨 끝이다" in last and "일은 지운다" not in last)
+
+    def test_inherit(self):
+        from nfcedit import regendesk
+        from types import SimpleNamespace as N
+        d = object.__new__(regendesk.OrderDesk)
+        m = N(dur=int(10 * TPS))
+        self.assertIsNone(d._part({"a": .2, "b": 10.0}, m, {}))                       # 이음새가 몇 장 덜어 낸 것은 조각이 아니다
+        q = d._part({"a": 3.5, "b": 7.0}, m, {})
+        self.assertEqual((round(q["a"], 2), round(q["b"], 2), round(q["of"], 2)), (3.5, 7.0, 10.0))
+
+
 class RecordsTest(unittest.TestCase):
     """기록 관리 (중간본 58): 이음새마다 하나로 모으기 · 끄기 · 지우기 · 이름 없는 숫자만 꺼내기 · 프롬프트 되돌리기."""
 

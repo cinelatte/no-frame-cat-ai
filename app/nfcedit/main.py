@@ -11,6 +11,8 @@ import sys
 import threading
 from pathlib import Path
 
+from . import BUILD
+
 APP = Path(__file__).resolve().parent.parent
 UI = APP / "ui2" / "index.html"
 UI_CL = APP / "ui2" / "checklist.html"     # 컷 체크리스트 창
@@ -212,7 +214,7 @@ def main():
     api = Api(data, notify=push, dialogs=Dialogs())
     import inspect
     extra = {"maximized": True} if "maximized" in inspect.signature(webview.create_window).parameters else {}
-    window = webview.create_window("NO FRAME CAT", url=str(UI), js_api=api, width=1440, height=900,
+    window = webview.create_window(f"NO FRAME CAT 중간본 {BUILD}", url=str(UI), js_api=api, width=1440, height=900,
                                    min_size=(1100, 700), background_color="#141518", text_select=False, zoomable=False,
                                    **extra)
     holder["w"] = window
