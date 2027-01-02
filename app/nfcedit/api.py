@@ -15,16 +15,16 @@ import threading
 import time
 from dataclasses import replace
 
-from nfcore import duck, keymap, ops, project as projfile, punch, resolve
+from nfcore import duck, gfx, keymap, ops, project as projfile, punch, resolve
 from nfcore.jobs import Queue
 from nfcore.editor import Editor
-from nfcore.model import Fx, new_project, to_dict
+from nfcore.model import Fx, new_id, new_project, to_dict
 from nfcore.time import TPS, parse_tc
 
 from . import BUILD
 from . import log as logmod
 from . import media as mediamod
-from . import prep
+from . import gfxdesk, prep
 from .player import NullViewer
 from .outfitdesk import OutfitDesk
 from .gendesk import GenDesk
@@ -111,6 +111,8 @@ class Api:
         self._seams = SeamDesk(self)
         self._outfit = OutfitDesk(self)
         self._trim = TrimDesk(self)
+        self._gfx = gfxdesk.GfxDesk(self)
+        self._comp_want = {True: set(), False: set()}
         self._levels = LevelDesk(self)
         self._punch = PunchDesk(self)
         self._gen = GenDesk(self)
@@ -537,7 +539,8 @@ class Api:
         for t in tl.tracks:
             d = to_dict(t)
             for c in d["clips"]:
-                c["name"] = (c["data"] or {}).get("text") or names.get(c["media"], "")
+                g = (c["data"] or {}).get("gfx")
+                c["name"] = gfx.title(g) if g else (c["data"] or {}).get("text") or names.get(c["media"], "")
             tracks.append(d)
         return {
             "seq": seq, "build": BUILD, "rev": ed.history.rev, "dirty": ed.history.dirty, "undo": ed.history.undo_label,
@@ -550,7 +553,7 @@ class Api:
                        "audio": m.audio, "missing": not os.path.exists(m.path), "draft": m.path in drafts,
                        "conform": mediamod.conform_text(m.conform) if m.kind == "video" else "",
                        "conform_short": mediamod.conform_text(m.conform, short=True) if m.kind == "video" else ""}
-                      for m in p.media],
+                      for m in p.media if not m.origin.get("gfx")],
             "pos": self.pos, "playing": self.playing, "duck": duck.plan(tl)[1],
             "seam_badges": self._seams.badges(tl, p.media_by_id()), "bypass": self._bypass,
             "sound": self._sound.view(tl, p.media_by_id()), "parts": self._sound.parts_view(),
@@ -912,7 +915,7 @@ class Api:
                     tl = ops.place_image(tl, m, at, track_id=track, xf=xf)
                     at += ops.IMAGE_LEN
                 else:
-                    from nfcore.model import Clip, new_id
+                    from nfcore.model import Clip
                     link = new_id("l") if m.kind == "video" and m.audio else None
                     src, dur = ops.media_span(m)
                     items = []
@@ -932,6 +935,44 @@ class Api:
                 made = [c.id for _, c in tl.clips() if c.id not in old]
             self._seams.watch_import(self._ed.project, None, set(made))      # 목록에서 넣은 컷의 이음새도 컷 체크리스트에 (중간본 58-1)
         return self._changed()
+
+    # ── 그래픽 (중간본 62) ─────────────────────────────────
+    @safe
+    def add_gfx(self, g, at, track=None, xf=None, dur=None):
+        """글자·말풍선·화살표·도형·이동 경로를 영상 위에 얹는다. 이미지와 같은 자리에 쌓인다. 다른 클립은 움직이지 않는다."""
+        gfx.clean(g)
+        cid = new_id("c")
+        with self._lock:
+            p = self._ed.project
+            tl = ops.place_image(p.timeline, gfx.GFX, at, track_id=track, xf=xf, clip_id=cid, data={"gfx": g}, name="그래픽",
+                                 dur=max(1, int(dur or ops.IMAGE_LEN) // p.timeline.frame) * p.timeline.frame)
+            tl = ops.pack(tl)
+            media = p.media if any(m.id == gfx.ID for m in p.media) else p.media + (gfx.GFX,)
+            ops.check(tl, {m.id: m.dur for m in media})
+            self._ed.history.commit(replace(p, media=media, timeline=tl), gfx.TYPES[g["type"]] + " 넣기")
+        return self._changed({"made": cid})
+
+    @safe
+    def gfx_jobs(self):
+        return {"jobs": self._gfx.jobs()}
+
+    @safe
+    def gfx_put(self, key, frames, order=None, box=None, error=None):
+        return self._gfx.put(key, frames, order, box, error)
+
+    @safe
+    def fonts(self):
+        return {"fonts": self._gfx.fonts()}
+
+    @safe
+    def gfx_presets(self, items=None):
+        """'내 모양': 꾸민 그래픽을 이 컴퓨터에 남겨 다른 프로젝트에서도 쓴다."""
+        if items is not None:
+            if not isinstance(items, list) or len(items) > 60:
+                raise ValueError("내 모양은 60개까지 남길 수 있습니다")
+            self._settings["gfx_presets"] = [{"id": str(x["id"])[:40], "name": str(x.get("name", ""))[:40], "g": gfx.clean(x["g"])} for x in items]
+            self._save_settings()
+        return {"items": self._settings.get("gfx_presets") or []}
 
     @safe
     def sound_spot(self, media_id, at, track=None):
@@ -1250,13 +1291,15 @@ class Api:
     def _comp_pieces(self, segs, tl, by, sigs, overlay=True):
         """이미지가 겹친 조각 → 만들어 둔 합성 화면. 아직이면 밑 영상(없으면 검은 화면)으로 틀고 뒤에서 만든다."""
         if not any(g.kind == "comp" for g in segs):
+            self._comp_drop(overlay, set())
             if overlay:
                 self._set_live([], tl)
+                self._gfx.ask({})
             return segs
         root = self._cache
         by_clip = {c.id: c for _, c in tl.clips()}
         ramps = resolve.image_ramps(tl, frozenset(m.id for m in by.values() if m.kind == "image"))
-        out, todo, live = [], [], []
+        out, todo, live, draw = [], [], [], {}
 
         def under(g, wait=""):                       # 이미지를 뺀 밑 영상
             if g.under:
@@ -1266,29 +1309,43 @@ class Api:
             if g.kind != "comp":
                 out.append(g)
                 continue
-            if any(by_clip[c].media not in by or not os.path.exists(by[by_clip[c].media].path) for c in g.over):
+            if any(by_clip[c].media not in by or not (gfx.of(by_clip[c]) or os.path.exists(by[by_clip[c].media].path)) for c in g.over):
                 out.append(under(g))
                 continue
+            lack = dict(s for s in (gfxdesk.spec_of(by_clip[c], tl.size, tl.fps) for c in g.over if gfx.of(by_clip[c])) if not self._gfx.box(s[0]))
             fxf, fxk = (prep.render_path(root, g.under[0]), None) if g.under else self._fx_file(g.clip, tl, sigs) if g.clip else (None, None)
             k = prep.comp_key(g, by_clip, by, sigs, tl.size, tl.fps, ramps, base_sig=fxk)
             if os.path.exists(prep.render_path(root, k)):
                 out.append(resolve.Seg(g.start, g.dur, "cache", k, 0, g.clip))
                 continue
             out.append(under(g, k))
+            draw.update(lack)
             imgs = [{"path": by[by_clip[c].media].path, **prep.image_xf(by_clip[c], by[by_clip[c].media], tl.size)}
-                    for c in g.over]
+                    for c in g.over if not gfx.of(by_clip[c])]
             if live and live[-1][1] == g.start and live[-1][2] == imgs:
                 live[-1] = (live[-1][0], g.end, imgs)
             else:
                 live.append((g.start, g.end, imgs))
+            if lack:                                     # 글자·경로의 그림이 오면(gfxdesk.put) 다시 여기로 온다
+                continue
             todo.append((abs(g.start - self.pos), k, prep.comp_spec(g, by_clip, by, tl.size, tl.fps, ramps,
-                                                                    base_path=fxf)))
+                                                                    base_path=fxf, desk=self._gfx)))
         if overlay:
             self._set_live(live, tl)
+            self._gfx.ask(draw)
+        self._comp_drop(overlay, {k for _, k, _ in todo})
         for i, (_, k, spec) in enumerate(sorted(todo, key=lambda x: x[0])):
             self._q.add("comp", lambda ctx, k=k, spec=spec: prep.render_comp(root, k, spec, ctx), lane="light",
                         prio=8 if i < 2 else 6, key=k, label="이미지 겹치기")
         return out
+
+    def _comp_drop(self, main, keys):
+        """고치기 전 모습의 합성은 그만둔다 (글자나 경로를 여러 번 고치면 옛 모습이 줄줄이 쌓인다 — 중간본 62)."""
+        self._comp_want[bool(main)] = keys
+        live = self._comp_want[True] | self._comp_want[False]
+        for j in self._q.pending():
+            if j.kind == "comp" and j.key not in live:
+                self._q.cancel(job_id=j.id)
 
     # ── 비교 화면 (진단 제안 하나만 적용한 모습) ──────────────
     def _cmp_target(self):

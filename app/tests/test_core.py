@@ -4411,6 +4411,54 @@ class PieceTest(unittest.TestCase):
         self.assertEqual((round(q["a"], 2), round(q["b"], 2), round(q["of"], 2)), (3.5, 7.0, 10.0))
 
 
+class GfxTest(unittest.TestCase):
+    """그래픽 클립: 글자·도형·이동 경로 (중간본 62)."""
+
+    def base(self):
+        from nfcore import gfx
+        from nfcore.model import new_timeline
+        v = Media("v", "v.mp4", dur=int(10 * TPS), audio=True)
+        tl = ops.append_media(ops.append_media(new_timeline(), v), v)
+        g = {"type": "route", "pts": [{"x": 0, "y": 0}, {"x": 300, "y": 0, "stop": 1}, {"x": 400, "y": 0}, {"x": 400, "y": 300, "stop": 1}], "fx": {"in": {"k": "fade", "d": .3}, "out": {"k": "fade", "d": .5}}}
+        return gfx, v, ops.place_image(tl, gfx.GFX, 2 * TPS, clip_id="g", data={"gfx": g}, dur=12 * TPS, name="그래픽"), g
+
+    def test_place_split(self):
+        gfx, v, tl, g = self.base()
+        tr, c = tl.find("g")
+        self.assertEqual((tr.name, tr.kind, c.start, c.dur), ("그래픽 1", "video", 2 * TPS, 12 * TPS))
+        t = gfx.times(g, c.src_in, c.dur)
+        self.assertEqual(len(t), 3)
+        self.assertAlmostEqual(t[1] / t[2], 300 / 700, 6)                                   # 정하지 않은 도착지는 거리만큼 (같은 빠르기)
+        self.assertLess(t[2], 12 * TPS - TPS // 2)                                          # 사라지기 전에 다 닿는다
+        two = [c for _, c in ops.split(tl, 6 * TPS, clip_ids=["g"]).clips() if gfx.of(c)]
+        a, b = two
+        self.assertEqual(("out" in a.data["gfx"]["fx"], "in" in b.data["gfx"]["fx"], "in" in a.data["gfx"]["fx"]), (False, False, True))
+        for x, off in ((a, 0), (b, 4 * TPS)):                                               # 나눈 뒤에도 같은 시간에 닿는다
+            for p, q in zip(gfx.times(x.data["gfx"], x.src_in, x.dur), t):
+                self.assertAlmostEqual(p + off, q, delta=2)
+        self.assertEqual(g["pts"][1].get("at"), None)                                       # 원래 것은 그대로
+
+    def test_movie_goes_under(self):
+        gfx, v, tl, _ = self.base()
+        from nfcore.model import Clip
+        tl2 = ops.insert_movie(tl, 10 * TPS, [(tl.first("video").id, Clip("n", 0, 3 * TPS, media="v"))])
+        self.assertEqual([(c.id, c.start, c.dur) for _, c in tl2.clips() if gfx.of(c)], [("g", 2 * TPS, 12 * TPS)])
+
+    def test_set_and_save(self):
+        from nfcore import project as pf
+        from dataclasses import replace as rep
+        gfx, v, tl, g = self.base()
+        t2 = ops.set_gfx(tl, "g", {"type": "text", "text": " 서울  1968\n겨울 "}, {"x": 1.4, "y": 2, "w": 30, "h": 9})
+        c = t2.find("g")[1]
+        self.assertEqual((gfx.title(gfx.of(c)), c.data["xf"]["x"]), ("서울 1968 겨울", 1))
+        for bad in ({"type": "x"}, {"type": "arrow", "pts": [{"x": 1, "y": 1}]}, {"type": "text", "text": "가" * 30000}):
+            self.assertRaises(ops.EditError, ops.set_gfx, tl, "g", bad)
+        p = rep(new_project(), media=(v, gfx.GFX), timeline=t2)
+        q = pf.loads(pf.dumps(p, base="/tmp"))
+        self.assertEqual(q.timeline, t2)
+        self.assertEqual([m.id for m in pf.missing_media(q)], ["v"])                        # 그래픽은 '파일 없음'이 아니다
+
+
 class RecordsTest(unittest.TestCase):
     """기록 관리 (중간본 58): 이음새마다 하나로 모으기 · 끄기 · 지우기 · 이름 없는 숫자만 꺼내기 · 프롬프트 되돌리기."""
 

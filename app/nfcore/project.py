@@ -90,4 +90,4 @@ def autosaves(folder, project_id=None):
 
 def missing_media(project: Project):
     """파일을 찾을 수 없는 소재들 (다시 연결이 필요한 것)."""
-    return [m for m in project.media if not os.path.exists(m.path)]
+    return [m for m in project.media if not m.origin.get("gfx") and not os.path.exists(m.path)]

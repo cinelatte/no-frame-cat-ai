@@ -37,12 +37,14 @@
       <div class="phead">
         <button class="ptab on" data-ptab="media" data-icon="media">미디어 <span id="poolCount" class="mute">0</span></button>
         <button class="ptab" data-ptab="tr" data-icon="trans">전환</button>
+        <button class="ptab" data-ptab="gfx" data-icon="gfx">그래픽</button>
         <button class="ptab" data-ptab="diag" data-icon="check">진단 <span id="diagCount" class="dcount" hidden>0</span></button>
         <button id="bImport" class="icon flat" data-icon="plus" title="영상·소리·이미지 불러오기 (Ctrl+I)"></button></div>
       <div id="poolList"></div>
       <div id="poolEmpty" class="poolEmpty"><div><div class="emptyIc" data-icon="media"></div>미디어 목록이 비어 있습니다.<br>불러온 영상·소리·이미지가 여기에 나옵니다.
         <button class="emptyBtn">영상 불러오기</button></div></div>
       <div id="diagPane" hidden><div id="diagList"></div></div>
+      <div id="gfxPane" hidden><div id="gfxList"></div></div>
       <div id="trPane" hidden>
         <div id="trList"></div>
         <p class="trHint"><b>영상</b> 두 클립 사이에 끌어다 놓으면 전환이 들어갑니다. 클립 맨 앞·맨 뒤에 놓으면 화면이 서서히 나타나고 사라집니다.<br><b>소리</b> 페이드는 소리 클립 아무 데나 놓고, 노란 점을 좌우로 끌어 길이를 정합니다.<br>
@@ -145,6 +147,8 @@
 <div id="modal" hidden><div class="card"><div id="mBody"></div><div id="mBtns"></div></div></div>
 <script src="icons.js"></script>
 <script src="nocat-icon.js"></script>
+<script src="gfx.js"></script>
+<script src="gfxui.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

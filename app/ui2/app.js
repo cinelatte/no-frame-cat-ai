@@ -44,7 +44,9 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;",
 
 function allClips() { const out = []; for (const tr of S.v.tracks) for (const c of tr.clips) out.push([tr, c]); return out; }
 function findClip(id) { for (const tr of S.v.tracks) for (const c of tr.clips) if (c.id === id) return [tr, c]; return [null, null]; }
-function mediaOf(id) { return S.v.media.find(m => m.id === id); }
+const GFX_MEDIA = { id: "gfx", kind: "image", name: "그래픽", size: null, dur: 4 * 3600 * 705600000 };      // 글자·도형·이동 경로가 함께 쓰는 파일 없는 소재 (중간본 62)
+let GX = null;                                          // 그래픽 화면 (gfxui.js). 이 파일 끝에서 만든다
+function mediaOf(id) { return id === "gfx" ? GFX_MEDIA : S.v.media.find(m => m.id === id); }
 function partners(ids) {
   const links = new Set(); const out = new Set(ids);
   for (const [, c] of allClips()) if (ids.has(c.id) && c.link) links.add(c.link);
@@ -542,6 +544,7 @@ function setPtab(k) {
   $("poolList").hidden = k !== "media";
   $("poolEmpty").hidden = k !== "media" || S.v.media.length > 0;
   $("trPane").hidden = k !== "tr";
+  $("gfxPane").hidden = k !== "gfx"; if (k === "gfx") GX.renderPane();
   $("diagPane").hidden = k !== "diag";
   if (k === "diag") loadDiag(); else if (S.diagSel) { S.diagSel = null; renderInspector(); }
 }
@@ -654,6 +657,7 @@ function presetXf(c, mode) {
   return { x: Math.round((W - w) / 2), y: Math.round((H - h) / 2), w, h };
 }
 function imageMenu(c, x, y) {
+  if (GX.isG(c)) return GX.menu(c, x, y);
   showMenu(x, y, [
     ["원본 크기", () => doOp("set_xform", { clip_ids: [c.id], xf: presetXf(c, "orig") })],
     ["화면에 맞추기 (전체가 보이게)", () => doOp("set_xform", { clip_ids: [c.id], xf: presetXf(c, "fit") })],
@@ -759,12 +763,14 @@ function loadImg(mid) {
 }
 function renderStageNow() {
   if (!S.stage) return;
+  if (GX.editing()) return GX.paint();                    // 화면에서 글을 고치는 중: 입력 칸을 남겨 두고 그림만 다시
   const g = viewGeom(), st = $("stage");
   const cv = `left:${g.left}px;top:${g.top}px;width:${g.W * g.k}px;height:${g.H * g.k}px`;
-  let selRect = null;
+  let selRect = null, gx = null;
   const imgs = visibleImages(S.stage.t).map(c => {
     const f = S.drag && S.drag.type === "xf" && S.drag.cid === c.id ? S.drag.xf : xfOf(c);
     const sel = c.id === S.stage.clip;
+    if (GX.isG(c)) { if (sel) gx = c; return GX.stageHtml(c, g.k, sel); }
     if (sel) selRect = { c, x: f.x * g.k, y: f.y * g.k, w: f.w * g.k, h: f.h * g.k };
     return `<div class="simg${sel ? " sel" : ""}" data-cid="${c.id}" style="left:${f.x * g.k}px;top:${f.y * g.k}px;width:${f.w * g.k}px;height:${f.h * g.k}px;${sel ? "" : `opacity:${c.alpha}`}">
       ${loadImg(c.media) ? `<img src="${S.imgs[c.media]}" draggable="false">` : ""}</div>`;
@@ -779,13 +785,17 @@ function renderStageNow() {
     hds = Object.entries(pts).map(([k, [x, y]]) =>
       `<i class="hd ${k}" data-c="${k}" data-cid="${selRect.c.id}" style="left:${cl(x, lo.x, hi.x) - 6}px;top:${cl(y, lo.y, hi.y) - 6}px"></i>`).join("");
   }
+  if (gx) hds = GX.handles(gx, g);
   st.scrollTop = 0; st.scrollLeft = 0;          // 큰 이미지 때문에 화면이 밀려 있지 않게
   st.innerHTML = `<div class="canvas" style="${cv}">${S.stageFrame ? `<img class="base" src="${S.stageFrame}" draggable="false">` : ""}${imgs}${hds}</div>
-    ${S.stage.clip ? '<div class="stageNote">이미지를 끌어 옮기고, 모서리 흰 네모를 끌어 크기를 바꿉니다 (Shift: 비율 무시) · 재생하면 돌아갑니다</div>'
+    ${gx ? `<div class="stageNote">${GX.gOf(gx).type === "route" ? "점을 끌어 옮기기 · 선을 누르면 꺾는 점 더하기 · ＋를 누르면 다음 도착지 · 점에서 오른쪽 단추: 이름과 종류" : GX.gOf(gx).type === "arrow" ? "끝점을 끌어 가리킬 곳 정하기 · 가운데 점을 끌면 굽은 화살표" : "두 번 누르면 글 고치기 · 끌어서 옮기기 · 모서리로 크기 바꾸기"} · 재생하면 돌아갑니다</div>`
+      : S.stage.clip ? '<div class="stageNote">이미지를 끌어 옮기고, 모서리 흰 네모를 끌어 크기를 바꿉니다 (Shift: 비율 무시) · 재생하면 돌아갑니다</div>'
       : S.dropView ? '<div class="stageNote">여기에 놓으면 재생 위치에서 영상 위에 겹쳐 들어갑니다</div>'
-      : '<div class="stageNote">이미지를 누르면 골라서 옮기거나 크기를 바꿀 수 있습니다</div>'}`;
+      : '<div class="stageNote">이미지나 글자를 누르면 골라서 옮기거나 크기를 바꿀 수 있습니다</div>'}`;
+  GX.paint();
 }
 $("stage").addEventListener("pointerdown", e => {
+  if (GX.down(e)) return;
   const el = e.target.closest(".simg, .hd");
   if (!el) {                                     // 빈 곳: 고른 이미지 풀기
     if (S.stage && S.stage.clip && e.button === 0) { S.sel.clear(); renderTimeline(); renderInspector(); }
@@ -802,6 +812,7 @@ $("stage").addEventListener("pointerdown", e => {
   $("stage").setPointerCapture(e.pointerId);
 });
 $("stage").addEventListener("pointermove", e => {
+  if (GX.move(e)) return;
   const d = S.drag; if (!d || d.type !== "xf") return;
   const k = viewGeom().k, dx = (e.clientX - d.x0) / k, dy = (e.clientY - d.y0) / k, s0 = d.start;
   if (Math.abs(e.clientX - d.x0) + Math.abs(e.clientY - d.y0) > 2) d.moved = true;
@@ -817,6 +828,7 @@ $("stage").addEventListener("pointermove", e => {
   $("status").textContent = `이미지 ${d.xf.w}×${d.xf.h} · 위치 ${d.xf.x}, ${d.xf.y}`;
 });
 $("stage").addEventListener("pointerup", () => {
+  if (GX.up()) return;
   const d = S.drag; if (!d || d.type !== "xf") return;
   S.drag = null;
   api.ui_log(`편집 화면 끌기 끝: ${d.corner || "옮기기"} ${JSON.stringify(d.xf)} 움직임 ${d.moved}`);
@@ -853,7 +865,7 @@ function canvasClick(e) {
   api.ui_log(`재생 화면 클릭 ${e.button} (${Math.round(e.x)}, ${Math.round(e.y)}) → ${hit ? hit.id : "이미지 없음"}`);
   if (!hit) return;
   const go = () => {
-    S.sel = new Set([hit.id]); S.focus = "timeline"; S.stageFor = hit.id;
+    S.gxPt = null; S.sel = new Set([hit.id]); S.focus = "timeline"; S.stageFor = hit.id;
     renderTimeline(); renderInspector();
     if (e.button === "right") {
       const r = $("vbox").getBoundingClientRect();
@@ -945,8 +957,8 @@ function clipHtml(tr, c, isSel, isPartner, seamLeft) {
   const k = tr.kind === "video" ? "v" : tr.kind === "audio" ? "a" : "t";
   const w = Math.max(2, t2x(c.dur)), x = t2x(c.start);
   const th = k === "v" ? S.thumbs[c.media] : "";
-  const isImg = k === "v" && (mediaOf(c.media) || {}).kind === "image";
-  let extra = "";
+  const isImg = k === "v" && (mediaOf(c.media) || {}).kind === "image", isGfx = k === "v" && GX.isG(c);
+  let extra = isGfx ? GX.clipExtra(c, w) : "";
   if (k === "a") {
     const m = c.fx.find(f => f.kind === "mute" && f.on);
     if (m) for (const [a, b] of m.p.ranges) {
@@ -969,7 +981,7 @@ function clipHtml(tr, c, isSel, isPartner, seamLeft) {
   if (k === "v") extra += outfitBadge(c) + punchBadge(c, w);
   const seam = seamLeft ? S.v.seams.find(s => s.right === c.id) : null;
   const seamEl = seam ? `<div class="seam" style="left:0" title="컷 연결 처리: ${esc(seam.kind)}"></div>` : "";
-  const cls = ["clip", k, isImg ? "img" : "", isSel ? "sel" : "", isPartner ? "partner" : "", c.mute ? "muted" : "",
+  const cls = ["clip", k, isGfx ? "gfx " + c.data.gfx.type : isImg ? "img" : "", isSel ? "sel" : "", isPartner ? "partner" : "", c.mute ? "muted" : "",
     k === "a" && fxOf(c, "nobgm") ? "nobgm" : "", k === "a" && duckOfClip(c.id).length ? "dked" : ""].join(" ");
   return `<div class="${cls}" data-cid="${c.id}" style="left:${x}px;width:${w}px;${th ? `background-image:url('${th}')` : ""}" title="${esc(c.name)}\n${tc(c.start)} ~ ${tc(c.start + c.dur)} (${secsText(c.dur)})">
     ${seamEl}${extra}<div class="cn">${esc(c.name)}</div>${w > 90 && k !== "t" ? `<div class="cd">${secsText(c.dur)}</div>` : ""}
@@ -1056,6 +1068,7 @@ function renderInspector0() {
   }
   if (S.sel.size === 1) {
     const [tr, c] = findClip([...S.sel][0]);
+    if (GX.isG(c)) return GX.inspector(c, tr);
     if (c) {
       const m = mediaOf(c.media);
       const fpsNote = m && m.fps && tr.kind === "video" && Math.abs(m.fps[0] / m.fps[1] - v.fps[0] / v.fps[1]) > 0.01
@@ -1546,7 +1559,8 @@ window.nfc = {
     if (!S.v) return;
     if (e.type === "pos" || e.type === "play") { trimPlayback(e); aroundPlayback(e); }
     if (e.type === "pos" && !S.scrub) { S.pos = Math.min(e.t, S.v.end); renderPlayhead(); if (S.playing) follow(); else if (S.stage || S.stageFor) updateStage(); }
-    else if (e.type === "play") { S.playing = e.playing; renderPlayhead(); updateStage(); }
+    else if (e.type === "play") { S.playing = e.playing; renderPlayhead(); updateStage(); if (e.playing) GX.notReady(); }
+    else if (e.type === "gfx") GX.pump();
     else if (e.type === "media") { if (e.media_rev !== S.mediaRev) loadThumbs(); }
     else if (e.type === "error") toast(e.text, { err: true });
     else if (e.type === "refresh") api.state().then(r => { apply(r, { quiet: true }); if (S.nfcSel) loadNfc(); });
@@ -1563,7 +1577,7 @@ window.nfc = {
     else if (e.type === "diag_ask") diagAsk(e);
     else if (e.type === "exported") toast(`${e.text}: ${e.path}`, { long: false, buttons: [{ label: "폴더 열기", fn: () => api.reveal_path(e.path) }] });
     else if (e.type === "canvas_click") canvasClick(e);
-    else if (e.type === "comp") { S.compPending = e.pending || []; if (!S.playing) updateStage(); }
+    else if (e.type === "comp") { S.compPending = e.pending || []; GX.nowReady(); if (!S.playing) updateStage(); }
     else if (e.type === "jobs") { S.jobsBusy = !!e.busy; setLogo(); }       // 작업 글은 노캣 말풍선이 보여 준다
     else if (e.type === "status") status(e.text);
     else if (e.type === "toast") toast(e.text, e.err ? { err: true, long: true } : { undo: true });
@@ -1684,6 +1698,7 @@ const CMD = {
     if (S.focus === "pool") return S.ptab !== "media" ? undefined : S.poolSel.size ? removeMedia(poolIds()) : toast("지울 미디어를 먼저 고르세요");
     if (S.selSeam) { const id = S.selSeam; S.selSeam = null; return doOp("remove_seam", { seam_id: id }); }
     if (S.range) { const r = S.range; S.range = null; return doOp("delete_range", Object.assign({ t0: r.t0, t1: r.t1 }, r.tid ? { track_ids: [r.tid] } : {})); }
+    if (GX.dropPoint()) return;                            // 이동 경로에서 점을 골라 두었으면 점만
     if (S.sel.size) return doOp("delete_clips", { clip_ids: selIds() });
     needSomething();
   },
@@ -1775,7 +1790,7 @@ function keyName(e) {
 document.addEventListener("keydown", e => {
   if (S.pick && !e.ctrlKey && !e.altKey && /^[abc]$|^Key[ABC]$/i.test(e.code || e.key)) { const x = S.pick.v.items.find(i => i.id === (e.code || e.key).slice(-1).toUpperCase()); if (x) { e.preventDefault(); return pkShow(x.vi); } }
   if (S.modal) { if (e.key === "Escape") S.dic ? closeDict() : S.outfit ? closeOutfit() : S.order ? closeOrder() : S.pick ? closePick() : $("mBtns").firstChild.click(); return; }
-  if (e.target.tagName === "INPUT") return;
+  if (["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
   const name = keyName(e);
   if (trimShown() && trimKey(name)) return e.preventDefault();
   const cmd = name === "Ctrl+Shift+S" ? "split_all" : (S.keys[name] || EXTRA_KEYS[name]);
@@ -3696,6 +3711,9 @@ async function diagAsk(e) {
   apply(await api.diag_answer(val.ck, val.heavy, val.ask), { quiet: true });
   if (S.ptab === "diag") loadDiag();
 }
+GX = window.NFCGfxUI({ S, api, $, esc, TPS, F, t2x, fsnap, tc, secsText, findClip, allClips, hasClips, canvasSize, viewGeom, apply, status, toast, renderTimeline, renderInspector, renderStageNow, renderPlayhead,
+  updateStage, seek, snapTo, snapTargets, hideSnap, tAt, showMenu, showLane, dropLine, endDropView, CMD });
+window.__nfcGX = GX;
 window.__nfcState = S;
 // ── 옷 색만 맞추기 (중간본 43 · 44) ─────────────────────────
 // 창 하나에서 두 단계: ① 기준 옷·바꿀 옷 클릭 → ② 정지 화면으로 기준 | 새 색을 견주며 네 칸·막대로 정한 뒤 적용. 영상은 적용을 눌러야 만든다.

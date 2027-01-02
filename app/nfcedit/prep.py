@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import array
 import base64
+import functools
 import json
 import os
 import shutil
@@ -18,7 +19,7 @@ import string
 import subprocess
 import sys
 
-from nfcore import duck, punch
+from nfcore import gfx, duck, punch
 from nfcore.resolve import cache_key
 from nfcore.time import TPS
 
@@ -31,7 +32,7 @@ PROXY_H = 1080
 PROXY_VER = 1
 LIMIT = 20 * 2**30
 WAVE_RATE = 100                 # 파형 칸 / 초
-FOLDERS = ("proxy", "mix", "wave", "thumb", "render")
+FOLDERS = ("proxy", "mix", "wave", "thumb", "render", "gfx")
 
 
 # ── 캐시 위치 ─────────────────────────────────────────────
@@ -284,6 +285,18 @@ def _under_zoom(seg, by_clip, f):
     return None if seg.under and seg.under[2] else punch.side_track(by_clip.get(seg.clip), seg.src_in, f)
 
 
+def gfx_over(c, seg, canvas, fps, fades, box=None, path=None):
+    """조각 위에 얹을 그래픽: 그림 파일과 그 안에서 볼 첫 장. box가 없으면 열쇠에 쓸 것만."""
+    from .gfxdesk import spec_of
+    f = TPS * fps[1] // fps[0]
+    origin = min([seg.start] + [a for _, a, _ in fades])
+    out = {"gfx": spec_of(c, canvas, fps)[0], "first": (origin - c.start) // f}
+    if box:
+        out.update(path=path, x=box["x"], y=box["y"], w=box["w"], h=box["h"], lead=(seg.start - origin) / TPS,
+                   fades=[{"t": k, "st": (a - origin) / TPS, "d": d / TPS} for k, a, d in fades])
+    return out
+
+
 def comp_key(seg, by_clip, by, sigs, canvas, fps, ramps=None, base_sig=None):
     """이미지가 겹친 조각의 열쇠: 밑 영상 구간 + 이미지들의 파일·위치·크기·나타남/사라짐 + 결과 규격."""
     ramps = ramps or {}
@@ -291,6 +304,9 @@ def comp_key(seg, by_clip, by, sigs, canvas, fps, ramps=None, base_sig=None):
     for cid in seg.over:
         c = by_clip[cid]
         fades = [[k, a - seg.start, n] for k, a, n in _fades(seg, ramps.get(cid))]
+        if gfx.of(c):
+            over.append([gfx_over(c, seg, canvas, fps, _fades(seg, ramps.get(cid))), fades])
+            continue
         over.append([sigs.get(c.media), image_xf(c, by[c.media], canvas), fades])
     tr = _under_zoom(seg, by_clip, TPS * fps[1] // fps[0]) if seg.ref and seg.clip else None
     return cache_key("comp", list(view_size(canvas)), list(fps), seg.dur,
@@ -298,7 +314,15 @@ def comp_key(seg, by_clip, by, sigs, canvas, fps, ramps=None, base_sig=None):
                      (seg.under[1] if seg.under else seg.src_in) if seg.ref else 0, over, *([punch.VER, tr] if tr else []))
 
 
-def comp_spec(seg, by_clip, by, canvas, fps, ramps=None, base_path=None):
+@functools.lru_cache(256)
+def _matrix(path, hd):
+    """그래픽의 색을 영상의 색 방식으로 바꿀 때 쓸 것. 색 정보가 없는 영상은 재생기가 보는 방식(HD면 709)으로 — 그냥 두면 FFmpeg가 601로 바꿔 색이 어두워진다."""
+    from .seamwork import color_of
+    sp = str((color_of(path) or {}).get("color_space") or "") if path else ""
+    return "bt709" if sp == "bt709" else "bt601" if sp in ("smpte170m", "bt470bg") else "bt709" if hd else "bt601"
+
+
+def comp_spec(seg, by_clip, by, canvas, fps, ramps=None, base_path=None, desk=None):
     view = view_size(canvas)
     f = TPS * fps[1] // fps[0]
     n = seg.dur // f
@@ -314,11 +338,15 @@ def comp_spec(seg, by_clip, by, canvas, fps, ramps=None, base_path=None):
         c = by_clip[cid]
         m = by[c.media]
         fades = _fades(seg, (ramps or {}).get(cid))
+        if gfx.of(c):
+            k = gfx_over(c, seg, canvas, fps, fades)["gfx"]
+            over.append(gfx_over(c, seg, canvas, fps, fades, desk.box(k), desk.path(k)))
+            continue
         origin = min([seg.start] + [a for _, a, _ in fades])      # 조각 시작 전에 시작한 페이드는 거기서부터 그린다
         over.append({"path": m.path, **_scaled(image_xf(c, m, canvas), canvas, view),
                      "lead": (seg.start - origin) / TPS,
                      "fades": [{"t": k, "st": (a - origin) / TPS, "d": d / TPS} for k, a, d in fades]})
-    return {"size": list(view), "fps": list(fps), "n": n, "base": base, "over": over}
+    return {"size": list(view), "fps": list(fps), "n": n, "base": base, "over": over, "mx": _matrix(base["path"] if base else "", view[1] >= 720) if any("gfx" in o for o in over) else ""}
 
 
 def render_comp(root, key, spec, ctx=None):
@@ -341,15 +369,22 @@ def render_comp(root, key, spec, ctx=None):
         for i, o in enumerate(spec["over"]):
             k = start + i
             lead = o.get("lead", 0)
-            ins += ["-loop", "1", "-framerate", rate, "-t", f"{lead + sec + 1:.3f}", "-i", o["path"]]
             fx = "".join(f",fade=t={f['t']}:st={f['st']:.6f}:d={max(f['d'], 1e-3):.6f}:alpha=1" for f in o.get("fades", []))
             cut = f",trim=start={lead:.6f},setpts=PTS-STARTPTS" if lead else ""
+            if "gfx" in o:                          # 움직이는 그림: 이 조각의 첫 장부터. 전환으로 앞뒤가 늘어난 곳은 첫 장·끝 장을 멈춰 둔다
+                a = o["first"]
+                ins += ["-i", o["path"]]
+                head = (f"tpad=start_mode=clone:start={-a}" if a < 0 else f"trim=start_frame={a}") + f",setpts=N/({rate})/TB,tpad=stop_mode=clone:stop={n + round(lead * fps[0] / fps[1]) + 2}"
+                chain.append(f"[{k}:v]{head},format=rgba{fx}{cut},scale=out_color_matrix={spec['mx']}:out_range=tv,format=yuva420p[o{i}];{cur}[o{i}]overlay={o['x']}:{o['y']}:format=auto:shortest=1[c{i}]")
+                cur = f"[c{i}]"
+                continue
+            ins += ["-loop", "1", "-framerate", rate, "-t", f"{lead + sec + 1:.3f}", "-i", o["path"]]
             chain.append(f"[{k}:v]format=rgba,scale={o['w']}:{o['h']}{fx}{cut}[o{i}];"
                          f"{cur}[o{i}]overlay={o['x']}:{o['y']}:format=auto:shortest=1[c{i}]")
             cur = f"[c{i}]"
         return ins, chain, cur
 
-    fading = any(o.get("fades") for o in spec["over"])
+    fading = any(o.get("fades") or "gfx" in o for o in spec["over"])
     if spec["base"] is None and not fading:
         frame = out + ".frame.png"
         ins, chain, cur = overlays("[bg]", 0)

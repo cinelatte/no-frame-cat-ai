@@ -19,12 +19,12 @@ from dataclasses import replace
 
 import numpy as np
 
-from nfcore import punch, resolve
+from nfcore import gfx, punch, resolve
 from nfcore.jobs import Cancelled
 from nfcore.proc import KW as NOWIN
 from nfcore.time import TPS
 
-from . import prep, quality
+from . import gfxdesk, prep, quality
 from .media import tools
 
 PIECE = 60 * TPS
@@ -290,10 +290,12 @@ class Export:
                         base, fxk = make(k), _x(k)
                     elif g.ref and g.ref in by and prep.needs_conform(by[g.ref]):
                         base = media_file(by[g.ref])
+                self.api._gfx.wait(ctx, {k: j for k, j in (gfxdesk.spec_of(by_clip[c], tl.size, tl.fps) for c in g.over if gfx.of(by_clip[c]))},
+                                   lambda left: self._prog(f0 + (f1 - f0) * i / max(1, len(segs)), f"글자와 그래픽을 그리는 중 ({left}개 남음)"))
                 k = _x(prep.comp_key(g, by_clip, by, sigs, tl.size, tl.fps, ramps, base_sig=fxk))
                 path = prep.render_path(root, k)
                 if not os.path.exists(path):
-                    prep.render_comp(root, k, prep.comp_spec(g, by_clip, by, tl.size, tl.fps, ramps, base_path=base), ctx)
+                    prep.render_comp(root, k, prep.comp_spec(g, by_clip, by, tl.size, tl.fps, ramps, base_path=base, desk=self.api._gfx), ctx)
                 out.append((g, path, 0.0))
             else:
                 m = by.get(g.ref)

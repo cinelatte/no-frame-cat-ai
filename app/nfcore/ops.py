@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from . import duck
+from . import duck, gfx
 from .model import Clip, Fx, Media, Seam, Track, new_id
 
 INF = float("inf")
@@ -278,9 +278,10 @@ def split(tl, t, track_ids=None, clip_ids=None, linked=True):
                 rid = new_id("c")
                 moved[c.id] = rid
                 fl, fr = _split_fades(c, t)
-                clips.append(replace(c, dur=t - c.start, fx=fl))
+                dl, dr = gfx.halves(c, t)
+                clips.append(replace(c, dur=t - c.start, fx=fl, data=dl))
                 clips.append(replace(c, id=rid, start=t, dur=c.end - t, src_in=c.src_in + t - c.start,
-                                     link=relink.get(c.link, c.link), fx=fr))
+                                     link=relink.get(c.link, c.link), fx=fr, data=dr))
             elif c.start >= t and c.link in relink:
                 clips.append(replace(c, link=relink[c.link]))
             else:
@@ -1505,11 +1506,11 @@ def _free(tr, t0, t1, skip=()):
     return not any(c.start < t1 and t0 < c.end for c in tr.clips if c.id not in skip)
 
 
-def place_image(tl, media, at, track_id=None, xf=None, clip_id=None):
+def place_image(tl, media, at, track_id=None, xf=None, clip_id=None, data=None, dur=None, name="이미지"):
     """이미지를 영상 위에 놓는다. 영상·소리 트랙은 맨 아래에 붙어 있고, 이미지는 그 위로 쌓인다.
     track_id: 놓은 트랙. 위쪽(이미지) 트랙이면 거기서부터, 기본 영상·소리 트랙이면 소리 트랙 위부터
     그 시간이 빈 트랙을 찾고, 없으면 맨 위에 새 트랙을 만든다. track_id가 없으면(가운데 화면에 놓기) 소리 트랙 위부터."""
-    src, dur = IMAGE_IN, IMAGE_LEN
+    src, dur = IMAGE_IN, dur or IMAGE_LEN
     f = tl.frame
     at = max(0, (int(at) + f // 2) // f * f)
     t0, t1 = at, at + dur
@@ -1518,12 +1519,12 @@ def place_image(tl, media, at, track_id=None, xf=None, clip_id=None):
     ids = [t.id for t in tl.tracks]
     start = max(low, ids.index(track_id)) if track_id in ids else low
     clip = Clip(id=clip_id or new_id("c"), start=at, dur=dur, media=media.id, src_in=src,
-                data={"xf": dict(xf or default_xf(media, tl.size))})
+                data={**(data or {}), "xf": dict(xf or default_xf(media, tl.size))})
     for tr in tl.tracks[start:]:
         if tr.kind == "video" and not tr.lock and _free(tr, t0, t1):
             return place(tl, tr.id, clip)
     tid = new_id("t")
-    tl = add_track(tl, "video", name=f"이미지 {sum(t.kind == 'video' for t in tl.tracks)}", track_id=tid)
+    tl = add_track(tl, "video", name=f"{name} {sum(t.kind == 'video' for t in tl.tracks)}", track_id=tid)
     return place(tl, tid, clip)
 
 
@@ -1574,6 +1575,7 @@ def insert_movie(tl, t, items):
     """무비를 t에 끼운다. 위에 쌓은 소리 가운데 t에 걸친 것(배경음악)은 갈라지지 않고 그대로 있고, 그 뒤에 시작하는 것은 무비와 함께 밀린다.
     뒤에 무비가 없으면(맨 뒤에 붙이기) 아무것도 밀지 않는다."""
     keep = {c.id for tr in _layers(tl) for c in tr.clips if c.start < t < c.end}
+    keep |= {c.id for _, c in tl.clips() if gfx.of(c)}            # 여러 컷에 걸친 글자·이동 경로도 갈라지지 않는다 (중간본 62)
     cut = [c.id for tr, c in tl.clips() if c.start < t < c.end and not tr.lock and c.id not in keep]
     if cut:
         tl = split(tl, t, clip_ids=cut)
@@ -1598,6 +1600,23 @@ def set_xform(tl, clip_ids, xf):
     return replace(tl, tracks=tuple(tracks))
 
 
+def set_gfx(tl, clip_id, gfx_data, xf=None):
+    """그래픽의 모양을 통째로 바꾼다 (화면이 고친 모양과 그 네모를 함께 보낸다)."""
+    try:
+        g = gfx.clean(gfx_data)
+    except ValueError as e:
+        raise EditError(str(e)) from None
+    tr, c = tl.find(clip_id)
+    if not gfx.of(c):
+        raise EditError("그래픽 클립이 아닙니다")
+    if tr.lock:
+        raise EditError("잠긴 트랙입니다")
+    data = {**c.data, "gfx": g}
+    if xf:
+        data["xf"] = {k: round(float(xf[k])) for k in ("x", "y", "w", "h")}
+    return _set_tracks(tl, [replace(t, clips=tuple(replace(x, data=data) if x.id == clip_id else x for x in t.clips)) if t.id == tr.id else t for t in tl.tracks])
+
+
 def set_markers(tl, markers):
     return replace(tl, markers=tuple(markers))
 
@@ -1612,7 +1631,7 @@ OPS = {
     "set_clip": set_clip, "set_fx": set_fx, "set_user_match": set_user_match, "set_outfit": set_outfit, "set_punch": set_punch, "cut_punch": cut_punch, "del_fx": del_fx, "unlink": unlink, "silence": silence,
     "set_seam": set_seam, "set_markers": set_markers,
     "set_transition": set_transition, "remove_seam": remove_seam,
-    "move_track": move_track, "set_xform": set_xform,
+    "move_track": move_track, "set_xform": set_xform, "set_gfx": set_gfx,
     "set_nfc_seam": set_nfc_seam, "clear_nfc_seam": clear_nfc_seam, "unsilence": unsilence,
     "fill_range": fill_range, "unfill_range": unfill_range, "set_nobgm": set_nobgm,
     "set_duck": set_duck, "duck_skip": duck_skip, "set_noduck": set_noduck, "set_audio": set_audio, "shift_audio": shift_audio, "set_xfade": set_xfade,
@@ -1625,7 +1644,7 @@ LABELS = {
     "trim": "다듬기", "trim_cut": "컷 다듬기", "sound_cut": "소리 잇기", "sound_pull": "소리 잇기", "move": "옮기기", "drop_clips": "옮기기", "drag_clips": "옮기기", "shift_audio": "음량", "set_clip": "클립 설정", "set_punch": "펀치 인", "cut_punch": "나누고 확대", "set_fx": "효과", "set_user_match": "색감만 맞추기", "set_outfit": "옷 색만 맞추기", "del_fx": "효과 지우기",
     "unlink": "연결 풀기", "silence": "무음으로", "set_seam": "컷 연결 처리", "set_markers": "표시",
     "set_transition": "전환", "remove_seam": "전환 지우기",
-    "move_track": "트랙 순서 바꾸기", "set_xform": "이미지 크기·위치",
+    "move_track": "트랙 순서 바꾸기", "set_xform": "이미지 크기·위치", "set_gfx": "그래픽 고치기",
     "set_nfc_seam": "컷 연결 정리", "clear_nfc_seam": "컷 연결 다시 고르기", "unsilence": "무음 풀기",
     "fill_range": "배경 소리로 채우기", "unfill_range": "채우기 풀기", "set_nobgm": "배경음악 없애기",
     "set_duck": "배경음악 낮추기", "duck_skip": "낮추지 않기", "set_noduck": "낮추지 않기", "set_audio": "소리 조절", "set_xfade": "소리 겹쳐 잇기",
