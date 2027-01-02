@@ -1809,16 +1809,19 @@ function zoomTo(pps, anchorX = null) {
   const ax = anchorX === null ? t2x(S.pos) - sc.scrollLeft : anchorX;
   const t = (sc.scrollLeft + ax) / S.pps;
   S.pps = pps;
-  $("zoom").value = Math.round(Math.log(pps / PPS_MIN) / Math.log(PPS_MAX / PPS_MIN) * 1000);
+  $("zoom").value = Math.round(Math.log(pps / PPS_MIN) / Math.log(PPS_MAX / PPS_MIN) * 1000); $("zoom").style.setProperty("--p", $("zoom").value / 1000);
   renderTimeline();
   sc.scrollLeft = Math.max(0, t * pps - ax);
   renderRuler();
 }
 $("zoom").addEventListener("input", e => zoomTo(PPS_MIN * Math.pow(PPS_MAX / PPS_MIN, e.target.value / 1000)));
-$("scroller").addEventListener("wheel", e => {
-  const sc = $("scroller");
-  if (e.ctrlKey) { e.preventDefault(); zoomTo(S.pps * (e.deltaY < 0 ? 1.2 : 1 / 1.2), e.clientX - sc.getBoundingClientRect().left); }
-  else if (!e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); sc.scrollLeft += e.deltaY; }
+// 휠: 트랙 위아래 (트랙이 다 보이면 좌우) · Shift+휠: 좌우 · Ctrl+휠: 확대·축소. 왼쪽 이름 칸 위에서도 같다 (중간본 63-1)
+for (const box of [$("scroller"), $("heads")]) box.addEventListener("wheel", e => {
+  const sc = $("scroller"), d = e.deltaY || e.deltaX;
+  if (e.ctrlKey) { e.preventDefault(); zoomTo(S.pps * (d < 0 ? 1.2 : 1 / 1.2), box === sc ? e.clientX - sc.getBoundingClientRect().left : null); }
+  else if (e.shiftKey) { e.preventDefault(); sc.scrollLeft += d; }
+  else if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); sc[sc.scrollHeight - sc.clientHeight > 1 ? "scrollTop" : "scrollLeft"] += e.deltaY; }
+  else if (box !== sc) { e.preventDefault(); sc.scrollLeft += e.deltaX; }
 }, { passive: false });
 $("scroller").addEventListener("scroll", () => {
   const sc = $("scroller"), H = sc.scrollHeight - sc.clientHeight; if (H === S.tlH) S.tlBot = H - sc.scrollTop;
@@ -3164,6 +3167,8 @@ function zoneAt(c, t) {                // 그 자리의 '바탕과 다르게 맞
 }
 const lift = (v, d) => v <= -60 ? v : Math.max(-60, Math.min(12, Math.round((v + d) * 100) / 100));    // ops.shift_audio와 같은 규칙
 function dragVol(e, d) {
+  if (!d.ce.isConnected) d.ce = document.querySelector(`.lane > .clip[data-cid="${d.c.id}"]`) || d.ce;      // 끄는 동안 뒤 작업이 끝나 막대가 새로 그려지면 새 막대로 (옛 막대는 자리가 0이라 무음으로 떨어졌다)
+  if (!d.ce.isConnected) return;
   const c = d.c, r = d.ce.getBoundingClientRect(), g = volGeo(), L = {};
   if (d.type === "fade") {
     S.volLive = null;

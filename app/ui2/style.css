@@ -575,6 +575,15 @@ button.play svg.ic { width: 15px; height: 15px; }
 #tools input[type=range]::-webkit-slider-runnable-track { height: 3px; background: var(--line2); border-radius: 2px; }
 #tools input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4.5px; border-radius: 50%; background: #d7d8db; }
 #tools input[type=range]:hover::-webkit-slider-thumb { background: #fff; }
+/* 타임라인 확대·축소 (중간본 63-1): 크게, 눈에 띄는 연두로. 창이 좁으면 막대만 줄어든다 */
+#tools { --zoom: #739922; }
+#tools .tg.zoomG { flex: 0 1 auto; min-width: 0; gap: 2px; }
+#tools .zoomG button[data-cmd="zoom_out"], #tools .zoomG button[data-cmd="zoom_in"] { width: 34px; height: 32px; color: var(--zoom); }
+#tools .zoomG button[data-cmd="zoom_out"] svg, #tools .zoomG button[data-cmd="zoom_in"] svg { width: 24px; height: 24px; }
+#tools .zoomG button[data-cmd="zoom_out"]:hover:not(:disabled), #tools .zoomG button[data-cmd="zoom_in"]:hover:not(:disabled) { background: rgba(115, 153, 34, .22); color: var(--zoom); }
+#tools #zoom { flex: 0 1 220px; width: 220px; min-width: 96px; height: 32px; cursor: pointer; }
+#tools #zoom::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(var(--zoom), var(--zoom)) 0 0 / calc(9px + var(--p, .4) * (100% - 18px)) 100% no-repeat, #3a3d45; }
+#tools #zoom::-webkit-slider-thumb { width: 18px; height: 18px; margin-top: -6px; background: #fff; border: 3px solid var(--zoom); box-sizing: border-box; }
 input[type=checkbox] { accent-color: var(--accent); }
 #heads { width: 128px; }
 /* 컷 체크리스트 창 닫기 (X · Esc) */

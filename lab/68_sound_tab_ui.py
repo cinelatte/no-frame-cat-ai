@@ -57,7 +57,7 @@ with sync_playwright() as p:
     page.keyboard.press("Control+i")
     page.wait_for_function("__nfcState.v.tracks.some(t => t.kind === 'audio' && t.clips.length === 2)", timeout=60000)
     page.wait_for_function("__nfcState.v.seam_ready !== false && !(__nfcState.tasks || []).some(t => t.id === 'cutscan')", timeout=60000)
-    page.wait_for_timeout(1500)
+    page.wait_for_function("!__nfcState.jobsBusy", timeout=120000); page.wait_for_timeout(1500)
     if page.locator("#modal:not([hidden])").count():              # 컷 체크리스트가 저절로 열렸으면 나중에
         page.locator("#modal button:has-text('나중에')").first.click(); page.wait_for_timeout(300)
     A = "__nfcState.v.tracks.find(t => t.kind === 'audio').clips"
